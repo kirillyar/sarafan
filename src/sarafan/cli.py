@@ -10,6 +10,7 @@ from typing import Annotated
 import typer
 
 from sarafan.errors import SarafanError
+from sarafan.prefilter import FEW_WORDS, PrefilterStats, prefilter_stats, run_prefilter
 from sarafan.workspace import Workspace, config_path_for, init_workspace, open_workspace
 
 app = typer.Typer(
@@ -84,8 +85,18 @@ def init(
 
 @app.command()
 def prefilter(export: ExportPath) -> None:
-    """Drop messages that carry no knowledge."""
-    _not_implemented("prefilter", export)
+    """Store new messages of the export and drop those without content."""
+    workspace = _open(export)
+    try:
+        result = run_prefilter(workspace)
+    except SarafanError as exc:
+        raise _fail(str(exc)) from exc
+    typer.echo(
+        f"new messages: {result.messages}, new service/other: {result.skipped}, "
+        f"already processed: {result.already_processed}"
+    )
+    with workspace.open_store() as store:
+        _echo_prefilter_stats(prefilter_stats(store))
 
 
 @app.command()
@@ -115,4 +126,19 @@ def publish(export: ExportPath) -> None:
 @app.command()
 def stats(export: ExportPath) -> None:
     """Show counts for each pipeline stage."""
-    _not_implemented("stats", export)
+    workspace = _open(export)
+    with workspace.open_store() as store:
+        typer.echo("prefilter")
+        _echo_prefilter_stats(prefilter_stats(store), indent="  ")
+
+
+def _echo_prefilter_stats(stats: PrefilterStats, indent: str = "") -> None:
+    typer.echo(f"{indent}messages in: {stats.total}")
+    typer.echo(f"{indent}kept: {stats.kept}")
+    typer.echo(f"{indent}dropped: {sum(stats.dropped.values())}")
+    for reason, count in stats.dropped.items():
+        typer.echo(f"{indent}  {reason}: {count}")
+    typer.echo(
+        f"{indent}not dropped, few words without replies (<= {FEW_WORDS} words): "
+        f"{stats.few_words_unanswered}"
+    )

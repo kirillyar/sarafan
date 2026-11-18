@@ -6,14 +6,15 @@ from typer.testing import CliRunner
 
 from sarafan.cli import app
 from sarafan.config import load_config
-from tests.conftest import ExportFactory
+from tests.conftest import SAMPLE_MESSAGES, ExportFactory
 
 runner = CliRunner()
 
 USAGE_ERROR = 2
 
 COMMANDS = ["init", "prefilter", "episodes", "topics", "cards", "publish", "stats"]
-STUBS = [c for c in COMMANDS if c != "init"]
+STUBS = ["episodes", "topics", "cards", "publish"]
+NEED_CONFIG = [c for c in COMMANDS if c != "init"]
 
 
 def test_no_arguments_shows_help() -> None:
@@ -74,7 +75,7 @@ def test_stub_command_reports_not_implemented(command: str, make_export: ExportF
     assert f"sarafan {command}: not implemented yet" in result.output
 
 
-@pytest.mark.parametrize("command", STUBS)
+@pytest.mark.parametrize("command", NEED_CONFIG)
 def test_command_needs_config(command: str, make_export: ExportFactory) -> None:
     result = runner.invoke(app, [command, str(make_export())])
     assert result.exit_code == 1
@@ -101,3 +102,41 @@ def test_module_entry_point(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(SystemExit) as exc_info:
         runpy.run_module("sarafan", run_name="__main__")
     assert exc_info.value.code == 0
+
+
+def test_prefilter_and_stats(make_export: ExportFactory) -> None:
+    export = make_export(
+        messages=[
+            {**SAMPLE_MESSAGES[0], "id": 1},
+            {**SAMPLE_MESSAGES[0], "id": 2, "media_type": "sticker", "text": "",
+             "text_entities": []},
+        ]
+    )  # fmt: skip
+    assert runner.invoke(app, ["init", str(export)]).exit_code == 0
+    result = runner.invoke(app, ["prefilter", str(export)])
+    assert result.exit_code == 0, result.output
+    assert "new messages: 2, new service/other: 0, already processed: 0" in result.output
+    again = runner.invoke(app, ["prefilter", str(export)])
+    assert again.exit_code == 0, again.output
+    assert "new messages: 0, new service/other: 0, already processed: 2" in again.output
+
+    result = runner.invoke(app, ["stats", str(export)])
+    assert result.exit_code == 0, result.output
+    assert result.output.splitlines() == [
+        "prefilter",
+        "  messages in: 2",
+        "  kept: 1",
+        "  dropped: 1",
+        "    sticker: 1",
+        "  not dropped, few words without replies (<= 3 words): 0",
+    ]
+
+
+def test_prefilter_reports_broken_export(make_export: ExportFactory) -> None:
+    export = make_export()
+    assert runner.invoke(app, ["init", str(export)]).exit_code == 0
+    text = export.read_text(encoding="utf-8")
+    export.write_text(text[: len(text) - 10], encoding="utf-8")
+    result = runner.invoke(app, ["prefilter", str(export)])
+    assert result.exit_code == 1
+    assert "error:" in result.output

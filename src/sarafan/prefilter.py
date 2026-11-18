@@ -1,0 +1,77 @@
+"""First pipeline stage: store new messages and drop the ones without content.
+
+Short messages are never dropped: a reply like "yes, they fit" can be the
+most valuable part of a discussion, and value is judged per episode later.
+"""
+
+from dataclasses import dataclass
+
+from sarafan.models import StoredMessage
+from sarafan.parse import IngestResult, RawMessage, ingest
+from sarafan.storage import Store
+from sarafan.workspace import Workspace
+
+# Drop reasons. Service messages and unknown element types are recorded by
+# ingest as skipped with the reasons "service" and "unsupported".
+STICKER = "sticker"
+GIF = "gif"
+BOT = "bot"
+LISTED_BOT = "listed_bot"
+MEDIA_WITHOUT_TEXT = "media_without_text"
+EMPTY = "empty"
+
+# Polls are kept: the question and answers are text.
+_TEXTLESS_MEDIA_KINDS = frozenset(
+    {"photo", "video", "voice", "video message", "audio", "file", "contact", "location", "media"}
+)
+
+# "Single participant, a few words, no reply": counted, never dropped.
+FEW_WORDS = 3
+
+
+def classify(raw: RawMessage, message: StoredMessage) -> str | None:
+    """Drop reason for one new message, or None to keep it."""
+    if "via_bot" in raw or "inline_bot_buttons" in raw:
+        return BOT
+    if message.media == "sticker":
+        return STICKER
+    if message.media == "gif":
+        return GIF
+    if message.media in _TEXTLESS_MEDIA_KINDS and message.text == f"[{message.media}]":
+        return MEDIA_WITHOUT_TEXT
+    if not message.text:
+        return EMPTY
+    return None
+
+
+def run_prefilter(workspace: Workspace) -> IngestResult:
+    """Add new messages of the export and apply the `bots` list from the config.
+
+    The bots list is applied to all stored messages on every run, so adding or
+    removing an id in sarafan.toml takes effect without re-reading the export.
+    """
+    result = ingest(workspace, classify)
+    with workspace.open_store() as store:
+        store.mark_listed_senders(workspace.config.bots, LISTED_BOT)
+    return result
+
+
+@dataclass(frozen=True)
+class PrefilterStats:
+    total: int
+    kept: int
+    dropped: dict[str, int]
+    few_words_unanswered: int
+
+
+def prefilter_stats(store: Store) -> PrefilterStats:
+    counts = store.count_by_reason()
+    kept = counts.pop(None, 0)
+    dropped = {reason: n for reason, n in sorted(counts.items()) if reason is not None}
+    few_words = sum(1 for _, text in store.iter_unanswered_kept() if len(text.split()) <= FEW_WORDS)
+    return PrefilterStats(
+        total=kept + sum(dropped.values()),
+        kept=kept,
+        dropped=dropped,
+        few_words_unanswered=few_words,
+    )

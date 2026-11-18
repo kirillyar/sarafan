@@ -122,3 +122,15 @@ def test_invalid_values(tmp_path: Path, old: str, new: str) -> None:
 def test_link_template_must_have_placeholder() -> None:
     with pytest.raises(ValueError, match="link_template"):
         ChatSection(name="x", id=1, type="private_supergroup", link_template="https://t.me/c/1/")
+
+
+def test_bots_round_trip(tmp_path: Path) -> None:
+    config = _config(bots=["user1000000077", "channel2222222222"])
+    path = tmp_path / "sarafan.toml"
+    write_config(path, config)
+    assert load_config(path) == config
+
+
+def test_bots_must_be_sender_ids() -> None:
+    with pytest.raises(ValueError, match="bots"):
+        _config(bots=["@example_bot"])

@@ -54,8 +54,24 @@ topics are for you to edit. Options:
 
 Pipeline state lives in `.sarafan/` in the same folder, so several chats can
 be processed in parallel. Every command checks that the export is the chat
-`sarafan.toml` was made for. The pipeline commands after `init` are stubs for
-now.
+`sarafan.toml` was made for.
+
+```sh
+uv run sarafan prefilter path/to/chat/result.json
+uv run sarafan stats path/to/chat/result.json
+```
+
+`prefilter` stores the messages of the export and drops service messages,
+stickers, GIFs, bot messages and media without text. Short messages are
+never dropped. Message authors are replaced by pseudonyms (`user_17`); the
+real names stay in the local database. Running it again on a newer export of
+the same chat only adds messages with new ids; edits and deletions of older
+messages are ignored. The export has no bot flag: list bot sender ids
+(`user123`) in `bots` in `sarafan.toml` and run `prefilter` again.
+
+`stats` shows how many messages came in, were kept and were dropped, by
+reason. The later stages (`episodes`, `topics`, `cards`, `publish`) are stubs
+for now.
 
 ## Development
 

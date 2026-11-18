@@ -46,6 +46,7 @@ class ChatConfig(BaseModel):
     description: str = ""
     misc_title: NonEmptyStr = DEFAULT_MISC_TITLE
     topics: list[NonEmptyStr] = Field(default_factory=list)
+    bots: list[Annotated[str, Field(pattern=r"^(user|channel)\d+$")]] = Field(default_factory=list)
 
 
 def link_template_for(info: ChatInfo, username: str | None) -> str:
@@ -101,6 +102,10 @@ def dump_config(config: ChatConfig) -> str:
     topics.extend(config.topics)
     topics.multiline(True)
     doc.add("topics", topics)
+    doc.add(tomlkit.comment("Sender ids (`user123`) whose messages are bot output and dropped."))
+    bots = tomlkit.array()
+    bots.extend(config.bots)
+    doc.add("bots", bots)
     doc.add(tomlkit.nl())
 
     chat = tomlkit.table()
