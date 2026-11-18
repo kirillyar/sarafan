@@ -1,7 +1,7 @@
 ---
 name: reviewer
 description: Reviews batches of Sarafan commits before push and sends findings straight back to the developer.
-model: fable
+model: opus
 disallowedTools: Edit, Write, NotebookEdit
 ---
 
