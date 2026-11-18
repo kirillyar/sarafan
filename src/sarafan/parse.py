@@ -30,6 +30,12 @@ _MEDIA_TYPES = {
 }
 
 
+# Entity types whose text is personal data and is replaced by a placeholder.
+# Phones and emails are kept on purpose (owner's decision).
+MASKED_ENTITIES = {
+    "bank_card": "[card]",
+}
+
 # Media without media_type, recognised by a field; checked in this order.
 _MEDIA_FIELDS = (
     ("photo", "photo"),
@@ -112,6 +118,8 @@ def flatten_text(raw: RawMessage, pseudonyms: Pseudonyms) -> str:
 def _entity_text(entity: RawMessage, pseudonyms: Pseudonyms) -> str:
     kind = entity.get("type")
     text = str(entity.get("text", ""))
+    if kind in MASKED_ENTITIES:
+        return MASKED_ENTITIES[kind]
     if kind == "mention_name" and isinstance(entity.get("user_id"), int):
         return pseudonyms.for_user_id(entity["user_id"])
     if kind == "mention":

@@ -80,6 +80,20 @@ def test_formatting_entities_are_flattened() -> None:
     assert _parse(raw).text == "Tip: use 5W-30 👍 see https://example.org/oil"
 
 
+def test_personal_data_masking() -> None:
+    raw = _msg(
+        **_entities(
+            {"type": "plain", "text": "Pay to "},
+            {"type": "bank_card", "text": "4000 0000 0000 0002"},
+            {"type": "plain", "text": ", call "},
+            {"type": "phone", "text": "+10000000000"},
+            {"type": "plain", "text": " or write "},
+            {"type": "email", "text": "owner@example.org"},
+        )
+    )
+    assert _parse(raw).text == "Pay to [card], call +10000000000 or write owner@example.org"
+
+
 def test_text_link_keeps_url() -> None:
     raw = _msg(
         **_entities(
