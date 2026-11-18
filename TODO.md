@@ -202,6 +202,9 @@ Part B, after publishing:
   card is exactly one `##` block; no `###` and no line starting with `# `
   inside a card (escape or strip); each card repeats chat name and topic in
   one short line, because the document title reaches only the first chunk.
+- [ ] Source links in documents are rebuilt from the cards' `message_ids`
+  and the current `link_template`: stored card candidates keep the links of
+  extraction time, and a changed template does not extract them again.
 - [ ] Similar questions are placed next to each other, each keeping its own
   `##` block.
 - [ ] Topics with fewer than 10 cards go into one merged document; a topic
