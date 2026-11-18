@@ -28,7 +28,10 @@ owner's credits.
 2. Chunks are at most 400 tokens (`o200k_base`). Markdown documents are split
    at every `#`, `##` and `###` heading first, so a `##` card shorter than
    400 tokens becomes exactly one chunk. A card longer than 400 tokens is cut
-   into pieces, and only the first piece keeps the heading. **live**
+   into pieces; with a multi-paragraph body the first piece keeps the
+   heading, with one long paragraph the heading becomes a chunk of its own
+   (and is dropped if under 5 tokens). Any body line starting with `# `,
+   `## ` or `### ` also splits a card. **live + code**
 3. `PUT /api/sources/{id}` changes only `title` and `topics`. It cannot change
    the text and does not re-embed. To update a document, delete the source and
    create a new one. **live**
@@ -133,14 +136,21 @@ Polling:
   for the processing command; `result.embedded_chunks` is always 0 there.
   **live**. `GET /api/commands/jobs` (list) returned `[]` here even right after
   jobs ran, including with `command_filter=embed_source`. **live**
-- The embedding job id is not exposed. The only completion signal is
-  `GET /api/sources/{id}` returning `embedded: true` and
-  `embedded_chunks > 0`. **live**. Do not use the list endpoint for that:
-  `GET /api/sources` always returns `embedded_chunks: 0` (only `embedded` is
-  computed). **live + code**
+- With `embed: true` on create, the embedding job id is not exposed. The
+  completion signal is `GET /api/sources/{id}` returning `embedded: true` and
+  `embedded_chunks > 0`. **live**. Chunks are inserted in one bulk call, so
+  this never sees a half-embedded source. **code**. Do not use the list
+  endpoint for that: `GET /api/sources` always returns `embedded_chunks: 0`
+  (only `embedded` is computed). **live + code**
 
-If embedding fails there is no status to read; the source simply stays at
-`embedded_chunks: 0`. **unverified** (not provoked).
+In that flow, if embedding fails there is no status to read; the source
+simply stays at `embedded_chunks: 0`. **unverified** (not provoked).
+
+Alternative flow with a trackable job: create with `embed: false`, then
+`POST /api/embed` with `{"item_id": "source:...", "item_type": "source"}`.
+In both of its modes (`async_processing` true or false) the response carries
+the `command_id` of the `embed_source` job, which can be polled with
+`GET /api/commands/jobs/{id}` and reports failures. **code**, not run.
 
 ### Retry
 
@@ -205,9 +215,10 @@ Implemented in `open_notebook/utils/chunking.py` and called by
   chunks are dropped when there are others).
 - A whole document of ≤ 400 tokens is one chunk, regardless of headings.
 - Content type: text sources have no file path, so it is detected by
-  heuristics. Markdown wins when its score > 0.3; one heading (0.2) plus two
-  links (0.25) is enough. Otherwise the text is split as plain text without
-  regard for headings.
+  heuristics over the first 5,000 characters. Markdown wins when its score
+  > 0.3; three or more headings alone score 0.35, so a Sarafan topic document
+  with several `##` cards is detected as markdown without relying on links.
+  Otherwise the text is split as plain text without regard for headings.
 - Markdown splitting: langchain `MarkdownHeaderTextSplitter` on `#`, `##`,
   `###` with `strip_headers=False`, i.e. **every** `#`/`##`/`###` heading
   starts a new chunk. Small sections are never merged. Each section whose
@@ -224,7 +235,11 @@ Observed on the live instance:
 - Blank lines inside a section are collapsed; lines are joined with
   `"  \n"` (two spaces plus newline).
 - `###` sub-headings inside a card split the card into separate chunks (the
-  `##` part, then each `###` part).
+  `##` part, then each `###` part). The same happens for any body line that
+  starts with `# `, `## ` or `### `, e.g. text copied from a chat message:
+  the part after it becomes a chunk without the card heading. Lines inside a
+  fenced code block and `#tag` without a space do not split. **code**, checked
+  by the reviewer with the container's `chunk_text` offline.
 - A card of ~950 tokens of body text became: the heading alone as a
   tiny chunk (`"## Battery drains ..."`, 8 tokens), three body chunks without
   the heading (cut at `. `, so they start with `". "`), and the final
@@ -237,6 +252,8 @@ Implications for Sarafan's document layout:
   three-link `Sources:` line was ~100 tokens).
 - Use `##` for cards and do not use `#`/`###` inside a card; use bold text or
   lists instead.
+- Escape or strip a leading `#` followed by a space (up to three `#`) on any
+  body line derived from chat text, so quoted messages cannot split a card.
 - Make each card self-contained: since chunks lose the document title, repeat
   the topic or subject in the card heading or text if retrieval needs it.
 
@@ -270,8 +287,10 @@ Vector response, grouped by source **live**:
 
 - `matches` are full chunk texts, markdown links intact.
 - `similarity` is the best chunk's cosine similarity; there is no per-match
-  score. Matches came back in descending similarity order, but the SurrealDB
-  query does not guarantee it. **live**, ordering **unverified**.
+  score. `results` (sources) are sorted by descending similarity in Python
+  (`vector_search` in `open_notebook/domain/notebook.py`). **code**. Matches
+  inside one result came back in descending similarity order, but the
+  SurrealDB grouping does not guarantee it. **live**, ordering **unverified**.
 - `limit` caps the number of **chunks** before grouping (`limit: 3` gave one
   source with 3 matches). **live + code**
 - Insights and notes appear in the same list (notes have `id: "note:..."`).
