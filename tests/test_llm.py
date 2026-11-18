@@ -614,15 +614,27 @@ def test_long_prompts_are_flagged(caplog: pytest.LogCaptureFixture) -> None:
     assert "under-counted" in caplog.text
 
 
-def test_migration_to_v7_recreates_llm_tables(tmp_path: Path) -> None:
+def test_migration_to_v7_keeps_rows_and_allows_refusals(tmp_path: Path) -> None:
     path = tmp_path / "state.sqlite"
     conn = sqlite3.connect(path)
     conn.executescript("".join(MIGRATIONS[:6]) + "PRAGMA user_version = 6;")
+    conn.execute("INSERT INTO llm_cache VALUES (1, 'h', 'v1', 'm', '{}', 0)")
+    conn.execute(
+        "INSERT INTO llm_calls VALUES (1, 0, 'cards', 'h', 'v1', 'm', 10, 5, 2, 1, 0.5, 'ok')"
+    )
+    with pytest.raises(sqlite3.IntegrityError):  # the v6 CHECK rejects refusals
+        conn.execute(
+            "INSERT INTO llm_calls VALUES (1, 0, 'cards', 'h', 'v1', 'm', 0, 0, 0, 0, 0, 'refused')"
+        )
+    conn.commit()
     conn.close()
     with Store.open(path, 1) as store:
-        columns = {r[1] for r in store.conn.execute("PRAGMA table_info(llm_cache)")}
-        assert "request_hash" in columns
-        key = CacheKey("h", "v1", "m", "r")
+        assert store.get(CacheKey("h", "v1", "m")) == "{}"  # kept, empty request hash
+        assert store.get(CacheKey("h", "v1", "m", "any-real-hash")) is None
         now = dt.datetime(2024, 3, 1, tzinfo=dt.UTC)
-        store.record(CallRecord("cards", key, Usage(1, 1), 0.0, "refused", now))
-        assert store.llm_totals()[0].failed == 1
+        store.record(
+            CallRecord("cards", CacheKey("h", "v1", "m", "r"), Usage(1, 1), 0.1, "refused", now)
+        )
+        (totals,) = store.llm_totals()
+    assert (totals.requests, totals.failed) == (2, 1)
+    assert totals.cost == pytest.approx(0.6)

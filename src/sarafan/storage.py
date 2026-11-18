@@ -192,10 +192,11 @@ MIGRATIONS: tuple[str, ...] = (
     """,
     # Version 7: the answer cache key also covers the request itself (a hash
     # of instructions, schema and provider options), and refusals are logged.
-    # No released stage wrote to either table, so both are recreated.
+    # SQLite cannot change a key or a CHECK in place, so both tables are
+    # rebuilt and their rows copied. Old cache rows get an empty request hash,
+    # which no new request produces, so they are never reused.
     """
-    DROP TABLE llm_cache;
-    CREATE TABLE llm_cache (
+    CREATE TABLE llm_cache_v7 (
         chat_id INTEGER NOT NULL,
         content_hash TEXT NOT NULL,
         prompt_version TEXT NOT NULL,
@@ -205,9 +206,13 @@ MIGRATIONS: tuple[str, ...] = (
         created INTEGER NOT NULL,
         PRIMARY KEY (chat_id, content_hash, prompt_version, model, request_hash)
     );
+    INSERT INTO llm_cache_v7
+        SELECT chat_id, content_hash, prompt_version, model, '', response, created
+        FROM llm_cache;
+    DROP TABLE llm_cache;
+    ALTER TABLE llm_cache_v7 RENAME TO llm_cache;
 
-    DROP TABLE llm_calls;
-    CREATE TABLE llm_calls (
+    CREATE TABLE llm_calls_v7 (
         chat_id INTEGER NOT NULL,
         created INTEGER NOT NULL,
         stage TEXT NOT NULL,
@@ -223,6 +228,12 @@ MIGRATIONS: tuple[str, ...] = (
         outcome TEXT NOT NULL
             CHECK (outcome IN ('ok', 'invalid', 'truncated', 'refused'))
     );
+    INSERT INTO llm_calls_v7
+        SELECT chat_id, created, stage, content_hash, prompt_version, model, '',
+            input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost, outcome
+        FROM llm_calls;
+    DROP TABLE llm_calls;
+    ALTER TABLE llm_calls_v7 RENAME TO llm_calls;
     CREATE INDEX llm_calls_stage ON llm_calls (chat_id, stage);
     """,
 )
