@@ -7,7 +7,8 @@ How the work is organised: a Claude Code agent team. The lead agrees each
 task with the owner and assigns it; `developer` implements it; `reviewer`
 checks the whole batch, runs the checks and sends findings straight back to
 the developer until nothing blocking is left. Agent definitions are in
-[`.claude/agents/`](.claude/agents/).
+[`.claude/agents/`](.claude/agents/). Why the plan changed along the way is in
+[`docs/decisions.md`](docs/decisions.md).
 
 Real chats used for testing never enter the repository. They are referred to
 as chat A (plain supergroup, 143k messages) and chat B (forum, 231k messages).
@@ -85,10 +86,13 @@ itself. Episodes stay in the code as the measured baseline.
   messages later (overlap 20); both values in `sarafan.toml`. Windows are
   anchored at fixed positions from the start of the stream, so a newer export
   changes only the last window of a stream and adds new ones.
-- [ ] Context: for every message in a window whose reply target lies outside
-  it, the target is attached as a context message (following the chain up to
-  two steps, at most 20 context messages per window, dropped messages are
-  skipped). Context messages are marked as such.
+- [ ] Context is the reply thread in both directions. For a window message
+  whose reply target lies outside the window, the target is attached
+  (following the chain up to two steps). Linked replies to window messages
+  that lie outside the window are attached too, however late, so a question
+  sees all its linked answers. At most 30 context messages per window,
+  nearest in time first; dropped messages are skipped; context messages are
+  marked as such.
 - [ ] A window over the token limit (setting, default 12,000 input tokens) is
   split in half, recursively.
 - [ ] Stored per window: stream, first and last message id, message ids,
@@ -107,6 +111,11 @@ itself. Episodes stay in the code as the measured baseline.
 
 ### 11. Card prompt and 1% sample
 
+- [ ] The unit the model reads is a setting in `sarafan.toml`:
+  `unit = "windows"` (default) or `"episodes"`. Both are an ordered list of
+  messages with optional context and a content hash. The 1% sample is run
+  with both units on both real chats, and the choice per chat is made from
+  those numbers.
 - [ ] `sarafan cards`: the model gets one window and returns every card it
   finds in it, or an empty list with a short reason. Useful content is a
   question with a substantive answer, or a standalone experience report.

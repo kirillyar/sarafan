@@ -1,0 +1,89 @@
+# Decisions
+
+A journal of the turns this project took: what was tried, what the numbers
+said, what changed. Entries are added when a decision is made; `Result` is
+filled in only after it has been measured. Failed attempts stay in.
+
+Numbers come from two real chat exports that never enter the repository:
+chat A (plain supergroup, 143k messages) and chat B (forum, 231k messages).
+"Synthetic" is the generated chat from `sarafan.synth`.
+
+## 2026-11-18. The prefilter is not where the savings are
+
+Expected: dropping service messages, stickers, bots and media without text
+would cut a noticeable share of the chat before any model call.
+Measured: chat A kept 142,911 messages and dropped 1,732 (1.2%). The rule
+"a few words, no reply" would drop another 2,125 (1.5%).
+Decision: the prefilter stays a cheap hygiene step. The number of model
+calls is decided by how messages are grouped, not by filtering.
+
+## 2026-11-18. In a forum, half of the "replies" are not replies
+
+Tried: treating `reply_to_message_id` as a reply everywhere.
+Measured on chat B: 45.8% of messages "reply" to the service message that
+created a topic; this is how the export marks a post in a topic. The topic
+of a real reply is found only by walking the reply chain: 85.4% of messages
+resolve to a topic, 13.6% have none (General or pre-forum history), 1.0%
+are lost to a deleted message in the chain.
+Changed to: a topic id on every message, resolved at ingest; a post in a
+topic is stored without a reply. Without this, a rule "a reply joins its
+target's episode" would have glued a 36,000-message topic into one episode.
+
+## 2026-11-18. Cutting long episodes broke the link the rules protect
+
+Tried: episodes built by rules (a linked reply joins its target; an unlinked
+message joins the most recently active episode within 30 minutes), then any
+episode over 40 messages cut at its largest pause.
+Measured: a late reply creates the largest pause itself, so the cut removed
+it from its question. Chat A: 16,489 of 86,840 linked replies separated from
+their target; the longest uncut chain was 13,124 messages.
+Changed to: cut at the largest pause that no reply link crosses.
+Result: separated replies 16,489 -> 13,742 on chat A and 8,728 -> 4,992 on
+chat B, but single-message episodes rose from 19.8% to 28.3% on chat A. The
+fix moved the damage from linked replies to unlinked ones.
+
+## 2026-11-18. Tuning the rules trades one error for another
+
+Tried: a metric that needs no labels (hide the link of a seeded 10% of
+replies and check whether each still lands in its target's episode) and a
+grid over the rule settings on both chats.
+
+| Setting (chat A / chat B)            | Hidden reply found | Linked reply separated | Episodes        |
+|--------------------------------------|--------------------|------------------------|-----------------|
+| Rules as first written               | 66% / 66%          | 15.5% / 4.9%           | 15,029 / 26,152 |
+| Close an episode after 20 messages   | 55% / 59%          | 0.9% / 0.1%            | 10,344 / 24,236 |
+| Also a 10-minute window for joining  | 53% / 51%          | 0.9% / 0.1%            | 15,150 / 31,296 |
+
+A longer window scores best on the hidden-reply metric (68-70%) only by
+merging everything: on the synthetic chat 75% of its episodes mix
+conversations.
+Decision: close after 20 messages became the default. No setting gets an
+unlinked reply to its question in more than about two thirds of cases; that
+is the ceiling of rules that never read the text.
+
+## 2026-11-18. Windows instead of guessed boundaries
+
+Owner's review of 50 random episodes per chat: chat A shows piles of
+unrelated questions in one episode (many questions, few answers); chat B,
+where topics split the stream and replies are mostly linked, reads well.
+Also measured: the whole text of a chat is a few million tokens, well under
+a dollar per pass on the default model, so saving model calls no longer
+justifies poor boundaries.
+Changed to: the model reads overlapping windows of 60 consecutive messages
+(overlap 20) per topic, with the reply thread of every window message
+attached as context in both directions, and decides itself who answers
+whom. Cards are anchored at the question message and merged across
+overlapping windows.
+Kept: episodes remain a selectable unit, because on chat B they worked. The
+1% sample runs with both units on both chats.
+Result: not measured yet.
+
+## 2026-11-18. The cache key must contain the request, not only its subject
+
+Tried: caching model answers by episode hash, prompt version and model.
+Found in review: the topic list is part of the instructions but not of the
+key, so after the owner edits the topics every card would silently come
+back from the cache with the old ones.
+Changed to: the LLM layer itself adds a hash of the instructions, the
+response schema and the provider options to the key, so no stage can forget.
+Cost: editing the topic list re-extracts every card of the chat.
