@@ -121,10 +121,11 @@ def flatten_text(raw: RawMessage, pseudonyms: Pseudonyms) -> str:
 
 
 def rich_text(raw: RawMessage) -> str | None:
-    """Text of a `rich_message` (paragraph blocks of plain text), or None.
+    """Text of a `rich_message` (blocks of plain text), or None.
 
-    Only `paragraph` blocks with `plain` text are verified; any block whose
-    `text.text` is a string is accepted, everything else is ignored.
+    Only `plain` text is verified. Any other text type could hold a name with
+    a user id that cannot be pseudonymised here, so a message containing one
+    is treated as not understood (None). Blocks without text are ignored.
     """
     rich = raw.get("rich_message")
     blocks = rich.get("blocks") if isinstance(rich, dict) else None
@@ -133,8 +134,15 @@ def rich_text(raw: RawMessage) -> str | None:
     lines = []
     for block in blocks:
         text = block.get("text") if isinstance(block, dict) else None
-        if isinstance(text, dict) and isinstance(text.get("text"), str):
-            lines.append(text["text"])
+        if text is None:
+            continue
+        if not (
+            isinstance(text, dict)
+            and text.get("type") == "plain"
+            and isinstance(text.get("text"), str)
+        ):
+            return None
+        lines.append(text["text"])
     return "\n".join(lines) if lines else None
 
 

@@ -178,14 +178,24 @@ def test_rich_message_text(make_export: ExportFactory) -> None:
             _without_text(2, rich_message={"blocks": [{"type": "image"}]}),
             _without_text(3),
             _without_text(4, rich_message="not an object"),
+            _without_text(  # a non-plain text type could hide a name: not understood
+                5,
+                rich_message={
+                    "blocks": [
+                        {"type": "paragraph", "text": {"type": "plain", "text": "Ask "}},
+                        {"type": "paragraph", "text": {"type": "mention_name", "text": "X"}},
+                    ]
+                },
+            ),
         ],
     )
     run_prefilter(workspace)
     stored = _stored(workspace)
     assert (stored[1].text, stored[1].drop_reason) == ("First line\nSecond line", None)
-    assert [stored[i].drop_reason for i in (2, 3, 4)] == [UNSUPPORTED] * 3
+    assert [stored[i].drop_reason for i in (2, 3, 4, 5)] == [UNSUPPORTED] * 4
+    assert stored[5].text == ""
     with workspace.open_store() as store:
-        assert prefilter_stats(store).dropped == {UNSUPPORTED: 3}
+        assert prefilter_stats(store).dropped == {UNSUPPORTED: 4}
 
 
 def test_migration_to_v4_forces_reingest(make_export: ExportFactory) -> None:
@@ -275,3 +285,17 @@ def test_incremental_run_knows_the_forum_started(make_export: ExportFactory) -> 
     )
     run_prefilter(workspace)
     assert _topic(_stored(workspace)[2]) == ("unknown", None, 900)
+
+
+def test_stats_hints_at_rerun_after_upgrade(make_export: ExportFactory) -> None:
+    workspace = _workspace(make_export, FORUM)
+    run_prefilter(workspace)
+    with workspace.open_store() as store, store.transaction():
+        # What the v4 migration leaves behind: pseudonyms but no messages.
+        store.conn.execute("DELETE FROM messages")
+        store.conn.execute("DELETE FROM skipped")
+    result = CliRunner().invoke(app, ["stats", str(workspace.export)])
+    assert "hint: no messages stored; run `sarafan prefilter` again" in result.output
+    run_prefilter(workspace)
+    result = CliRunner().invoke(app, ["stats", str(workspace.export)])
+    assert "hint:" not in result.output

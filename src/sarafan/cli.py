@@ -156,8 +156,12 @@ def stats(export: ExportPath) -> None:
     """Show counts for each pipeline stage."""
     workspace = _open(export)
     with workspace.open_store() as store:
+        prefiltered = prefilter_stats(store, workspace.config.bots)
+        if prefiltered.total == 0 and store.load_pseudonyms():
+            # Messages were stored before, so a schema upgrade cleared them.
+            typer.echo("hint: no messages stored; run `sarafan prefilter` again", err=True)
         typer.echo("prefilter")
-        _echo_prefilter_stats(prefilter_stats(store, workspace.config.bots), indent="  ")
+        _echo_prefilter_stats(prefiltered, indent="  ")
         typer.echo("topics (messages, kept)")
         for count in topic_stats(store):
             typer.echo(f"  {_topic_label(count)}: {count.messages}, {count.kept}")

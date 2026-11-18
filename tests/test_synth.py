@@ -14,7 +14,7 @@ import pytest
 from sarafan.export import read_chat_info
 from sarafan.prefilter import BOT, MEDIA_WITHOUT_TEXT, STICKER, run_prefilter
 from sarafan.synth import GroundTruth, generate, write
-from sarafan.synth.generator import CHAT_ID, LOCAL_OFFSET, load_templates
+from sarafan.synth.generator import CHAT_ID, LOCAL_OFFSET, Templates, load_templates
 from sarafan.workspace import init_workspace, open_workspace
 
 KNOWLEDGE_ROLES = {"question", "answer", "confirmation", "objection"}
@@ -281,3 +281,14 @@ def test_forum_command_line(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
         runpy.run_module("sarafan.synth", run_name="__main__")
     assert exc_info.value.code == 0
     assert json.loads((out / "ground_truth.json").read_text("utf-8"))["topics"]
+
+
+def test_templates_need_a_title_for_every_fact_topic() -> None:
+    data = load_templates().model_dump()
+    del data["forum_topics"][data["facts"][0]["topic"]]
+    with pytest.raises(ValueError, match="forum_topics lacks"):
+        Templates.model_validate(data)
+    data = load_templates().model_dump()
+    del data["forum_topics"]["offtopic"]
+    with pytest.raises(ValueError, match="forum_topics lacks"):
+        Templates.model_validate(data)

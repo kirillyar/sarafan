@@ -15,9 +15,9 @@ import tomllib
 from dataclasses import dataclass, field
 from importlib import resources
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, Self
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, model_validator
 
 CHAT_ID = 1000000001
 LOCAL_OFFSET = dt.timedelta(hours=3)  # the "exporter" machine's time zone
@@ -83,6 +83,14 @@ class Templates(BaseModel):
     facts: list[FactTemplate]
     # Forum mode: topic key (a fact topic, or "offtopic") -> topic title.
     forum_topics: dict[str, str]
+
+    @model_validator(mode="after")
+    def _check_forum_topics(self) -> Self:
+        # A typo would silently move a fact to General in forum mode.
+        missing = {f.topic for f in self.facts} - set(self.forum_topics)
+        if missing or "offtopic" not in self.forum_topics:
+            raise ValueError(f"forum_topics lacks {sorted(missing) or ['offtopic']}")
+        return self
 
 
 def load_templates() -> Templates:
