@@ -1,3 +1,4 @@
+import dataclasses
 import datetime as dt
 from pathlib import Path
 from typing import Any
@@ -8,10 +9,12 @@ from typer.testing import CliRunner
 from sarafan.cli import app
 from sarafan.episodes import (
     SAMPLE_FILE_NAME,
+    AssemblyParams,
     AssemblyResult,
     assemble,
     content_hash,
     episode_stats,
+    evaluate,
     run_episodes,
     write_sample,
 )
@@ -51,7 +54,7 @@ def msg(
 
 
 def groups(messages: list[StoredMessage], max_messages: int = 40) -> list[list[int]]:
-    return [e.message_ids for e in assemble(messages, WINDOW, max_messages)]
+    return [e.message_ids for e in assemble(messages, AssemblyParams(WINDOW, max_messages))]
 
 
 # Rules
@@ -107,7 +110,7 @@ def test_topics_are_hard_boundaries() -> None:
         msg(5, 4, "a", topic=tyres),
         msg(6, 5, "d"),
     ]
-    episodes = assemble(messages, WINDOW, 40)
+    episodes = assemble(messages, AssemblyParams(WINDOW, 40))
     assert [(e.message_ids, e.topic_status, e.topic_id) for e in episodes] == [
         ([1, 3], "topic", 100),
         ([2, 5], "topic", 200),
@@ -194,7 +197,7 @@ def test_flood_with_equal_timestamps_does_not_recurse() -> None:
 
 def test_episode_fields() -> None:
     messages = [msg(1, 0, "a"), msg(2, 5, "b"), msg(3, 7, "a", dropped="gif")]
-    (episode,) = assemble(messages, WINDOW, 40)
+    (episode,) = assemble(messages, AssemblyParams(WINDOW, 40))
     assert episode.episode_id == 1
     assert episode.participants == 2
     assert (episode.date_from, episode.date_to) == (START, START + dt.timedelta(minutes=5))
@@ -351,3 +354,91 @@ def test_quality_on_synthetic_chat(
     )
     assert quality.together_share >= min_together
     assert quality.mixed_share <= max_mixed
+
+
+# Bounds on joining without a link (task #13)
+
+
+def _bounded(**changes: Any) -> AssemblyParams:
+    return dataclasses.replace(AssemblyParams(WINDOW, 40), **changes)
+
+
+def test_shorter_join_window_limits_rule_3_only() -> None:
+    messages = [msg(1, 0, "a"), msg(2, 10, "b"), msg(3, 25, "a")]
+    assert groups(messages) == [[1, 2, 3]]
+    short = _bounded(join_window=dt.timedelta(minutes=5))
+    # 2 is 10 minutes after 1: too late for rule 3; 3 is author a again within
+    # the 30-minute window, so rule 2 still joins it to episode 1.
+    assert [e.message_ids for e in assemble(messages, short)] == [[1, 3], [2]]
+
+
+def test_episode_closes_after_n_messages() -> None:
+    messages = [msg(1, 0, "a"), msg(2, 1, "b"), msg(3, 2, "a"), msg(4, 3, "c", reply=1)]
+    closed = _bounded(close_after_messages=2)
+    # 3 cannot join by author or recency, but the linked reply 4 still joins.
+    assert [e.message_ids for e in assemble(messages, closed)] == [[1, 2, 4], [3]]
+
+
+def test_episode_closes_after_a_duration() -> None:
+    messages = [msg(1, 0, "a"), msg(2, 20, "a"), msg(3, 40, "a"), msg(4, 41, "b", reply=1)]
+    closed = _bounded(close_after=dt.timedelta(minutes=10))  # 1 -> 2 already lasts 20
+    assert [e.message_ids for e in assemble(messages, closed)] == [[1, 2, 4], [3]]
+
+
+def test_default_settings_keep_plain_rules(tmp_path: Path) -> None:
+    export_path, _ = write(42, tmp_path)
+    init_workspace(export_path)
+    workspace = open_workspace(export_path)
+    run_prefilter(workspace)
+    with workspace.open_store() as store:
+        messages = store.load_messages()
+    params = AssemblyParams.from_config(workspace.config)
+    explicit = _bounded(join_window=WINDOW)
+    assert assemble(messages, params) == assemble(messages, explicit)
+
+
+# Hold-out evaluation
+
+
+def test_evaluate_hides_a_seeded_share_of_replies() -> None:
+    messages = [msg(1, 0, "q")]
+    # 20 replies to message 1, a minute apart: hiding a link still lets rule 3
+    # put the reply into the same episode.
+    messages += [msg(i, i, f"r{i}", reply=1) for i in range(2, 22)]
+    result = evaluate(messages, AssemblyParams(WINDOW, 40))
+    assert (result.hidden, result.visible) == (2, 18)
+    assert result.hidden_share == 1.0
+    assert result.separated_share == 0.0
+    assert result.largest_draft == 21
+    assert result.summary.episodes == 1
+    assert evaluate(messages, AssemblyParams(WINDOW, 40)) == result  # seeded
+
+
+def test_evaluate_counts_lost_and_separated_replies() -> None:
+    messages = [msg(1, 0, "q")]
+    # Replies far apart in time: a hidden one cannot be placed by time.
+    messages += [msg(i, i * 100, f"r{i}", reply=1) for i in range(2, 12)]
+    result = evaluate(messages, AssemblyParams(WINDOW, 4), holdout=0.1)
+    assert result.hidden == 1
+    assert result.hidden_share == 0.0
+    assert result.visible_separated > 0  # the size cut had to break links
+    assert result.largest_draft == 10  # 11 messages minus the lost one
+
+
+def test_evaluate_command_stores_nothing(make_export: ExportFactory) -> None:
+    runner = CliRunner()
+    export = make_export(chat_id=1111111111, messages=CHAT)
+    assert runner.invoke(app, ["init", str(export)]).exit_code == 0
+    assert runner.invoke(app, ["prefilter", str(export)]).exit_code == 0
+    result = runner.invoke(app, ["episodes", str(export), "--evaluate"])
+    assert result.exit_code == 0, result.output
+    lines = result.output.splitlines()
+    assert lines[0] == "evaluation (nothing stored)"
+    assert lines[1] == "  hidden replies in their target's episode: 0.0% (0 of 0)"
+    assert "  largest episode before the size cut: 2 messages" in lines
+    workspace = open_workspace(export)
+    with workspace.open_store() as store:
+        assert store.load_episodes() == []
+    both = runner.invoke(app, ["episodes", str(export), "--evaluate", "--sample", "3"])
+    assert both.exit_code == 1
+    assert "cannot be combined" in both.output

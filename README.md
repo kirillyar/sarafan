@@ -99,7 +99,20 @@ Episodes longer than `episode_max_messages` (40) are cut at their largest
 pause that no reply link crosses, so a late reply stays with the message it
 answers; only when every pause is crossed is the largest one cut anyway. Each run recomputes all episodes but writes only those that changed;
 a changed episode gets a new content hash and loses its cards, so they are
-extracted again. `--sample 50` writes 50 random episodes with their text to
+extracted again.
+
+Joining without a reply link can be bounded in `sarafan.toml`:
+`episode_join_window_minutes` gives rule 3 (most recently active episode) a
+shorter window than rule 2 (same author), and `episode_close_after_messages`
+/ `episode_close_after_minutes` close an episode to unlinked messages once it
+is that long; linked replies still join it. All three are off by default.
+`--evaluate` measures the current settings without storing anything: it
+hides the reply link of a seeded 10% of replies and reports how many of them
+still land in their target's episode, how many visible replies a size cut
+separated from their target, the episode count and sizes, and the largest
+episode before the cut.
+
+`--sample 50` writes 50 random episodes with their text to
 `.sarafan/episodes_sample.txt` for review; the file holds real chat text and
 stays local.
 

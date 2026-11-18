@@ -134,3 +134,16 @@ def test_bots_round_trip(tmp_path: Path) -> None:
 def test_bots_must_be_sender_ids() -> None:
     with pytest.raises(ValueError, match="bots"):
         _config(bots=["@example_bot"])
+
+
+def test_episode_bounds_round_trip(tmp_path: Path) -> None:
+    path = tmp_path / "sarafan.toml"
+    write_config(path, _config())
+    assert "episode_join_window_minutes =" not in path.read_text("utf-8")
+    bounded = _config(
+        episode_join_window_minutes=5,
+        episode_close_after_messages=20,
+        episode_close_after_minutes=60,
+    )
+    write_config(path, bounded)
+    assert load_config(path) == bounded

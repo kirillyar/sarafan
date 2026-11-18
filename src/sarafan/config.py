@@ -51,6 +51,10 @@ class ChatConfig(BaseModel):
     bots: list[Annotated[str, Field(pattern=r"^(user|channel)\d+$")]] = Field(default_factory=list)
     episode_window_minutes: int = Field(default=DEFAULT_EPISODE_WINDOW_MINUTES, ge=1)
     episode_max_messages: int = Field(default=DEFAULT_EPISODE_MAX_MESSAGES, ge=2)
+    # Bounds on joining without a reply link; None keeps the plain rules.
+    episode_join_window_minutes: int | None = Field(default=None, ge=1)
+    episode_close_after_messages: int | None = Field(default=None, ge=1)
+    episode_close_after_minutes: int | None = Field(default=None, ge=1)
 
 
 def link_template_for(info: ChatInfo, username: str | None) -> str:
@@ -114,6 +118,18 @@ def dump_config(config: ChatConfig) -> str:
     doc.add(tomlkit.comment("active within this many minutes; longer episodes are cut."))
     doc.add("episode_window_minutes", config.episode_window_minutes)
     doc.add("episode_max_messages", config.episode_max_messages)
+    doc.add(tomlkit.comment("Optional: a shorter window for joining the most recently active"))
+    doc.add(tomlkit.comment("episode (episode_join_window_minutes), and closing an episode to"))
+    doc.add(tomlkit.comment("unlinked messages after episode_close_after_messages messages or"))
+    doc.add(tomlkit.comment("episode_close_after_minutes minutes. Linked replies always join."))
+    for key in (
+        "episode_join_window_minutes",
+        "episode_close_after_messages",
+        "episode_close_after_minutes",
+    ):
+        value = getattr(config, key)
+        if value is not None:
+            doc.add(key, value)
     doc.add(tomlkit.nl())
 
     chat = tomlkit.table()

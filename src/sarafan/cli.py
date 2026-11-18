@@ -9,7 +9,14 @@ from typing import Annotated
 
 import typer
 
-from sarafan.episodes import episode_stats, run_episodes, write_sample
+from sarafan.episodes import (
+    AssemblyParams,
+    Evaluation,
+    episode_stats,
+    evaluate,
+    run_episodes,
+    write_sample,
+)
 from sarafan.errors import SarafanError
 from sarafan.prefilter import (
     FEW_WORDS,
@@ -118,12 +125,25 @@ def episodes(
             min=1,
         ),
     ] = None,
+    evaluate_only: Annotated[
+        bool,
+        typer.Option(
+            "--evaluate",
+            help="Measure the current settings with hidden reply links; store nothing.",
+        ),
+    ] = False,
 ) -> None:
     """Assemble discussion episodes from the kept messages."""
+    if evaluate_only and sample is not None:
+        raise _fail("--evaluate and --sample cannot be combined")
     workspace = _open(export)
     with workspace.open_store() as store:
         if not store.load_pseudonyms():
             raise _fail("no messages stored; run `sarafan prefilter` first")
+        if evaluate_only:
+            params = AssemblyParams.from_config(workspace.config)
+            _echo_evaluation(evaluate(store.load_messages(), params))
+            return
     result = run_episodes(workspace)
     typer.echo(
         f"episodes: {result.total} (new {result.new}, changed {result.changed}, "
@@ -172,6 +192,24 @@ def stats(export: ExportPath) -> None:
         typer.echo("  sizes (messages: episodes)")
         for label, episodes_of_size in stats.sizes.items():
             typer.echo(f"    {label}: {episodes_of_size}")
+
+
+def _echo_evaluation(result: Evaluation) -> None:
+    summary = result.summary
+    typer.echo("evaluation (nothing stored)")
+    typer.echo(
+        f"  hidden replies in their target's episode: {result.hidden_share:.1%} "
+        f"({result.hidden_joined} of {result.hidden})"
+    )
+    typer.echo(
+        f"  visible replies separated from their target: {result.separated_share:.1%} "
+        f"({result.visible_separated} of {result.visible})"
+    )
+    typer.echo(f"  episodes: {summary.episodes}, single-message share: {summary.single_share:.1%}")
+    typer.echo(f"  largest episode before the size cut: {result.largest_draft} messages")
+    typer.echo("  sizes (messages: episodes)")
+    for label, episodes_of_size in summary.sizes.items():
+        typer.echo(f"    {label}: {episodes_of_size}")
 
 
 def _topic_label(count: TopicCount) -> str:
