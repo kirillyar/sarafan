@@ -324,6 +324,27 @@ def test_empty_and_failed_units(make_export: ExportFactory) -> None:
     assert [c.card.anchor_id for c in merged] == [25]
 
 
+class StrayProvider(CardProvider):
+    """Every card points at a message number that is not in the excerpt."""
+
+    def complete(self, request: Request) -> Completion:
+        completion = super().complete(request)
+        answer = json.loads(completion.text)
+        for card in answer["cards"]:
+            card["anchor"] = 999
+        return Completion(text=json.dumps(answer), usage=completion.usage)
+
+
+def test_unit_with_every_card_dropped_says_so(make_export: ExportFactory) -> None:
+    workspace = _workspace(make_export)
+    run, merged, results, _ = _extract(workspace, StrayProvider())
+    assert (run.with_cards, run.empty, run.rejections.bad_anchor) == (0, 9, 18)
+    assert merged == []
+    assert results["1-20"].reason == (
+        "all 2 cards dropped: anchored in context or outside the excerpt"
+    )
+
+
 def test_sample_dry_run_and_budget(make_export: ExportFactory) -> None:
     workspace = _workspace(make_export)
     dry, _, results, client = _extract(workspace, CardProvider(), dry_run=True)

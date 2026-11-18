@@ -378,7 +378,7 @@ def extract_cards(  # noqa: PLR0913 - one stage run with its options
         run.extracted += 1
         cards = to_cards(answer, rendered, messages, config, run.rejections)
         sized = [(card, card_tokens(card)) for card in cards]
-        reason = "" if cards else answer.reason.strip() or "no cards"
+        reason = "" if cards else _empty_reason(answer)
         _tally(run, unit, messages, sized, reason, sample=sample is not None)
         store.save_unit_result(
             kind,
@@ -402,6 +402,12 @@ def _up_to_date(stored: UnitResult | None, unit: ReadUnit, fingerprint: str) -> 
         and stored.content_hash == unit.content_hash
         and stored.request_hash == fingerprint
     )
+
+
+def _empty_reason(answer: UnitAnswer) -> str:
+    if answer.cards:
+        return f"all {len(answer.cards)} cards dropped: anchored in context or outside the excerpt"
+    return answer.reason.strip() or "no cards"
 
 
 def _tally(  # noqa: PLR0913 - one unit's result with what it was read from
