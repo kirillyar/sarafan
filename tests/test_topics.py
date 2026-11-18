@@ -82,11 +82,19 @@ def test_topic_resolution(make_export: ExportFactory) -> None:
 
 
 def test_non_forum_chat_has_no_topics(make_export: ExportFactory) -> None:
-    workspace = _workspace(make_export, [raw_message(1), raw_message(2, reply_to_message_id=1)])
+    workspace = _workspace(
+        make_export,
+        [
+            raw_message(1),
+            raw_message(2, reply_to_message_id=1),
+            raw_message(3, reply_to_message_id=900),  # target missing: still no topic
+        ],
+    )
     run_prefilter(workspace)
     assert {_topic(m) for m in _stored(workspace).values()} == {
         ("none", None, None),
         ("none", None, 1),
+        ("none", None, 900),
     }
 
 
@@ -233,3 +241,37 @@ def test_topic_without_date_is_reported(make_export: ExportFactory) -> None:
     workspace = _workspace(make_export, [broken])
     with pytest.raises(SarafanError, match="topic 1: missing or invalid"):
         run_prefilter(workspace)
+
+
+def test_broken_chain_before_any_topic_is_no_topic(make_export: ExportFactory) -> None:
+    workspace = _workspace(
+        make_export,
+        [
+            raw_message(1, reply_to_message_id=900),  # missing target, no topic yet
+            raw_message(2, reply_to_message_id=3, reply_to_peer_id="channel2222222222"),
+            raw_message(3, reply_to_message_id=1),  # inherits "no topic"
+            topic_created(4, "Engine"),  # the forum starts here
+            raw_message(5, reply_to_message_id=901),  # now a broken chain is unknown
+            raw_message(6, reply_to_message_id=1),  # reply into pre-forum history
+        ],
+    )
+    run_prefilter(workspace)
+    stored = _stored(workspace)
+    assert {i: _topic(m) for i, m in stored.items()} == {
+        1: ("none", None, 900),
+        2: ("none", None, None),
+        3: ("none", None, 1),
+        5: ("unknown", None, 901),
+        6: ("none", None, 1),
+    }
+
+
+def test_incremental_run_knows_the_forum_started(make_export: ExportFactory) -> None:
+    workspace = _workspace(make_export, [topic_created(1, "Engine")])
+    run_prefilter(workspace)
+    make_export(
+        chat_id=CHAT_ID,
+        messages=[topic_created(1, "Engine"), raw_message(2, reply_to_message_id=900)],
+    )
+    run_prefilter(workspace)
+    assert _topic(_stored(workspace)[2]) == ("unknown", None, 900)

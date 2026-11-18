@@ -73,8 +73,8 @@ In a forum chat every message is assigned its topic. The export only marks
 topics through replies, so a post in a topic (a "reply" to the topic itself)
 is stored as a post, not a reply, and a real reply inherits the topic of its
 parent. Messages outside any topic (General, or history from before the
-forum) are "no topic"; messages whose reply chain is broken are "unknown
-topic".
+forum) are "no topic"; once the forum has started, messages whose reply
+chain is broken are "unknown topic".
 
 `stats` shows how many messages came in, were kept and were dropped, by
 reason. It also lists bot candidates: senders whose display name ends in

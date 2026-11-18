@@ -244,8 +244,10 @@ class TopicResolver:
     in that topic and is not a reply. A real reply inherits the topic of its
     parent, looked up among this run's messages and then in the database, so
     a chain started in an earlier incremental run continues. No reply field
-    means no topic; a reply into another chat or to an id that is not stored
-    means the topic is unknown. See docs/telegram-export-format.md.
+    means no topic. A reply into another chat or to an id that is not stored
+    means the topic is unknown, but only once the chat has a topic; before
+    that (no forum, or history before the forum) it means no topic too. See
+    docs/telegram-export-format.md.
     """
 
     def __init__(self, store: Store) -> None:
@@ -269,15 +271,18 @@ class TopicResolver:
         reply_to = message.reply_to_message_id
         status: TopicStatus
         topic_id: int | None = None
+        # Before the first topic exists (a chat that is not a forum, or history
+        # from before the forum) a broken chain cannot hide a topic.
+        broken: TopicStatus = "unknown" if self._topic_ids else "none"
         if "reply_to_peer_id" in raw:
-            status = "unknown"
+            status = broken
         elif reply_to is None:
             status = "none"
         elif reply_to in self._topic_ids:
             status, topic_id, reply_to = "topic", reply_to, None
         else:
             parent = self._seen.get(reply_to) or self._store.message_topic(reply_to)
-            status, topic_id = parent if parent is not None else ("unknown", None)
+            status, topic_id = parent if parent is not None else (broken, None)
         self._seen[message.message_id] = (status, topic_id)
         return message.model_copy(
             update={
