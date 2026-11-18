@@ -49,5 +49,7 @@ message links, and confirmation/objection counts.
   commits, or review messages. Tests and examples use synthetic data only.
 - Secrets come from environment variables.
 - Commit straight to `master`; history must stay meaningful.
+- Agent team: the lead pushes only approved ranges and restarts `reviewer`
+  after every approved task and `developer` before a large one.
 - Before handing work to review: `ruff check`, `ruff format --check`, `mypy`,
   and `pytest` all pass.
