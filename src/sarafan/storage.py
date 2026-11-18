@@ -307,20 +307,19 @@ class Store:
             counts[reason] = counts.get(reason, 0) + count
         return counts
 
-    def bot_candidates(self, exclude: Iterable[str]) -> list[tuple[str, str, int]]:
-        """(from_id, display name, message count) of senders named like bots.
+    def named_senders(self) -> list[tuple[str, str, int]]:
+        """(from_id, display name, message count) of senders with a known name.
 
-        Real display names: for the local `stats` output only.
+        Real display names: for local output only, never for anything sent out.
         """
-        excluded = set(exclude)
         rows = self.conn.execute(
             "SELECT p.key, p.name, count(m.message_id) FROM pseudonyms p"
             " JOIN messages m ON m.chat_id = p.chat_id AND m.from_id = p.key"
-            " WHERE p.chat_id = ? AND lower(rtrim(p.name)) LIKE '%bot'"
+            " WHERE p.chat_id = ? AND p.name IS NOT NULL"
             " GROUP BY p.key, p.name ORDER BY count(m.message_id) DESC, p.key",
             (self.chat_id,),
         )
-        return [(key, name, count) for key, name, count in rows if key not in excluded]
+        return [(key, name, count) for key, name, count in rows]
 
     def iter_unanswered_kept(self) -> Iterable[tuple[int, str]]:
         """(id, text) of kept messages that are not replies and got no reply."""

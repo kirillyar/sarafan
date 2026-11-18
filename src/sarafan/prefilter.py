@@ -26,6 +26,10 @@ _TEXTLESS_MEDIA_KINDS = frozenset(
     {"photo", "video", "voice", "video message", "audio", "file", "contact", "location", "media"}
 )
 
+# Display name endings that make a sender a bot candidate in stats; compared
+# after casefold(). The second one is the Russian word for "bot".
+BOT_NAME_ENDINGS = ("bot", "\u0431\u043e\u0442")
+
 # "Single participant, a few words, no reply": counted, never dropped.
 FEW_WORDS = 3
 
@@ -77,5 +81,18 @@ def prefilter_stats(store: Store, bots: Iterable[str] = ()) -> PrefilterStats:
         kept=kept,
         dropped=dropped,
         few_words_unanswered=few_words,
-        bot_candidates=store.bot_candidates(bots),
+        bot_candidates=bot_candidates(store, bots),
     )
+
+
+def bot_candidates(store: Store, bots: Iterable[str]) -> list[tuple[str, str, int]]:
+    """Senders not in `bots` whose display name ends like a bot's name.
+
+    Nothing is dropped by name; the list only tells the owner which ids to add.
+    """
+    listed = set(bots)
+    return [
+        (from_id, name, count)
+        for from_id, name, count in store.named_senders()
+        if from_id not in listed and name.rstrip().casefold().endswith(BOT_NAME_ENDINGS)
+    ]

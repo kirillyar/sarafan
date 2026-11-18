@@ -138,9 +138,13 @@ def test_bot_candidates_by_name(make_export: ExportFactory) -> None:
         raw_message(3, from_id="user2", **{"from": "Robot Fan"}),  # "bot" not at the end
         raw_message(4, from_id="user3", **{"from": None}),
         raw_message(5, from_id="user4", **{"from": "PARTSBOT"}),
+        # Cyrillic "Bot" and "BOT" endings, written as escapes (no Russian in code).
+        raw_message(6, from_id="user5", **{"from": "Parts \u0411\u043e\u0442"}),
+        raw_message(7, from_id="user6", **{"from": "PARTS\u0411\u041e\u0422"}),
     ]
     workspace = _workspace(make_export, chat)
     run_prefilter(workspace)
     with workspace.open_store() as store:
         candidates = prefilter_stats(store, ["user4"]).bot_candidates
-    assert candidates == [("user1", "Parts Notifier bot ", 2)]
+    assert [c[0] for c in candidates] == ["user1", "user5", "user6"]
+    assert candidates[0] == ("user1", "Parts Notifier bot ", 2)
