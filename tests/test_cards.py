@@ -438,3 +438,14 @@ def test_script_hint_for_non_latin_chats() -> None:
     assert "written mostly in Cyrillic script" in hinted.turns[0].text
     plain = card_request(_config(), render_unit(unit, {1: msg(1, "which oil?")}))
     assert "script" not in plain.turns[0].text
+
+
+def test_script_hint_ignores_the_latin_markup() -> None:
+    # Short Cyrillic replies are outnumbered by the Latin dates, labels and arrows.
+    yes, no, sure = "\u0434\u0430?", "\u043d\u0435\u0442", "\u0430\u0433\u0430"
+    unit = ReadUnit("windows", "1-3", (2, 3), (1,), "h")
+    messages = {1: msg(1, yes), 2: msg(2, no, reply=1), 3: msg(3, sure, reply=5)}
+    rendered = render_unit(unit, messages)
+    assert dominant_script(rendered.text) == "LATIN"
+    assert rendered.script == "CYRILLIC"
+    assert "written mostly in Cyrillic script" in card_request(_config(), rendered).turns[0].text

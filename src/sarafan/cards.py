@@ -85,6 +85,7 @@ class RenderedUnit:
     text: str
     numbers: dict[int, int]  # message number in the prompt -> message id
     window_numbers: frozenset[int]  # numbers of unit messages (not context)
+    script: str | None  # dominant script of the message texts, markup left out
 
 
 def render_unit(unit: ReadUnit, messages: dict[int, StoredMessage]) -> RenderedUnit:
@@ -107,6 +108,7 @@ def render_unit(unit: ReadUnit, messages: dict[int, StoredMessage]) -> RenderedU
         text="\n".join(lines),
         numbers={n: message_id for message_id, n in number_of.items()},
         window_numbers=frozenset(number_of[i] for i in unit.message_ids),
+        script=dominant_script(" ".join(messages[i].text for i in ids)),
     )
 
 
@@ -164,7 +166,7 @@ def dominant_script(text: str) -> str | None:
 
 def card_request(config: ChatConfig, rendered: RenderedUnit) -> Request:
     body = rendered.text
-    script = dominant_script(body)
+    script = rendered.script
     if script and script != "LATIN":
         # Models drift into English when the instructions are in English.
         body += (
