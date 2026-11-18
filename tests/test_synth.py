@@ -210,3 +210,74 @@ def test_chat_threads_do_not_repeat(demo: tuple[dict[str, Any], GroundTruth]) ->
     assert len(chains) == len(load_templates().offtopic) + len(load_templates().arguments)
     lines = [line for chain in chains.values() for line in chain]
     assert len(set(lines)) == len(lines)  # no line repeats anywhere
+
+
+@pytest.fixture(scope="module")
+def forum() -> tuple[dict[str, Any], GroundTruth]:
+    return generate(42, forum=True)
+
+
+def test_default_output_has_no_forum_data(tmp_path: Path) -> None:
+    export_path, truth_path = write(42, tmp_path)
+    truth = json.loads(truth_path.read_text("utf-8"))
+    assert "topics" not in truth
+    assert all("topic_id" not in m for m in truth["messages"])
+    export = json.loads(export_path.read_text("utf-8"))
+    assert all(m.get("action") != "topic_created" for m in export["messages"])
+
+
+def test_forum_export_structure(forum: tuple[dict[str, Any], GroundTruth]) -> None:
+    export, truth = forum
+    messages = _by_id(export)
+    topic_ids = {t.topic_id for t in truth.topics}
+    assert len(topic_ids) == len(load_templates().forum_topics)
+    for topic in truth.topics:
+        created = messages[topic.topic_id]
+        assert (created["type"], created["action"]) == ("service", "topic_created")
+        assert created["title"] == topic.title
+    general = 0
+    for role in truth.messages:
+        message = messages[role.message_id]
+        if message["type"] == "service":
+            assert role.topic_id is None
+            continue
+        reply = message.get("reply_to_message_id")
+        if role.reply_linked:
+            assert reply == role.reply_to  # real replies keep their parent
+        elif role.topic_id is not None:
+            assert reply == role.topic_id  # a post carries the topic marker
+        else:
+            assert reply is None
+            general += 1
+        if role.reply_to is not None:
+            assert truth.messages[role.reply_to - 1].topic_id == role.topic_id
+    assert general > 0
+    assert any(r.reply_linked and r.topic_id is not None for r in truth.messages)
+
+
+def test_ingest_recovers_forum_topics(tmp_path: Path) -> None:
+    export_path, truth_path = write(42, tmp_path, forum=True)
+    truth = GroundTruth.model_validate_json(truth_path.read_text("utf-8"))
+    init_workspace(export_path)
+    workspace = open_workspace(export_path)
+    run_prefilter(workspace)
+    with workspace.open_store() as store:
+        stored = {m.message_id: m for m in store.load_messages()}
+        stored_topics = {t.topic_id: t.title for t in store.load_topics()}
+    assert stored_topics == {t.topic_id: t.title for t in truth.topics}
+    for role in truth.messages:
+        if role.message_id not in stored:
+            continue
+        message = stored[role.message_id]
+        expected = ("topic", role.topic_id) if role.topic_id else ("none", None)
+        assert (message.topic_status, message.topic_id) == expected
+        assert message.reply_to_message_id == (role.reply_to if role.reply_linked else None)
+
+
+def test_forum_command_line(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    out = tmp_path / "forum"
+    monkeypatch.setattr(sys, "argv", ["synth", "--forum", "--out", str(out)])
+    with pytest.raises(SystemExit) as exc_info:
+        runpy.run_module("sarafan.synth", run_name="__main__")
+    assert exc_info.value.code == 0
+    assert json.loads((out / "ground_truth.json").read_text("utf-8"))["topics"]

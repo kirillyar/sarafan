@@ -155,6 +155,17 @@ arguments = [
   ],
 ]
 
+# Forum mode: topic titles by key. Keys are the `topic` values of the facts
+# below, plus "offtopic" for chats and arguments.
+[forum_topics]
+engine = "Двигатель и топливо"
+tyres = "Шины и диски"
+electrics = "Электрика"
+brakes = "Тормоза"
+maintenance = "Обслуживание своими руками"
+service = "Сервис и гарантия"
+offtopic = "Флуд"
+
 # Planted knowledge. Optional `confirmations` replace the generic ones for
 # that fact. kind: "qa" (question and answer) or "experience"
 # (someone shares what happened to them, nobody asked). consensus:

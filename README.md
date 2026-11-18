@@ -109,6 +109,9 @@ uv run sarafan prefilter demo/result.json
 
 `demo/ground_truth.json` lists every planted fact (topic, kind, consensus)
 with the ids of its question, answer, confirmation and objection messages,
-and the role of every message. The chat text is Russian, like the target
+and the role of every message. With `--forum` the chat is a forum: topics
+are created first, posts in a topic carry the topic marker, real replies
+keep their parent, some messages stay in General, and the ground truth adds
+the topic of every message. The chat text is Russian, like the target
 chats; it lives in `src/sarafan/synth/templates_ru.toml`, the only file in
 the repository allowed to contain Russian.

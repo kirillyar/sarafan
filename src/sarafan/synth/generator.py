@@ -33,6 +33,7 @@ P_MENTION = 0.2  # a reply starts with a mention of the person answered
 P_LONG_PAUSE = 0.05  # hours pass before the next message
 P_EDITED = 0.15  # a knowledge message was edited
 P_REACTIONS = 0.7  # an answer got emoji reactions
+P_GENERAL = 0.2  # forum mode: a fact is discussed in General, not its topic
 
 Role = Literal[
     "question",
@@ -80,6 +81,8 @@ class Templates(BaseModel):
     offtopic: list[list[str]]
     arguments: list[list[str]]
     facts: list[FactTemplate]
+    # Forum mode: topic key (a fact topic, or "offtopic") -> topic title.
+    forum_topics: dict[str, str]
 
 
 def load_templates() -> Templates:
@@ -121,13 +124,27 @@ class MessageRole(BaseModel):
     thread_id: int
     reply_to: int | None = None
     reply_linked: bool
+    topic_id: int | None = None  # forum mode only; None is General
+
+
+class ForumTopic(BaseModel):
+    topic_id: int  # id of the topic_created service message
+    key: str
+    title: str
 
 
 class GroundTruth(BaseModel):
+    """Planted facts and the role of every message.
+
+    `topics` and `MessageRole.topic_id` exist only in forum mode; without it
+    they are left out of the JSON, so the default output does not change.
+    """
+
     seed: int
     chat_id: int
     facts: list[PlantedFact]
     messages: list[MessageRole]
+    topics: list[ForumTopic] = []
 
 
 # Generation
@@ -156,12 +173,14 @@ class Planned:
     extra: dict[str, Any] = field(default_factory=dict)
     message_id: int = 0
     thread_id: int = 0
+    topic: Planned | None = None  # forum mode: its topic_created message
 
 
 @dataclass
 class Generator:
     seed: int
     templates: Templates
+    forum: bool = False
     rng: random.Random = field(init=False)
     people: list[Person] = field(init=False)
     bot: Person = field(init=False)
@@ -283,7 +302,38 @@ class Generator:
         for thread_id, thread in enumerate(threads):
             for message in thread:
                 message.thread_id = thread_id
-        return self._interleave(threads)
+        if not self.forum:
+            return self._interleave(threads)
+        # Forum mode draws extra random numbers only here, after everything
+        # the default mode draws, and puts the topics first.
+        topics = self._place_in_topics(threads, first_thread_id=len(threads) + 1)
+        return topics + self._interleave(threads)
+
+    def _place_in_topics(self, threads: list[list[Planned]], first_thread_id: int) -> list[Planned]:
+        admin = self.people[0]
+        topics: dict[str, Planned] = {}
+        for offset, (key, title) in enumerate(self.templates.forum_topics.items()):
+            created = Planned("service", admin, extra={"action": "topic_created", "title": title})
+            created.thread_id = first_thread_id + offset
+            created.extra["key"] = key
+            topics[key] = created
+        choices: list[Planned | None] = [*topics.values(), None]
+        for thread in threads:
+            first = thread[0]
+            topic: Planned | None
+            if first.role == "service":
+                topic = None  # joins happen outside topics
+            elif first.fact_id is not None:
+                fact = next(f for f in self.templates.facts if f.id == first.fact_id)
+                in_general = self.rng.random() < P_GENERAL
+                topic = None if in_general else topics.get(fact.topic)
+            elif first.role in ("offtopic", "argument"):
+                topic = topics.get("offtopic")
+            else:
+                topic = self.rng.choice(choices)
+            for message in thread:
+                message.topic = topic
+        return list(topics.values())
 
     def _interleave(self, threads: list[list[Planned]]) -> list[Planned]:
         pending = list(threads)
@@ -365,6 +415,9 @@ def render(generator: Generator, plan: list[Planned]) -> list[dict[str, Any]]:
         message = base | {"from": author.name, "from_id": author.from_id}
         if planned.reply_to is not None and planned.reply_linked:
             message["reply_to_message_id"] = planned.reply_to.message_id
+        elif planned.topic is not None:
+            # A post in a topic "replies" to the topic_created message.
+            message["reply_to_message_id"] = planned.topic.message_id
         if "sticker" in planned.extra:
             message |= {
                 "file": "(File not included. Change data exporting settings to download.)",
@@ -408,6 +461,8 @@ def _service_fields(planned: Planned) -> dict[str, Any]:
         fields["inviter"] = "Group"
     if action == "pin_message":
         fields["message_id"] = planned.extra["pin"].message_id
+    if action == "topic_created":
+        fields["title"] = planned.extra["title"]
     return fields | {"text": "", "text_entities": []}
 
 
@@ -440,16 +495,27 @@ def ground_truth(seed: int, plan: list[Planned], templates: Templates) -> Ground
             thread_id=m.thread_id,
             reply_to=m.reply_to.message_id if m.reply_to else None,
             reply_linked=m.reply_to is not None and m.reply_linked,
+            topic_id=m.topic.message_id if m.topic else None,
         )
         for m in plan
     ]
-    return GroundTruth(seed=seed, chat_id=CHAT_ID, facts=facts, messages=roles)
+    topics = [
+        ForumTopic(topic_id=m.message_id, key=m.extra["key"], title=m.extra["title"])
+        for m in plan
+        if m.extra.get("action") == "topic_created"
+    ]
+    return GroundTruth(seed=seed, chat_id=CHAT_ID, facts=facts, messages=roles, topics=topics)
 
 
-def generate(seed: int) -> tuple[dict[str, Any], GroundTruth]:
-    """The export as a JSON-ready dict and its ground truth."""
+def generate(seed: int, *, forum: bool = False) -> tuple[dict[str, Any], GroundTruth]:
+    """The export as a JSON-ready dict and its ground truth.
+
+    With `forum`, the chat is a forum: topics are created first, posts in a
+    topic carry the topic marker, real replies keep their parent, and some
+    messages stay in General.
+    """
     templates = load_templates()
-    generator = Generator(seed, templates)
+    generator = Generator(seed, templates, forum=forum)
     plan = generator.plan()
     messages = render(generator, plan)
     export = {
@@ -461,12 +527,16 @@ def generate(seed: int) -> tuple[dict[str, Any], GroundTruth]:
     return export, ground_truth(seed, plan, templates)
 
 
-def write(seed: int, out: Path) -> tuple[Path, Path]:
+def write(seed: int, out: Path, *, forum: bool = False) -> tuple[Path, Path]:
     """Write `result.json` and `ground_truth.json` into `out`."""
-    export, truth = generate(seed)
+    export, truth = generate(seed, forum=forum)
     out.mkdir(parents=True, exist_ok=True)
     export_path = out / "result.json"
     truth_path = out / "ground_truth.json"
     export_path.write_text(json.dumps(export, ensure_ascii=False, indent=1) + "\n", "utf-8")
-    truth_path.write_text(truth.model_dump_json(indent=2) + "\n", "utf-8")
+    # Without forum mode the topic fields are omitted, keeping the output stable.
+    exclude: dict[str, Any] | None = (
+        None if forum else {"topics": True, "messages": {"__all__": {"topic_id"}}}
+    )
+    truth_path.write_text(truth.model_dump_json(indent=2, exclude=exclude) + "\n", "utf-8")
     return export_path, truth_path

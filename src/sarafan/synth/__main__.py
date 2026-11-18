@@ -15,9 +15,10 @@ def main(
     seed: Annotated[int, typer.Option(help="Random seed; the same seed gives the same files.")] = (
         DEMO_SEED
     ),
+    forum: Annotated[bool, typer.Option(help="Make the chat a forum with topics.")] = False,
 ) -> None:
     """Generate a synthetic Telegram export with known questions and answers."""
-    export_path, truth_path = write(seed, out)
+    export_path, truth_path = write(seed, out, forum=forum)
     typer.echo(f"wrote {export_path} and {truth_path}")
 
 
