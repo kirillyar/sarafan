@@ -191,7 +191,7 @@ def test_refusal_is_recorded_and_not_retried() -> None:
 def test_budget_stops_the_run_and_keeps_finished_work() -> None:
     provider = FakeProvider(VALID, VALID, VALID)
     request = _request()
-    # Each call costs $0.002; its worst case (every character a token, the
+    # Each call costs $0.002; its worst case (every UTF-8 byte a token, the
     # whole output limit) is a little above $0.0026.
     worst = (
         len(request.instructions.encode())
@@ -227,6 +227,7 @@ class ThreadedProvider:
         self.in_flight = 0
         self.most_in_flight = 0
         self.started: list[str] = []
+        self.release = threading.Event()  # lets "blocked" requests finish
 
     def options(self) -> dict[str, object]:
         return {}
@@ -249,6 +250,11 @@ class ThreadedProvider:
             if text.startswith("ctrl-c"):
                 signal.pthread_kill(threading.main_thread().ident or 0, signal.SIGINT)
                 time.sleep(0.05)
+                if text.startswith("ctrl-c twice"):
+                    signal.pthread_kill(threading.main_thread().ident or 0, signal.SIGINT)
+                    time.sleep(0.05)
+            if text.startswith("blocked"):
+                self.release.wait(timeout=5)
             answer = "{}" if text.startswith("invalid") else VALID
             return Completion(text=answer, usage=Usage(input=1000, output=100))
         finally:
@@ -360,6 +366,71 @@ def test_ctrl_c_in_the_caller_still_caches_the_requests_in_flight() -> None:
     rerun = dict(client.ask_all(jobs, Answer))
     assert sorted(rerun) == [0, 1, 2]
     assert len(provider.started) == 3  # nothing paid twice
+
+
+def test_a_second_ctrl_c_quits_without_waiting() -> None:
+    provider = ThreadedProvider()
+    client, cache, _ = _client(provider, concurrency=2)
+    seen: list[int] = []
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            _drain(client.ask_all(_jobs("blocked", "ctrl-c twice"), Answer), seen)
+        assert not provider.release.is_set()  # the blocked request is still running
+        assert 0 not in seen
+        assert all("blocked" not in key.content_hash for key in cache.entries)
+    finally:
+        provider.release.set()
+
+
+class InterruptedCache(MemoryCache):
+    """A Ctrl-C lands while the first answer is being written."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.fired = False
+
+    def put(self, key: CacheKey, response: str) -> None:
+        if not self.fired:
+            self.fired = True
+            signal.raise_signal(signal.SIGINT)
+        super().put(key, response)
+
+
+def test_ctrl_c_while_an_answer_is_stored_keeps_it() -> None:
+    provider, cache, recorder = ThreadedProvider(), InterruptedCache(), Recorder()
+    client = LLMClient(provider, PRICES, cache, recorder, stage="cards", concurrency=3)
+    jobs = _jobs("fast", "slow 1", "slow 2")
+    seen: list[int] = []
+    with pytest.raises(KeyboardInterrupt):
+        _drain(client.ask_all(jobs, Answer), seen)
+    assert sorted(seen) == [0, 1, 2]
+    assert len(recorder.calls) == len(cache.entries) == 3
+    dict(client.ask_all(jobs, Answer))
+    assert len(provider.started) == 3  # nothing sent again
+
+
+class BrokenRecorder(Recorder):
+    def record(self, call: CallRecord) -> None:
+        if "boom" in call.key.content_hash:
+            raise sqlite3.OperationalError("disk I/O error")
+        super().record(call)
+
+
+def test_lost_answers_are_logged_when_the_caller_is_gone(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    provider = ThreadedProvider()
+    client = LLMClient(
+        provider, PRICES, MemoryCache(), BrokenRecorder(), stage="cards", concurrency=3
+    )
+
+    def store_first_then_interrupt() -> None:
+        for _ in client.ask_all(_jobs("fast", "slow boom", "invalid slow"), Answer):
+            raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        store_first_then_interrupt()
+    assert "lost the answer of a request in flight" in caplog.text
 
 
 def test_ask_all_sends_one_request_per_key() -> None:

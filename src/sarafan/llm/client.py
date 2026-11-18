@@ -11,14 +11,15 @@ import hashlib
 import json
 import logging
 import queue
+import signal
 import threading
 from collections import Counter, deque
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, as_completed, wait
 from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, Protocol, Self
 
 from pydantic import BaseModel, ValidationError
 
@@ -136,6 +137,36 @@ class _Workers:
                     future.set_exception(exc)
 
 
+class _HeldInterrupt:
+    """Holds a Ctrl-C back until a step that must not be cut has run.
+
+    Used around steps whose interruption would lose a paid answer: queueing
+    a request together with its bookkeeping, and taking a finished one out of
+    the bookkeeping together with caching it. `held` says whether a Ctrl-C
+    came meanwhile. Signal handlers can only be set on the main thread;
+    elsewhere nothing is held.
+    """
+
+    def __init__(self) -> None:
+        self.held = False
+        self._installed = False
+        self._previous: Any = None
+
+    def __enter__(self) -> Self:
+        if threading.current_thread() is threading.main_thread():
+            self._previous = signal.signal(signal.SIGINT, self._hold)
+            self._installed = True
+        return self
+
+    def _hold(self, signum: int, frame: object) -> None:
+        self.held = True
+
+    def __exit__(self, *exc: object) -> None:
+        if self._installed:
+            previous = self._previous if self._previous is not None else signal.default_int_handler
+            signal.signal(signal.SIGINT, previous)
+
+
 class _Batch[T: BaseModel]:
     """The bookkeeping of one LLMClient.ask_all call; used on the caller's thread."""
 
@@ -149,6 +180,12 @@ class _Batch[T: BaseModel]:
         self.by_key: dict[CacheKey, Future[_Resolution[T]]] = {}
         self.stop: BaseException | None = None
         self.workers = _Workers(min(client.concurrency, len(jobs)))
+
+    def interrupt(self, exc: KeyboardInterrupt) -> None:
+        """A Ctrl-C: the first stops new requests, a second one ends the run at once."""
+        if isinstance(self.stop, KeyboardInterrupt):
+            raise exc
+        self.stop = exc
 
     def start(self) -> list[tuple[int, T]]:
         """Submit jobs up to the concurrency; the cache hits met on the way."""
@@ -165,36 +202,54 @@ class _Batch[T: BaseModel]:
             elif client.mode == "replay":
                 self.stop = CacheMiss(f"no cached answer for {key} (replay mode)")
             else:
-                future = self.workers.submit(partial(client._resolve, request, self.answer, key))
-                self.running[future], self.by_key[key] = (key, [index]), future
+                call = partial(client._resolve, request, self.answer, key)
+                with _HeldInterrupt() as hold:
+                    future = self.workers.submit(call)
+                    self.running[future], self.by_key[key] = (key, [index]), future
+                if hold.held:
+                    self.interrupt(KeyboardInterrupt())
         return hits
 
-    def take(self, finished: Iterable[Future[_Resolution[T]]]) -> list[tuple[int, T | LLMError]]:
-        """Account and cache finished requests; their answers or item errors."""
+    def order(self, future: Future[_Resolution[T]]) -> list[int]:
+        return self.running[future][1]
+
+    def take(self, future: Future[_Resolution[T]]) -> tuple[list[tuple[int, T | LLMError]], bool]:
+        """Account and cache a finished request: its answer or item error per job.
+
+        Also says whether a Ctrl-C was held back meanwhile.
+        """
         results: list[tuple[int, T | LLMError]] = []
-        for future in sorted(finished, key=lambda f: self.running[f][1]):
+        with _HeldInterrupt() as hold:
             key, indexes = self.running.pop(future)
             del self.by_key[key]
             try:
                 result: T | LLMError = self.client._finish(future.result())
             except (BudgetExceeded, ProviderError) as exc:
                 self.stop = self.stop or exc
-                continue
             except LLMError as exc:
-                result = exc
+                results = [(index, exc) for index in indexes]
             except Exception as exc:  # a bug: still keep what else is in flight
                 self.stop = self.stop or exc
-                continue
-            results += [(index, result) for index in indexes]
-        return results
+            else:
+                results = [(index, result) for index in indexes]
+        return results, hold.held
 
     def settle(self) -> None:
-        """Finish requests in flight into the cache when nobody reads the answers."""
-        for future in as_completed(self.running):
-            try:
-                self.client._finish(future.result())
-            except Exception:  # nobody reads its error either
-                continue
+        """Finish requests in flight into the cache when nobody reads the answers.
+
+        A Ctrl-C here (the second one) gives up on them; the caller's first
+        one is already on its way out.
+        """
+        try:
+            for future in as_completed(self.running):
+                try:
+                    self.client._finish(future.result())
+                except SarafanError:
+                    continue  # an item error or a stop: nobody reads it
+                except Exception:
+                    logger.warning("lost the answer of a request in flight", exc_info=True)
+        except KeyboardInterrupt:
+            return
 
 
 @dataclass
@@ -280,11 +335,13 @@ class LLMClient:
                     if not batch.running:
                         break
                     finished, _ = wait(batch.running, return_when=FIRST_COMPLETED)
-                    yield from batch.take(finished)
+                    for future in sorted(finished, key=batch.order):
+                        results, held = batch.take(future)
+                        yield from results
+                        if held:
+                            batch.interrupt(KeyboardInterrupt())
                 except KeyboardInterrupt as exc:
-                    if isinstance(batch.stop, KeyboardInterrupt):
-                        raise  # the second one: abandon the requests in flight
-                    batch.stop = exc
+                    batch.interrupt(exc)  # raises the second one: abandon the rest
         except GeneratorExit:
             batch.settle()
             raise
