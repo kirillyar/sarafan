@@ -46,11 +46,15 @@ as chat A (plain supergroup, 143k messages) and chat B (forum, 231k messages).
   accounting, budget, dry run, replay mode, `sarafan llm-check`.
   `ce0fd1b..6019762`
 
-## Open question
+## Change of approach: windows instead of episodes
 
-Episode assembly on a busy chat without topics still mixes many unrelated
-questions into one episode (owner's review of a 50-episode sample). The way
-the model receives chat text is being reconsidered before task 11.
+Episode assembly guesses conversation boundaries with rules. On a busy chat
+without topics the guess is poor: a reply without a link finds its question
+in 55% of cases, and the owner's review of a 50-episode sample showed piles
+of unrelated questions in one episode. The measured cost of the model is low
+(the whole text of a chat is a few million tokens), so the model now gets
+overlapping windows of consecutive messages and sorts out who answers whom
+itself. Episodes stay in the code as the measured baseline.
 
 ## To do
 
@@ -72,34 +76,69 @@ the model receives chat text is being reconsidered before task 11.
   sections; they are not used as the list itself.
 - [x] Topic titles are in the language of the chat.
 
+### 10a. Windows
+
+- [ ] `sarafan windows` cuts kept messages into overlapping windows and stores
+  them; no LLM. Windows are built per stream: each forum topic is a stream,
+  messages without a topic (and with an unknown one) form one more.
+- [ ] A window is 60 consecutive messages of a stream, the next one starts 40
+  messages later (overlap 20); both values in `sarafan.toml`. Windows are
+  anchored at fixed positions from the start of the stream, so a newer export
+  changes only the last window of a stream and adds new ones.
+- [ ] Context: for every message in a window whose reply target lies outside
+  it, the target is attached as a context message (following the chain up to
+  two steps, at most 20 context messages per window, dropped messages are
+  skipped). Context messages are marked as such.
+- [ ] A window over the token limit (setting, default 12,000 input tokens) is
+  split in half, recursively.
+- [ ] Stored per window: stream, first and last message id, message ids,
+  context message ids, content hash (texts, reply links, context) as the LLM
+  cache key.
+- [ ] `sarafan windows --evaluate` (counts only, stores nothing): share of
+  linked replies whose target is in the same window or its context; the same
+  with the links of a seeded 10% of replies hidden (target must be inside the
+  window itself); window count, total tokens to send, overlap factor. On the
+  synthetic chat: share of facts whose question and answer share a window.
+- [ ] `sarafan topics` samples windows instead of episodes.
+- [ ] `sarafan stats` shows window counts; the episodes stage stays available
+  but is no longer required by later stages.
+- [ ] Report the `--evaluate` numbers for both real chats next to the episode
+  numbers.
+
 ### 11. Card prompt and 1% sample
 
-- [ ] `sarafan cards`: the model gets one episode and returns either `skip`
-  with a short reason or up to three cards. Useful content is a question
-  with a substantive answer, or a standalone experience report. Skips are
-  stored with their reason.
-- [ ] Hard rules of the prompt: only what is said in the episode, no model
+- [ ] `sarafan cards`: the model gets one window and returns every card it
+  finds in it, or an empty list with a short reason. Useful content is a
+  question with a substantive answer, or a standalone experience report.
+  Empty results are stored with their reason.
+- [ ] Every card has an anchor: the message with the question (or the first
+  message of an experience report). The model emits a card only when its
+  anchor is a window message, not a context message.
+- [ ] Cards from overlapping windows with the same anchor are merged into
+  one: the card relying on more messages wins, ties go to the earlier
+  window. The choice is deterministic and both candidates stay in the
+  database for review.
+- [ ] Hard rules of the prompt: only what is said in the window, no model
   knowledge; disagreements are recorded, not smoothed over; no names or
   pseudonyms in a card ("one participant reported", "two confirmed"); text
   in the language of the chat; answer of 1-5 sentences, whole card under 400
   tokens (one card = one search chunk in open-notebook).
 - [ ] Topic is chosen from the config list, or `other` with a suggested new
   topic.
-- [ ] Card fields: `card_id` (chat + first message id of the episode + card
-  number), `kind` (`qa` / `experience`), `question`, `answer`, `conditions`,
+- [ ] Card fields: `card_id` (chat + anchor message id), `kind` (`qa` / `experience`), `question`, `answer`, `conditions`,
   `consensus` (`agreed` / `disputed` / `single` + what the dispute is about),
   `confirmations`, `objections`, `date_from`, `date_to`, `message_ids`,
   `source_links`, `topic`.
-- [ ] The model never writes dates, ids or links: it names the episode
+- [ ] The model never writes dates, ids or links: it names the window
   message numbers it relies on, and our code fills dates and links from them.
 - [ ] Cards over 400 tokens are not cut; they are counted in stats and the
   prompt is tuned if they exceed a few percent.
 - [ ] Prompt version is a number in code; a new version does not reuse the
   cache of the old one.
-- [ ] `sarafan cards --sample 1%`: seeded random 1% of episodes; prints
-  episodes, input and output tokens, cost, `skip` share, cards over 400
-  tokens and the projected cost of a full run. Writes "episode -> cards or
-  skip reason" pairs to a file in `.sarafan/` for the owner; real text,
+- [ ] `sarafan cards --sample 1%`: seeded random 1% of windows; prints
+  windows, input and output tokens, cost, `skip` share, cards over 400
+  tokens and the projected cost of a full run. Writes "window -> cards or
+  reason" pairs to a file in `.sarafan/` for the owner; real text,
   local only.
 
 ### 12. Evals
@@ -117,8 +156,8 @@ Part A, after card extraction:
   miss and when metrics drop below the values recorded in the repo.
 - [ ] Results table in README. Results are stored per prompt version and a
   command prints the difference between two versions.
-- [ ] Manual samples: 50 cards (faithfulness, noise), 50 skipped episodes
-  (losses), 50 episodes (merged or cut boundaries). A command writes each
+- [ ] Manual samples: 50 cards (faithfulness, noise), 50 windows without cards
+  (losses), 50 merged duplicates (wrong merges). A command writes each
   sample to `.sarafan/`, the owner marks it, the command prints the totals.
 
 Part B, after publishing:
