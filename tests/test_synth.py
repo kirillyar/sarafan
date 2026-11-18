@@ -198,3 +198,15 @@ def test_no_display_name_survives_prefilter(tmp_path: Path) -> None:
     assert stored
     for message in stored:
         assert not any(name in message.text or name == message.author for name in names)
+
+
+def test_chat_threads_do_not_repeat(demo: tuple[dict[str, Any], GroundTruth]) -> None:
+    export, truth = demo
+    texts = {m["id"]: json.dumps(m["text"], ensure_ascii=False) for m in export["messages"]}
+    chains: dict[int, list[str]] = {}
+    for message in truth.messages:
+        if message.role in {"offtopic", "argument"}:
+            chains.setdefault(message.thread_id, []).append(texts[message.message_id])
+    assert len(chains) == len(load_templates().offtopic) + len(load_templates().arguments)
+    as_tuples = [tuple(lines) for lines in chains.values()]
+    assert len(set(as_tuples)) == len(as_tuples)

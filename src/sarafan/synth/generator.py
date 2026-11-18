@@ -23,7 +23,6 @@ CHAT_ID = 1000000001
 LOCAL_OFFSET = dt.timedelta(hours=3)  # the "exporter" machine's time zone
 START = dt.datetime(2024, 1, 10, 9, 0, tzinfo=dt.UTC)
 MAX_ACTIVE_THREADS = 3
-NOISE_ROUNDS = 3  # each off-topic and argument template is used this often
 
 # Probabilities that shape the chat.
 P_ANSWER_LINKED = 0.7  # an answer carries a reply link to its question
@@ -277,9 +276,8 @@ class Generator:
 
     def plan(self) -> list[Planned]:
         threads = [self.fact_thread(f) for f in self.templates.facts]
-        for _ in range(NOISE_ROUNDS):
-            threads += [self.chain_thread("offtopic", lines) for lines in self.templates.offtopic]
-            threads += [self.chain_thread("argument", lines) for lines in self.templates.arguments]
+        threads += [self.chain_thread("offtopic", lines) for lines in self.templates.offtopic]
+        threads += [self.chain_thread("argument", lines) for lines in self.templates.arguments]
         threads += [self.single_noise() for _ in range(len(self.templates.facts) * 5)]
         self.rng.shuffle(threads)
         for thread_id, thread in enumerate(threads):
