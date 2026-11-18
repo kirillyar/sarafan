@@ -57,7 +57,7 @@ def test_init_from_other_config(make_export: ExportFactory) -> None:
     assert config.notebook == "Cars"
     assert config.description == "Example Roadster owners"
     assert config.topics == ["Engine", "Tyres"]
-    assert config.misc_title == "Misc"  # not one of the copied fields
+    assert config.misc_title == "Other"
 
 
 def test_explicit_options_override_from(make_export: ExportFactory) -> None:

@@ -47,8 +47,8 @@ topics are for you to edit. Options:
 
 - `--notebook NAME`, `--description TEXT`: set those fields (the notebook
   defaults to the chat name);
-- `--from other/sarafan.toml`: copy topics, notebook and description from
-  another chat;
+- `--from other/sarafan.toml`: copy topics, notebook, description and Misc
+  title from another chat;
 - `--username NAME`: required for public chats, whose message links use the
   username.
 

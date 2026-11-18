@@ -7,6 +7,7 @@ from pydantic import ValidationError
 
 from sarafan.config import (
     CONFIG_FILE_NAME,
+    DEFAULT_MISC_TITLE,
     ChatConfig,
     ChatSection,
     link_template_for,
@@ -56,7 +57,7 @@ def init_workspace(
 ) -> Workspace:
     """Write `sarafan.toml` next to the export.
 
-    Topics, notebook and description come from `from_config` when given;
+    Topics, notebook, description and the Misc title come from `from_config` when given;
     explicit arguments override them. An existing config is never overwritten.
     """
     config_path = config_path_for(export)
@@ -72,6 +73,7 @@ def init_workspace(
             ),
             notebook=_pick(notebook, template.notebook if template else None, info.name),
             description=_pick(description, template.description if template else None, ""),
+            misc_title=template.misc_title if template else DEFAULT_MISC_TITLE,
             topics=list(template.topics) if template else [],
         )
     except ValidationError as exc:

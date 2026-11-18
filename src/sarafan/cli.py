@@ -51,7 +51,7 @@ def init(
         Path | None,
         typer.Option(
             "--from",
-            help="Copy topics, notebook and description from another sarafan.toml.",
+            help="Copy topics, notebook, description and Misc title from another sarafan.toml.",
         ),
     ] = None,
     username: Annotated[
