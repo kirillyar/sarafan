@@ -1,11 +1,16 @@
 """LLM layer: client behaviour with a fake provider, adapters with fake SDK clients."""
 
+import dataclasses
 import datetime as dt
+import json
+import re
+import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
 import anthropic
+import httpx2
 import openai
 import pytest
 from pydantic import BaseModel, ConfigDict
@@ -21,11 +26,12 @@ from sarafan.llm.client import (
     CallRecord,
     FileCache,
     LLMClient,
+    TruncatedError,
 )
 from sarafan.llm.factory import make_client, make_provider
-from sarafan.llm.providers import AnthropicProvider, OpenAIProvider
+from sarafan.llm.providers import AnthropicProvider, OpenAIProvider, ProviderError
 from sarafan.llm.types import Completion, LLMError, Prices, RefusalError, Request, Turn, Usage
-from sarafan.storage import Store
+from sarafan.storage import MIGRATIONS, Store
 from sarafan.workspace import init_workspace, open_workspace
 from tests.conftest import ExportFactory
 
@@ -51,6 +57,9 @@ def _request(max_output_tokens: int = 100) -> Request:
 
 class FakeProvider:
     model = "fake-model"
+
+    def options(self) -> dict[str, object]:
+        return {"provider": "fake"}
 
     def __init__(self, *answers: str | Completion) -> None:
         self.answers = list(answers)
@@ -110,7 +119,7 @@ def test_answer_is_validated_cached_and_costed() -> None:
     assert len(provider.requests) == 1
     assert (client.summary.requests, client.summary.cache_hits) == (1, 1)
     assert client.summary.cost == pytest.approx(0.002)
-    assert key in cache.entries
+    assert client.full_key(_request(), key) in cache.entries
 
 
 def test_invalid_answer_is_retried_with_the_error() -> None:
@@ -153,14 +162,14 @@ def test_budget_stops_the_run_and_keeps_finished_work() -> None:
     client.ask(_request(), Answer, client.key("first", "v1"))  # spends $0.002
     with pytest.raises(BudgetExceeded, match=r"budget of \$0.00 spent"):
         client.ask(_request(), Answer, client.key("second", "v1"))
-    assert list(cache.entries) == [client.key("first", "v1")]
+    assert list(cache.entries) == [client.full_key(_request(), client.key("first", "v1"))]
     assert len(provider.requests) == 1
 
 
 def test_replay_reads_only_from_the_cache() -> None:
     provider = FakeProvider()
     client, cache, _ = _client(provider, mode="replay")
-    cache.entries[client.key("known", "v1")] = VALID
+    cache.entries[client.full_key(_request(), client.key("known", "v1"))] = VALID
     assert client.ask(_request(), Answer, client.key("known", "v1")).votes == 3
     with pytest.raises(CacheMiss, match="replay mode"):
         client.ask(_request(), Answer, client.key("unknown", "v1"))
@@ -169,7 +178,7 @@ def test_replay_reads_only_from_the_cache() -> None:
 
 def test_dry_run_estimate() -> None:
     client, cache, recorder = _client(FakeProvider())
-    cache.entries[client.key("known", "v1")] = VALID
+    cache.entries[client.full_key(_request(), client.key("known", "v1"))] = VALID
     assert client.estimate(_request(), client.key("known", "v1")) == 0.0
     # 2000 counted input tokens at $1/M plus the 100-token output limit at $10/M.
     assert client.estimate(_request(), client.key("new", "v1")) == pytest.approx(0.003)
@@ -274,7 +283,8 @@ def test_anthropic_request_and_usage() -> None:
         "effort": "low",
     }
     assert provider.count_input_tokens(request) == 1234
-    assert "output_config" not in messages.calls[1]
+    # The schema adds prompt tokens, so the count sends it too.
+    assert messages.calls[1]["output_config"] == call["output_config"]
 
 
 def test_anthropic_refusal_and_truncation() -> None:
@@ -327,8 +337,9 @@ def test_openai_request_and_usage() -> None:
     assert call["messages"][0] == {"role": "system", "content": "Extract the question."}
     assert call["max_completion_tokens"] == 55
     assert call["response_format"]["json_schema"]["name"] == "answer"
-    # A local estimate: about 2.5 characters per token.
-    assert provider.count_input_tokens(_request()) == round((21 + 15) / 2.5)
+    # A local estimate: about 2.5 characters per token, schema included.
+    schema_chars = len(json.dumps(Answer.model_json_schema()))
+    assert provider.count_input_tokens(_request()) == round((21 + 15 + schema_chars) / 2.5)
 
 
 def test_openai_refusal_truncation_and_missing_usage() -> None:
@@ -375,9 +386,11 @@ def test_factory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     openai_settings = LLMSettings(provider="openai", model="gpt-test", base_url="http://x/v1")
     assert isinstance(make_provider(openai_settings), OpenAIProvider)
     replay = tmp_path / "replay.jsonl"
-    cache = FileCache(replay)
-    cache.put(CacheKey("h", "v1", "fake-model"), VALID)
-    cache.save()
+    recorder_client = LLMClient(
+        FakeProvider(VALID), PRICES, FileCache(replay), Recorder(), stage="cards"
+    )
+    recorder_client.ask(_request(), Answer, recorder_client.key("h", "v1"))
+    cast(FileCache, recorder_client.cache).save()  # recording the replay file
     with Store.open(tmp_path / "state.sqlite", 1) as store:
         client = make_client(
             store,
@@ -390,7 +403,7 @@ def test_factory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         assert client.ask(_request(), Answer, client.key("h", "v1")).votes == 3
         live = make_client(store, LLMSettings(), stage="cards", provider=FakeProvider(VALID))
         live.ask(_request(), Answer, live.key("h2", "v1"))
-        assert store.get(live.key("h2", "v1")) is not None
+        assert store.get(live.full_key(_request(), live.key("h2", "v1"))) is not None
 
 
 def test_stats_show_llm_totals(make_export: ExportFactory) -> None:
@@ -418,6 +431,9 @@ def test_stats_show_llm_totals(make_export: ExportFactory) -> None:
 
 class CheckProvider:
     model = "fake-model"
+
+    def options(self) -> dict[str, object]:
+        return {}
 
     def __init__(self, answer: str, cache_read: int = 600, refuse: bool = False) -> None:
         self.answer, self.cache_read, self.refuse, self.calls = answer, cache_read, refuse, 0
@@ -494,3 +510,119 @@ def test_llm_check_uses_the_chat_settings(
 def test_check_prefix_is_long_enough_to_cache() -> None:
     # At roughly 4 characters per English token, well above 512 tokens.
     assert len(INSTRUCTIONS) > 4 * 512 * 1.5
+
+
+# Cache key, truncation, provider errors, long prompts (task #11 follow-ups)
+
+
+def test_cache_key_covers_the_request() -> None:
+    provider = FakeProvider(VALID, VALID, VALID, VALID)
+    client, _, _ = _client(provider)
+    key = client.key("episode", "v1")
+    client.ask(_request(), Answer, key)
+    client.ask(_request(), Answer, key)  # same request: from the cache
+    assert len(provider.requests) == 1
+    # A changed topic list in the instructions, or a changed schema, is a new request.
+    client.ask(dataclasses.replace(_request(), instructions="Topics: A, B"), Answer, key)
+    client.ask(dataclasses.replace(_request(), schema={"type": "object"}), Answer, key)
+    assert len(provider.requests) == 3
+    # Different provider options (e.g. effort) do not share answers either.
+    other = FakeProvider(VALID)
+    other.options = lambda: {"provider": "fake", "effort": "high"}  # type: ignore[method-assign]
+    assert client.full_key(_request(), key) != LLMClient(
+        other, PRICES, MemoryCache(), Recorder(), stage="cards"
+    ).full_key(_request(), key)
+
+
+def _cut_off(text: str = '{"question": "Wh') -> Completion:
+    return Completion(text=text, usage=Usage(input=10, output=100), truncated=True)
+
+
+def test_truncated_answer_is_retried_once_with_twice_the_limit() -> None:
+    provider = FakeProvider(_cut_off(), VALID)
+    client, _, recorder = _client(provider)
+    assert client.ask(_request(max_output_tokens=100), Answer, client.key("h", "v1")).votes == 3
+    retry = provider.requests[1]
+    assert retry.max_output_tokens == 200
+    assert retry.turns == _request().turns  # the cut-off text is not sent back
+    assert [c.outcome for c in recorder.calls] == ["truncated", "ok"]
+
+
+def test_truncated_twice_fails_the_item() -> None:
+    provider = FakeProvider(_cut_off(), _cut_off())
+    client, cache, recorder = _client(provider)
+    with pytest.raises(TruncatedError, match="cut off at 200 tokens"):
+        client.ask(_request(max_output_tokens=100), Answer, client.key("h", "v1"))
+    assert [c.outcome for c in recorder.calls] == ["truncated", "truncated"]
+    assert cache.entries == {}
+
+
+def _status_error(cls: Any, status: int) -> Any:
+    response = httpx2.Response(status, request=httpx2.Request("POST", "https://api.test/v1"))
+    return cls("server says no", response=response, body=None)
+
+
+@pytest.mark.parametrize(
+    ("error", "message"),
+    [
+        (_status_error(anthropic.AuthenticationError, 401), "rejected the key: check ANTHROPIC"),
+        (_status_error(anthropic.PermissionDeniedError, 403), "denied access: server says no"),
+        (_status_error(anthropic.RateLimitError, 429), "rate limit still hit after 6 retries"),
+        (_status_error(anthropic.InternalServerError, 500), "Anthropic error 500"),
+        (anthropic.APIConnectionError(request=httpx2.Request("POST", "https://x")), "cannot reach"),
+        (anthropic.AnthropicError("no credentials"), "is ANTHROPIC_API_KEY set?"),
+    ],
+)
+def test_anthropic_errors_become_user_errors(error: Exception, message: str) -> None:
+    class Failing:
+        def create(self, **kwargs: Any) -> Any:
+            raise error
+
+        count_tokens = create
+
+    fake = cast(anthropic.Anthropic, SimpleNamespace(messages=Failing()))
+    provider = AnthropicProvider("claude-haiku-5-5", effort="low", client=fake)
+    with pytest.raises(ProviderError, match=re.escape(message)):
+        provider.complete(_request())
+    with pytest.raises(ProviderError):
+        provider.count_input_tokens(_request())
+
+
+def test_openai_errors_become_user_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    with pytest.raises(ProviderError, match="is OPENAI_API_KEY set"):
+        OpenAIProvider("gpt-test")
+
+    class Failing:
+        def create(self, **kwargs: Any) -> Any:
+            raise _status_error(openai.RateLimitError, 429)
+
+    fake = cast(openai.OpenAI, SimpleNamespace(chat=SimpleNamespace(completions=Failing())))
+    with pytest.raises(ProviderError, match="OpenAI rate limit"):
+        OpenAIProvider("gpt-test", client=fake).complete(_request())
+
+
+def test_long_prompts_are_flagged(caplog: pytest.LogCaptureFixture) -> None:
+    big = Completion(text=VALID, usage=Usage(input=1_000, cache_read=99_500))
+    provider = FakeProvider(big)
+    provider.count_input_tokens = lambda request: 150_000  # type: ignore[method-assign]
+    client, _, _ = _client(provider)
+    client.estimate(_request(), client.key("dry", "v1"))
+    client.ask(_request(), Answer, client.key("h", "v1"))
+    assert client.summary.long_prompts == 2
+    assert "above the 100000-token price tier" in caplog.text
+    assert "under-counted" in caplog.text
+
+
+def test_migration_to_v7_recreates_llm_tables(tmp_path: Path) -> None:
+    path = tmp_path / "state.sqlite"
+    conn = sqlite3.connect(path)
+    conn.executescript("".join(MIGRATIONS[:6]) + "PRAGMA user_version = 6;")
+    conn.close()
+    with Store.open(path, 1) as store:
+        columns = {r[1] for r in store.conn.execute("PRAGMA table_info(llm_cache)")}
+        assert "request_hash" in columns
+        key = CacheKey("h", "v1", "m", "r")
+        now = dt.datetime(2024, 3, 1, tzinfo=dt.UTC)
+        store.record(CallRecord("cards", key, Usage(1, 1), 0.0, "refused", now))
+        assert store.llm_totals()[0].failed == 1

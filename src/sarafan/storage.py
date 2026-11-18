@@ -186,7 +186,42 @@ MIGRATIONS: tuple[str, ...] = (
         cache_read_tokens INTEGER NOT NULL,
         cache_write_tokens INTEGER NOT NULL,
         cost REAL NOT NULL,
-        outcome TEXT NOT NULL CHECK (outcome IN ('ok', 'invalid', 'truncated', 'refused'))
+        outcome TEXT NOT NULL CHECK (outcome IN ('ok', 'invalid', 'truncated'))
+    );
+    CREATE INDEX llm_calls_stage ON llm_calls (chat_id, stage);
+    """,
+    # Version 7: the answer cache key also covers the request itself (a hash
+    # of instructions, schema and provider options), and refusals are logged.
+    # No released stage wrote to either table, so both are recreated.
+    """
+    DROP TABLE llm_cache;
+    CREATE TABLE llm_cache (
+        chat_id INTEGER NOT NULL,
+        content_hash TEXT NOT NULL,
+        prompt_version TEXT NOT NULL,
+        model TEXT NOT NULL,
+        request_hash TEXT NOT NULL,
+        response TEXT NOT NULL,
+        created INTEGER NOT NULL,
+        PRIMARY KEY (chat_id, content_hash, prompt_version, model, request_hash)
+    );
+
+    DROP TABLE llm_calls;
+    CREATE TABLE llm_calls (
+        chat_id INTEGER NOT NULL,
+        created INTEGER NOT NULL,
+        stage TEXT NOT NULL,
+        content_hash TEXT NOT NULL,
+        prompt_version TEXT NOT NULL,
+        model TEXT NOT NULL,
+        request_hash TEXT NOT NULL,
+        input_tokens INTEGER NOT NULL,
+        output_tokens INTEGER NOT NULL,
+        cache_read_tokens INTEGER NOT NULL,
+        cache_write_tokens INTEGER NOT NULL,
+        cost REAL NOT NULL,
+        outcome TEXT NOT NULL
+            CHECK (outcome IN ('ok', 'invalid', 'truncated', 'refused'))
     );
     CREATE INDEX llm_calls_stage ON llm_calls (chat_id, stage);
     """,
@@ -539,20 +574,21 @@ class Store:
     def get(self, key: CacheKey) -> str | None:
         row = self.conn.execute(
             "SELECT response FROM llm_cache WHERE chat_id = ? AND content_hash = ?"
-            " AND prompt_version = ? AND model = ?",
-            (self.chat_id, key.content_hash, key.prompt_version, key.model),
+            " AND prompt_version = ? AND model = ? AND request_hash = ?",
+            (self.chat_id, key.content_hash, key.prompt_version, key.model, key.request_hash),
         ).fetchone()
         return None if row is None else str(row[0])
 
     def put(self, key: CacheKey, response: str) -> None:
         with self.transaction():
             self.conn.execute(
-                "INSERT OR REPLACE INTO llm_cache VALUES (?, ?, ?, ?, ?, ?)",
+                "INSERT OR REPLACE INTO llm_cache VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (
                     self.chat_id,
                     key.content_hash,
                     key.prompt_version,
                     key.model,
+                    key.request_hash,
                     response,
                     int(time.time()),
                 ),
@@ -561,7 +597,7 @@ class Store:
     def record(self, call: CallRecord) -> None:
         with self.transaction():
             self.conn.execute(
-                "INSERT INTO llm_calls VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO llm_calls VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     self.chat_id,
                     _to_unix(call.created),
@@ -569,6 +605,7 @@ class Store:
                     call.key.content_hash,
                     call.key.prompt_version,
                     call.key.model,
+                    call.key.request_hash,
                     call.usage.input,
                     call.usage.output,
                     call.usage.cache_read,
