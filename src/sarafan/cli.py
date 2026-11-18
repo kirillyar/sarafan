@@ -339,10 +339,9 @@ def cards(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
     unit = config.unit
     typer.echo(f"{unit}: {run.selected} of {run.units} selected, {run.reused} unchanged")
     if run.estimated_cost is not None:
-        projected = run.estimated_cost * run.units / max(run.selected, 1)
         typer.echo(f"estimated cost: ${run.estimated_cost:.4f} (nothing sent)")
         if share is not None:
-            typer.echo(f"projected full run: ${projected:.2f}")
+            _echo_projection(run.estimated_cost, run.selected - run.reused, run.units)
         return
     summary = client.summary
     u = summary.usage
@@ -351,7 +350,8 @@ def cards(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
         f"tokens in {u.input + u.cache_read + u.cache_write} (cache read {u.cache_read}), "
         f"out {u.output}, cost ${summary.cost:.4f}"
     )
-    skip = run.empty / run.extracted if run.extracted else 0.0
+    done = run.with_cards + run.empty + run.failed
+    skip = run.empty / done if done else 0.0
     typer.echo(
         f"with cards: {run.with_cards}, without: {run.empty} ({skip:.0%}), failed: {run.failed}"
     )
@@ -361,11 +361,13 @@ def cards(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
     )
     typer.echo(f"cards after merging overlaps: {merged}")
     if share is not None:
-        per_unit = summary.cost / run.extracted if run.extracted else 0.0
-        typer.echo(f"projected full run: ${per_unit * run.units:.2f}")
+        _echo_projection(summary.cost, run.extracted, run.units)
         path = workspace.state_dir / CARDS_SAMPLE_FILE
-        write_cards_sample(path, run)
-        typer.echo(f"wrote {path}")
+        if run.samples:
+            write_cards_sample(path, run)
+            typer.echo(f"wrote {path}")
+        else:
+            typer.echo(f"no {unit} with a result, {path} left as it was")
     if run.stopped:
         raise _fail(f"stopped early, finished {unit} are kept: {run.stopped}")
 
@@ -400,6 +402,14 @@ def stats(export: ExportPath) -> None:
         _echo_window_totals(store)
         _echo_card_totals(store, workspace.config.unit)
         _echo_llm_totals(store)
+
+
+def _echo_projection(cost: float, sent: int, units: int) -> None:
+    """The cost of a full run from the cost of the units sent (or priced) now."""
+    if sent:
+        typer.echo(f"projected full run: ${cost / sent * units:.2f}")
+    else:
+        typer.echo("projected full run: unknown, every selected unit was already done")
 
 
 def _echo_card_totals(store: Store, unit: UnitKind) -> None:

@@ -337,6 +337,10 @@ def test_sample_dry_run_and_budget(make_export: ExportFactory) -> None:
         [u.unit_id for u, *_ in first.samples], key=lambda i: int(i.split("-")[0])
     )
     assert second.reused == 3  # the same seed picks the same units
+    # A rerun reports and samples the stored results instead of nothing.
+    assert second.samples == first.samples
+    counts = ("with_cards", "empty", "failed", "candidates", "over_limit")
+    assert [getattr(second, c) for c in counts] == [getattr(first, c) for c in counts]
 
     stopped, _, results, _ = _extract(workspace, CardProvider(), budget=0.0015)
     assert "budget" in stopped.stopped
@@ -423,6 +427,14 @@ def test_cards_command(make_export: ExportFactory, monkeypatch: pytest.MonkeyPat
     assert "=== windows" in text
     assert "--- result" in text
 
+    again = runner.invoke(app, ["cards", export, "--sample", "50%"])
+    assert again.exit_code == 0, again.output
+    assert "with cards: 4, without: 0 (0%)" in again.output
+    assert "projected full run: unknown, every selected unit was already done" in again.output
+    assert (workspace.state_dir / SAMPLE_FILE_NAME).read_text("utf-8") == text
+    dry_again = runner.invoke(app, ["cards", export, "--sample", "50%", "--dry-run"])
+    assert "projected full run: unknown" in dry_again.output
+
     full = runner.invoke(app, ["cards", export])
     assert full.exit_code == 0, full.output
     assert "cards after merging overlaps: 10" in full.output
@@ -440,6 +452,13 @@ def test_cards_command_reports_a_stop(
 ) -> None:
     monkeypatch.setattr("sarafan.llm.factory.make_provider", lambda settings: CardProvider())
     workspace = _workspace(make_export)
+    # A sample stopped before any unit has a result writes no review file.
+    nothing = CliRunner().invoke(
+        app, ["cards", str(workspace.export), "--sample", "50%", "--budget", "0"]
+    )
+    assert nothing.exit_code == 1
+    assert "left as it was" in nothing.output
+    assert not (workspace.state_dir / SAMPLE_FILE_NAME).exists()
     # Each fake request costs $0.00015 at the default Haiku prices.
     result = CliRunner().invoke(app, ["cards", str(workspace.export), "--budget", "0.0004"])
     assert result.exit_code == 1

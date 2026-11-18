@@ -194,7 +194,8 @@ again, its old cards are left out of the merged set.
 tokens, cost, the share of windows without cards, cards over 400 tokens and
 the projected cost of a full run, and writes each window with its cards or
 reason to `.sarafan/cards_sample.txt` for review (real chat text, local
-only). `stats` shows the card totals.
+only). Rerunning the same sample sends nothing new and reports and writes
+the stored results again. `stats` shows the card totals.
 
 The last stage (`publish`) is a stub for now.
 

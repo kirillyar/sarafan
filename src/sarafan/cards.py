@@ -295,12 +295,14 @@ class CardsRun:
     selected: int  # units this run looked at (all, or the sample)
     extracted: int = 0  # units sent to the model in this run
     reused: int = 0  # units whose stored result was still valid
+    # The counts below cover every selected unit with a result, whether it
+    # was sent in this run or reused, so a rerun of a sample reports the same.
     with_cards: int = 0
     empty: int = 0
     failed: int = 0
     candidates: int = 0
     over_limit: int = 0  # candidate cards above CARD_TOKEN_LIMIT
-    rejections: Rejections = field(default_factory=Rejections)
+    rejections: Rejections = field(default_factory=Rejections)  # this run only
     estimated_cost: float | None = None  # dry run only
     stopped: str = ""  # why the run stopped early, if it did
     samples: list[tuple[ReadUnit, RenderedUnit, list[Card], str]] = field(default_factory=list)
@@ -319,8 +321,9 @@ def extract_cards(  # noqa: PLR0913 - one stage run with its options
 
     A unit whose stored result matches its content hash, the prompt version
     and the request hash (topics, model) is not sent again; failed units are
-    retried. A full run also
-    forgets results of units that no longer exist.
+    retried. A full run also forgets results of units that no longer exist.
+    In sample mode, every selected unit with a result (sent now or reused)
+    goes into `samples`.
     """
     kind: UnitKind = config.unit
     units = load_units(store, kind)
@@ -332,6 +335,9 @@ def extract_cards(  # noqa: PLR0913 - one stage run with its options
         )
     messages = {m.message_id: m for m in store.load_messages()}
     results = store.load_unit_results(kind, PROMPT_VERSION)
+    stored_cards: dict[str, list[CardCandidate]] = {}
+    for candidate in store.load_candidates(kind, PROMPT_VERSION):
+        stored_cards.setdefault(candidate.unit_id, []).append(candidate)
     fingerprint = request_hash(client, config)
     run = CardsRun(units=len(units), selected=len(selected))
     if dry_run:
@@ -340,6 +346,10 @@ def extract_cards(  # noqa: PLR0913 - one stage run with its options
         stored = results.get(unit.unit_id)
         if stored and stored.status != "failed" and _up_to_date(stored, unit, fingerprint):
             run.reused += 1
+            if not dry_run:
+                kept = sorted(stored_cards.get(unit.unit_id, []), key=lambda c: c.position)
+                sized = [(c.card, c.tokens) for c in kept]
+                _tally(run, unit, messages, sized, stored.reason, sample=sample is not None)
             continue
         rendered = render_unit(unit, messages)
         request = card_request(config, rendered)
@@ -368,13 +378,8 @@ def extract_cards(  # noqa: PLR0913 - one stage run with its options
         run.extracted += 1
         cards = to_cards(answer, rendered, messages, config, run.rejections)
         sized = [(card, card_tokens(card)) for card in cards]
-        run.candidates += len(cards)
-        run.over_limit += sum(tokens > CARD_TOKEN_LIMIT for _, tokens in sized)
         reason = "" if cards else answer.reason.strip() or "no cards"
-        if cards:
-            run.with_cards += 1
-        else:
-            run.empty += 1
+        _tally(run, unit, messages, sized, reason, sample=sample is not None)
         store.save_unit_result(
             kind,
             unit.unit_id,
@@ -385,8 +390,6 @@ def extract_cards(  # noqa: PLR0913 - one stage run with its options
             reason=reason,
             cards=sized,
         )
-        if sample is not None:
-            run.samples.append((unit, rendered, cards, reason))
     if sample is None and not dry_run and not run.stopped:
         current = {u.unit_id for u in units}
         store.delete_unit_results(kind, PROMPT_VERSION, [i for i in results if i not in current])
@@ -399,6 +402,26 @@ def _up_to_date(stored: UnitResult | None, unit: ReadUnit, fingerprint: str) -> 
         and stored.content_hash == unit.content_hash
         and stored.request_hash == fingerprint
     )
+
+
+def _tally(  # noqa: PLR0913 - one unit's result with what it was read from
+    run: CardsRun,
+    unit: ReadUnit,
+    messages: dict[int, StoredMessage],
+    sized: list[tuple[Card, int]],
+    reason: str,
+    *,
+    sample: bool,
+) -> None:
+    run.candidates += len(sized)
+    run.over_limit += sum(tokens > CARD_TOKEN_LIMIT for _, tokens in sized)
+    if sized:
+        run.with_cards += 1
+    else:
+        run.empty += 1
+    if sample:
+        cards = [card for card, _ in sized]
+        run.samples.append((unit, render_unit(unit, messages), cards, reason))
 
 
 def merged_cards(store: Store, kind: UnitKind, fingerprint: str) -> list[CardCandidate]:
