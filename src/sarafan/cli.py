@@ -80,6 +80,12 @@ class ProgressLine:
             typer.echo(f"{self.label}: {done}/{total} done, ${cost:.4f} so far", err=True)
 
 
+def _interrupted(what: str) -> typer.Exit:
+    """Ctrl-C: the answers of requests in flight are already kept."""
+    typer.echo(f"interrupted; finished {what} are kept, {RESUME_HINT}", err=True)
+    return typer.Exit(130)
+
+
 def _fail(message: str) -> typer.Exit:
     typer.echo(f"error: {message}", err=True)
     return typer.Exit(code=1)
@@ -297,6 +303,8 @@ def topics(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
             )
     except (BudgetExceeded, ProviderError) as exc:
         raise _fail(f"{exc}; finished portions are kept, {RESUME_HINT}") from exc
+    except KeyboardInterrupt as exc:
+        raise _interrupted("portions") from exc
     except SarafanError as exc:
         raise _fail(str(exc)) from exc
     typer.echo(f"sample: {result.sample} windows in {result.portions} portions")
@@ -369,6 +377,8 @@ def cards(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
                 progress=ProgressLine(f"cards: {config.unit}"),
             )
             merged = len(merged_cards(store, config.unit, request_hash(client, config)))
+    except KeyboardInterrupt as exc:
+        raise _interrupted(config.unit) from exc
     except SarafanError as exc:
         raise _fail(str(exc)) from exc
     unit = config.unit

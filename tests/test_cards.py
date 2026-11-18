@@ -569,6 +569,17 @@ def test_cards_command_reports_a_stop(
 ) -> None:
     monkeypatch.setattr("sarafan.llm.factory.make_provider", lambda settings: CardProvider())
     workspace = _workspace(make_export)
+
+    # Ctrl-C ends with the resume hint.
+    class Interrupted(CardProvider):
+        def complete(self, request: Request) -> Completion:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr("sarafan.llm.factory.make_provider", lambda settings: Interrupted())
+    stopped = CliRunner().invoke(app, ["cards", str(workspace.export)])
+    assert stopped.exit_code == 130
+    assert "interrupted; finished windows are kept, run the same command again" in stopped.output
+    monkeypatch.setattr("sarafan.llm.factory.make_provider", lambda settings: CardProvider())
     # A sample stopped before any unit has a result writes no review file.
     nothing = CliRunner().invoke(
         app, ["cards", str(workspace.export), "--sample", "50%", "--budget", "0"]

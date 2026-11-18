@@ -308,6 +308,17 @@ def test_topics_command_says_how_to_resume(
     assert "finished portions are kept, run the same command again" in result.output
 
 
+def test_topics_command_on_ctrl_c(synthetic: Workspace, monkeypatch: pytest.MonkeyPatch) -> None:
+    class Interrupted(TopicProvider):
+        def complete(self, request: Request) -> Completion:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr("sarafan.llm.factory.make_provider", lambda settings: Interrupted())
+    result = CliRunner().invoke(app, ["topics", str(synthetic.export)])
+    assert result.exit_code == 130
+    assert "interrupted; finished portions are kept" in result.output
+
+
 def test_existing_topics_change_the_requests(synthetic: Workspace) -> None:
     _run(synthetic, TopicProvider(), sample_size=30)
     provider = TopicProvider()
