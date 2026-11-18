@@ -19,6 +19,7 @@ class StoredMessage(_Entity):
     `from_id` is the local key of the sender and never leaves the machine;
     `author` is its pseudonym. `text` already has names replaced and a media
     marker such as `[photo]` in front when the message carries media.
+    `drop_reason` is set by the prefilter; None means the message is kept.
     """
 
     message_id: int
@@ -32,6 +33,7 @@ class StoredMessage(_Entity):
     text: str
     reactions: dict[str, int] = Field(default_factory=dict)
     link: str
+    drop_reason: str | None = None
 
 
 class Pseudonym(_Entity):

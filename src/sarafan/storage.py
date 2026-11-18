@@ -101,6 +101,20 @@ MIGRATIONS: tuple[str, ...] = (
         UNIQUE (chat_id, number)
     );
     """,
+    # Version 3: prefilter results and the record of skipped export elements
+    # (service messages and unknown types), so incremental runs and stats
+    # cover every message id seen.
+    """
+    ALTER TABLE messages ADD COLUMN drop_reason TEXT;
+    CREATE INDEX messages_reply ON messages (chat_id, reply_to_message_id);
+
+    CREATE TABLE skipped (
+        chat_id INTEGER NOT NULL,
+        message_id INTEGER NOT NULL,
+        reason TEXT NOT NULL,
+        PRIMARY KEY (chat_id, message_id)
+    );
+    """,
 )
 
 SCHEMA_VERSION = len(MIGRATIONS)
@@ -187,21 +201,22 @@ class Store:
                 m.text,
                 json.dumps(m.reactions, ensure_ascii=False),
                 m.link,
+                m.drop_reason,
             )
             for m in messages
         )
         with self.conn:
             self.conn.executemany(
                 "INSERT OR REPLACE INTO messages (chat_id, message_id, date, edited, from_id,"
-                " author, reply_to_message_id, forwarded, media, text, reactions, link)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " author, reply_to_message_id, forwarded, media, text, reactions, link,"
+                " drop_reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 rows,
             )
 
     def load_messages(self) -> list[StoredMessage]:
         rows = self.conn.execute(
             "SELECT message_id, date, edited, from_id, author, reply_to_message_id,"
-            " forwarded, media, text, reactions, link FROM messages"
+            " forwarded, media, text, reactions, link, drop_reason FROM messages"
             " WHERE chat_id = ? ORDER BY message_id",
             (self.chat_id,),
         )
@@ -218,9 +233,70 @@ class Store:
                 text=r[8],
                 reactions=_reactions.validate_json(r[9]),
                 link=r[10],
+                drop_reason=r[11],
             )
             for r in rows
         ]
+
+    def save_skipped(self, skipped: Iterable[tuple[int, str]]) -> None:
+        """Record export elements that are not messages: (message id, reason)."""
+        rows = ((self.chat_id, message_id, reason) for message_id, reason in skipped)
+        with self.conn:
+            self.conn.executemany("INSERT OR REPLACE INTO skipped VALUES (?, ?, ?)", rows)
+
+    def last_processed_id(self) -> int:
+        """Highest message id already stored or skipped; 0 for a new chat."""
+        (value,) = self.conn.execute(
+            "SELECT max(id) FROM (SELECT max(message_id) AS id FROM messages WHERE chat_id = ?"
+            " UNION ALL SELECT max(message_id) FROM skipped WHERE chat_id = ?)",
+            (self.chat_id, self.chat_id),
+        ).fetchone()
+        return int(value or 0)
+
+    def mark_listed_senders(self, from_ids: Iterable[str], reason: str) -> None:
+        """Make `reason` apply exactly to the kept messages of `from_ids`.
+
+        Messages dropped earlier for the same reason whose sender is no longer
+        listed are kept again; other drop reasons are left alone.
+        """
+        ids = sorted(set(from_ids))
+        placeholders = ", ".join("?" * len(ids))
+        with self.conn:
+            self.conn.execute(
+                "UPDATE messages SET drop_reason = NULL WHERE chat_id = ? AND drop_reason = ?",
+                (self.chat_id, reason),
+            )
+            if ids:
+                self.conn.execute(
+                    "UPDATE messages SET drop_reason = ? WHERE chat_id = ?"
+                    f" AND drop_reason IS NULL AND from_id IN ({placeholders})",
+                    (reason, self.chat_id, *ids),
+                )
+
+    def count_by_reason(self) -> dict[str | None, int]:
+        """Messages and skipped elements per drop reason; None is kept."""
+        rows = self.conn.execute(
+            "SELECT drop_reason, count(*) FROM messages WHERE chat_id = ? GROUP BY drop_reason"
+            " UNION ALL"
+            " SELECT reason, count(*) FROM skipped WHERE chat_id = ? GROUP BY reason",
+            (self.chat_id, self.chat_id),
+        )
+        counts: dict[str | None, int] = {}
+        for reason, count in rows:
+            counts[reason] = counts.get(reason, 0) + count
+        return counts
+
+    def iter_unanswered_kept(self) -> Iterable[tuple[int, str]]:
+        """(id, text) of kept messages that are not replies and got no reply."""
+        return self.conn.execute(
+            "SELECT m.message_id, m.text FROM messages m"
+            " WHERE m.chat_id = ? AND m.drop_reason IS NULL"
+            " AND m.reply_to_message_id IS NULL AND NOT EXISTS ("
+            " SELECT 1 FROM messages r WHERE r.chat_id = m.chat_id"
+            " AND r.reply_to_message_id = m.message_id)"
+            " ORDER BY m.message_id",
+            (self.chat_id,),
+        )
 
     # Pseudonyms
 

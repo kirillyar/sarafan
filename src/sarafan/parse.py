@@ -210,39 +210,57 @@ def parse_message(
     )
 
 
+Classifier = Callable[[RawMessage, StoredMessage], str | None]
+
+
 @dataclass(frozen=True)
 class IngestResult:
+    """What one ingest run added; elements already processed are not counted."""
+
     messages: int
-    service: int
-    other: int
+    skipped: int
+    already_processed: int
 
 
-def ingest(workspace: Workspace) -> IngestResult:
-    """Stream the export into the workspace database.
+def ingest(workspace: Workspace, classify: Classifier) -> IngestResult:
+    """Stream new elements of the export into the workspace database.
 
-    Re-running is safe: messages are upserted by id and pseudonyms already
-    assigned keep their numbers.
+    Elements with an id up to the highest one already processed are passed
+    over without parsing, so a newer export of the same chat only adds new
+    messages (edits and deletions of old ones are ignored). `classify` gives
+    the drop reason of each new message, or None to keep it. Service messages
+    and unknown element types are recorded as skipped.
     """
-    messages = service = other = 0
+    messages = skipped = already = 0
     with workspace.open_store() as store:
+        last_id = store.last_processed_id()
         pseudonyms = Pseudonyms(store.load_pseudonyms())
         batch: list[StoredMessage] = []
+        skipped_batch: list[tuple[int, str]] = []
 
         def flush() -> None:
             store.save_pseudonyms(pseudonyms.take_changes())
             store.save_messages(batch)
+            store.save_skipped(skipped_batch)
             batch.clear()
+            skipped_batch.clear()
 
         for raw in iter_raw_messages(workspace.export):
+            raw_id = raw.get("id")
+            if not isinstance(raw_id, int) or isinstance(raw_id, bool):
+                raise SarafanError(f"export element without a valid id: {raw_id!r}")
+            if raw_id <= last_id:
+                already += 1
+                continue
             message = parse_message(raw, pseudonyms, workspace.config.chat.message_link)
-            if message is not None:
-                messages += 1
-                batch.append(message)
-                if len(batch) >= BATCH_SIZE:
-                    flush()
-            elif raw.get("type") == "service":
-                service += 1
+            if message is None:
+                skipped += 1
+                reason = "service" if raw.get("type") == "service" else "unsupported"
+                skipped_batch.append((raw_id, reason))
             else:
-                other += 1
+                messages += 1
+                batch.append(message.model_copy(update={"drop_reason": classify(raw, message)}))
+            if len(batch) + len(skipped_batch) >= BATCH_SIZE:
+                flush()
         flush()
-    return IngestResult(messages=messages, service=service, other=other)
+    return IngestResult(messages=messages, skipped=skipped, already_processed=already)

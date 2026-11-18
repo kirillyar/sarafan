@@ -54,7 +54,14 @@ def store(tmp_path: Path) -> Iterator[Store]:
 def test_fresh_database_is_migrated(store: Store) -> None:
     assert store.conn.execute("PRAGMA user_version").fetchone() == (SCHEMA_VERSION,)
     tables = {r[0] for r in store.conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    assert tables == {"messages", "episodes", "cards", "published_sources", "pseudonyms"}
+    assert tables == {
+        "messages",
+        "episodes",
+        "cards",
+        "published_sources",
+        "pseudonyms",
+        "skipped",
+    }
 
 
 def test_reopen_keeps_data(tmp_path: Path) -> None:
@@ -248,3 +255,19 @@ def test_upgrade_from_version_1(tmp_path: Path) -> None:
         columns = {r[1] for r in s.conn.execute("PRAGMA table_info(messages)")}
         assert {"author", "media", "link"} <= columns
         assert "from_name" not in columns
+
+
+def test_last_processed_id(store: Store) -> None:
+    assert store.last_processed_id() == 0
+    store.save_skipped([(5, "service")])
+    assert store.last_processed_id() == 5
+    store.save_messages(
+        [
+            StoredMessage(
+                message_id=3, date=_at(10), from_id="user1", author="user_1", text="x", link="l"
+            )
+        ]
+    )
+    assert store.last_processed_id() == 5
+    store.save_skipped([(2, "service")])
+    assert store.last_processed_id() == 5

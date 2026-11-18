@@ -23,6 +23,42 @@ SAMPLE_MESSAGES: list[dict[str, Any]] = [
 ]
 
 
+def raw_message(message_id: int = 1, **fields: Any) -> dict[str, Any]:
+    raw: dict[str, Any] = {
+        "id": message_id,
+        "type": "message",
+        "date": "2024-03-01T15:00:00",
+        "date_unixtime": "1709287200",
+        "from": "Test Driver",
+        "from_id": "user1000000001",
+        "text": "Hello",
+        "text_entities": [{"type": "plain", "text": "Hello"}],
+    }
+    raw.update(fields)
+    return raw
+
+
+def raw_entities(*entities: dict[str, Any]) -> dict[str, Any]:
+    """`text` and `text_entities` fields as Telegram writes them."""
+    text = [e["text"] if e["type"] == "plain" else e for e in entities]
+    return {"text": text, "text_entities": list(entities)}
+
+
+def raw_service(message_id: int) -> dict[str, Any]:
+    return {
+        "id": message_id,
+        "type": "service",
+        "date": "2024-03-01T15:00:00",
+        "date_unixtime": "1709287200",
+        "actor": "Test Driver",
+        "actor_id": "user1000000001",
+        "action": "pin_message",
+        "message_id": 1,
+        "text": "",
+        "text_entities": [],
+    }
+
+
 def write_export(
     path: Path,
     *,
