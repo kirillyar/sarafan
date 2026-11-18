@@ -116,35 +116,35 @@ itself. Episodes stay in the code as the measured baseline.
   messages with optional context and a content hash. The 1% sample is run
   with both units on both real chats, and the choice per chat is made from
   those numbers.
-- [ ] `sarafan cards`: the model gets one window and returns every card it
+- [x] `sarafan cards`: the model gets one window and returns every card it
   finds in it, or an empty list with a short reason. Useful content is a
   question with a substantive answer, or a standalone experience report.
   Empty results are stored with their reason.
-- [ ] Every card has an anchor: the message with the question (or the first
+- [x] Every card has an anchor: the message with the question (or the first
   message of an experience report). The model emits a card only when its
   anchor is a window message, not a context message.
-- [ ] Cards from overlapping windows with the same anchor are merged into
+- [x] Cards from overlapping windows with the same anchor are merged into
   one: the card relying on more messages wins, ties go to the earlier
   window. The choice is deterministic and both candidates stay in the
   database for review.
-- [ ] Hard rules of the prompt: only what is said in the window, no model
+- [x] Hard rules of the prompt: only what is said in the window, no model
   knowledge; disagreements are recorded, not smoothed over; no names or
   pseudonyms in a card ("one participant reported", "two confirmed"); text
   in the language of the chat; answer of 1-5 sentences, whole card under 400
   tokens (one card = one search chunk in open-notebook).
-- [ ] Topic is chosen from the config list, or `other` with a suggested new
+- [x] Topic is chosen from the config list, or `other` with a suggested new
   topic.
-- [ ] Card fields: `card_id` (chat + anchor message id), `kind` (`qa` / `experience`), `question`, `answer`, `conditions`,
+- [x] Card fields: `card_id` (chat + anchor message id), `kind` (`qa` / `experience`), `question`, `answer`, `conditions`,
   `consensus` (`agreed` / `disputed` / `single` + what the dispute is about),
   `confirmations`, `objections`, `date_from`, `date_to`, `message_ids`,
   `source_links`, `topic`.
-- [ ] The model never writes dates, ids or links: it names the window
+- [x] The model never writes dates, ids or links: it names the window
   message numbers it relies on, and our code fills dates and links from them.
-- [ ] Cards over 400 tokens are not cut; they are counted in stats and the
+- [x] Cards over 400 tokens are not cut; they are counted in stats and the
   prompt is tuned if they exceed a few percent.
-- [ ] Prompt version is a number in code; a new version does not reuse the
+- [x] Prompt version is a number in code; a new version does not reuse the
   cache of the old one.
-- [ ] `sarafan cards --sample 1%`: seeded random 1% of windows; prints
+- [x] `sarafan cards --sample 1%`: seeded random 1% of windows; prints
   windows, input and output tokens, cost, `skip` share, cards over 400
   tokens and the projected cost of a full run. Writes "window -> cards or
   reason" pairs to a file in `.sarafan/` for the owner; real text,
