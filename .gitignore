@@ -1,6 +1,5 @@
-# Private inputs: real chat exports and the project brief never leave this machine
+# Private inputs: real chat exports and the local task list never leave this machine
 /data/
-/brief.md
 /tasks.md
 
 # Secrets
