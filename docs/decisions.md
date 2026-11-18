@@ -76,7 +76,20 @@ whom. Cards are anchored at the question message and merged across
 overlapping windows.
 Kept: episodes remain a selectable unit, because on chat B they worked. The
 1% sample runs with both units on both chats.
-Result: not measured yet.
+Result, placement only (no model involved yet):
+
+| Chat A / chat B                         | Episodes      | Windows         |
+|-----------------------------------------|---------------|-----------------|
+| Hidden reply in the same unit as target | 55% / 59%     | 88.5% / 95.4%   |
+| Linked reply separated from its target  | 0.9% / 0.1%   | 0 / 0           |
+| Units to send to the model              | 10,344 / 24,236 | 3,573 / 5,236 |
+| Synthetic: question and answer together | 80%           | 100%            |
+
+Text to send: 14.2M and 12.0M tokens (overlap factor 1.5), about $1.4 and
+$1.2 of input on the default model.
+Caveat: for windows this is an upper bound. A window puts the answer next
+to the question; whether the model pairs them correctly is measured by the
+1% sample and the evals, not by this table.
 
 ## 2026-11-18. The cache key must contain the request, not only its subject
 
