@@ -4,6 +4,7 @@ import dataclasses
 import datetime as dt
 import json
 import re
+import signal
 import sqlite3
 import threading
 import time
@@ -215,6 +216,11 @@ class ThreadedProvider:
                 time.sleep(0.2)
             if text.startswith("fail"):
                 raise ProviderError("rate limit still hit after 6 retries; try again later")
+            if text.startswith("boom"):
+                raise RuntimeError("a bug")
+            if text.startswith("ctrl-c"):
+                signal.pthread_kill(threading.main_thread().ident or 0, signal.SIGINT)
+                time.sleep(0.05)
             answer = "{}" if text.startswith("invalid") else VALID
             return Completion(text=answer, usage=Usage(input=1000, output=100))
         finally:
@@ -300,6 +306,61 @@ def test_ask_all_never_exceeds_the_budget() -> None:
     assert client.summary.cost <= budget
 
 
+def test_ctrl_c_while_waiting_keeps_the_requests_in_flight() -> None:
+    provider = ThreadedProvider()
+    client, cache, _ = _client(provider, concurrency=3)
+    seen: list[int] = []
+    with pytest.raises(KeyboardInterrupt):
+        _drain(client.ask_all(_jobs("ctrl-c", "slow 1", "slow 2", "never"), Answer), seen)
+    assert sorted(seen) == [0, 1, 2]  # handed over, so the caller stores them
+    assert sorted(provider.started) == ["ctrl-c", "slow 1", "slow 2"]
+    assert len(cache.entries) == 3
+
+
+def test_ctrl_c_in_the_caller_still_caches_the_requests_in_flight() -> None:
+    provider = ThreadedProvider()
+    client, cache, _ = _client(provider, concurrency=3)
+    jobs = _jobs("fast", "slow 1", "slow 2")
+
+    def store_first_then_interrupt() -> None:
+        for _ in client.ask_all(jobs, Answer):
+            raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        store_first_then_interrupt()
+    assert len(cache.entries) == 3  # the slow ones finished into the cache
+    rerun = dict(client.ask_all(jobs, Answer))
+    assert sorted(rerun) == [0, 1, 2]
+    assert len(provider.started) == 3  # nothing paid twice
+
+
+def test_ask_all_sends_one_request_per_key() -> None:
+    provider = ThreadedProvider()
+    client, _, _ = _client(provider, concurrency=4)
+    results = list(client.ask_all(_jobs("slow", "other", "slow"), Answer))
+    assert sorted(index for index, _ in results) == [0, 1, 2]
+    assert sorted(provider.started) == ["other", "slow"]
+
+
+def test_an_unexpected_error_keeps_the_requests_in_flight() -> None:
+    provider = ThreadedProvider()
+    client, cache, _ = _client(provider, concurrency=3)
+    seen: list[int] = []
+    with pytest.raises(RuntimeError, match="a bug"):
+        _drain(client.ask_all(_jobs("boom", "slow 1", "slow 2", "never"), Answer), seen)
+    assert sorted(seen) == [1, 2]
+    assert len(cache.entries) == 2
+    assert "never" not in provider.started
+
+
+def test_worst_cost_counts_bytes() -> None:
+    client, _, _ = _client(FakeProvider())
+    plain = dataclasses.replace(_request(), turns=(Turn("user", "ab"),))
+    emoji = dataclasses.replace(_request(), turns=(Turn("user", "\U0001f697\U0001f697"),))
+    # Two four-byte characters count as eight tokens, two letters as two.
+    assert client.worst_cost(emoji) - client.worst_cost(plain) == pytest.approx(6 * 1.25 / 1e6)
+
+
 class CountingProvider(ThreadedProvider):
     def count_input_tokens(self, request: Request) -> int:
         assert self.barrier is not None
@@ -327,14 +388,6 @@ def test_ask_all_in_replay_mode_stops_at_a_miss() -> None:
         _drain(client.ask_all(jobs, Answer), seen)
     assert seen == [0]
     assert provider.started == []
-
-
-def test_worst_cost_counts_bytes() -> None:
-    client, _, _ = _client(FakeProvider())
-    plain = dataclasses.replace(_request(), turns=(Turn("user", "ab"),))
-    emoji = dataclasses.replace(_request(), turns=(Turn("user", "\U0001f697\U0001f697"),))
-    # Two four-byte characters count as eight tokens, two letters as two.
-    assert client.worst_cost(emoji) - client.worst_cost(plain) == pytest.approx(6 * 1.25 / 1e6)
 
 
 def test_replay_reads_only_from_the_cache() -> None:

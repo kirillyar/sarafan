@@ -461,6 +461,24 @@ def test_a_rate_limit_stops_the_run_and_keeps_finished_units(make_export: Export
     assert len(merged) == 10
 
 
+def test_ctrl_c_pays_no_unit_twice(make_export: ExportFactory) -> None:
+    workspace = _workspace(make_export)
+    provider = ShuffledProvider()
+
+    def interrupt(done: int, total: int, cost: float) -> None:
+        raise KeyboardInterrupt  # while storing the first result, others in flight
+
+    with pytest.raises(KeyboardInterrupt):
+        _extract(workspace, provider, concurrency=3, progress=interrupt)
+    first = len(provider.requests)
+    assert 1 < first < 9
+    resumed, merged, results, _ = _extract(workspace, provider, concurrency=3)
+    assert len(provider.requests) == 9  # the units in flight were cached, not sent again
+    assert resumed.extracted == 8  # all but the stored one, some from the cache
+    assert len(results) == 9
+    assert len(merged) == 10
+
+
 def test_full_run_forgets_vanished_units(make_export: ExportFactory) -> None:
     workspace = _workspace(make_export)
     _extract(workspace, CardProvider())

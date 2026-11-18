@@ -10,13 +10,15 @@ import datetime as dt
 import hashlib
 import json
 import logging
+import queue
 import threading
 from collections import deque
-from collections.abc import Callable, Iterator, Sequence
-from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, as_completed, wait
 from dataclasses import dataclass, field, replace
+from functools import partial
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel, ValidationError
 
@@ -94,6 +96,104 @@ class _Resolution[T: BaseModel]:
     error: SarafanError | None = None
 
 
+class _Workers:
+    """Daemon threads, all started up front, that run submitted calls.
+
+    Unlike ThreadPoolExecutor, submitting never starts a thread (a long,
+    interruptible step after the job is queued) and the interpreter does not
+    join these threads at exit, so a second Ctrl-C ends the run at once.
+    """
+
+    def __init__(self, count: int) -> None:
+        self.jobs: queue.SimpleQueue[tuple[Future[Any], Callable[[], Any]] | None] = (
+            queue.SimpleQueue()
+        )
+        self.threads = [
+            threading.Thread(target=self._work, name=f"llm-{n}", daemon=True) for n in range(count)
+        ]
+        for thread in self.threads:
+            thread.start()
+
+    def submit[R](self, call: Callable[[], R]) -> Future[R]:
+        future: Future[R] = Future()
+        self.jobs.put((future, call))
+        return future
+
+    def close(self) -> None:
+        for _ in self.threads:
+            self.jobs.put(None)
+
+    def _work(self) -> None:
+        while (job := self.jobs.get()) is not None:
+            future, call = job
+            if future.set_running_or_notify_cancel():
+                try:
+                    future.set_result(call())
+                except BaseException as exc:  # handed to the caller
+                    future.set_exception(exc)
+
+
+class _Batch[T: BaseModel]:
+    """The bookkeeping of one LLMClient.ask_all call; used on the caller's thread."""
+
+    def __init__(
+        self, client: LLMClient, jobs: Sequence[tuple[Request, CacheKey]], answer: type[T]
+    ) -> None:
+        self.client = client
+        self.answer = answer
+        self.pending = deque(enumerate(jobs))
+        self.running: dict[Future[_Resolution[T]], tuple[CacheKey, list[int]]] = {}
+        self.by_key: dict[CacheKey, Future[_Resolution[T]]] = {}
+        self.stop: BaseException | None = None
+        self.workers = _Workers(min(client.concurrency, len(jobs)))
+
+    def start(self) -> list[tuple[int, T]]:
+        """Submit jobs up to the concurrency; the cache hits met on the way."""
+        client, hits = self.client, []
+        while self.pending and self.stop is None and len(self.running) < client.concurrency:
+            index, (request, short_key) = self.pending.popleft()
+            key = client.full_key(request, short_key)
+            if key in self.by_key:  # the same request is already in flight
+                self.running[self.by_key[key]][1].append(index)
+                continue
+            cached = client._cached(key, self.answer)
+            if cached is not None:
+                hits.append((index, cached))
+            elif client.mode == "replay":
+                self.stop = CacheMiss(f"no cached answer for {key} (replay mode)")
+            else:
+                future = self.workers.submit(partial(client._resolve, request, self.answer, key))
+                self.running[future], self.by_key[key] = (key, [index]), future
+        return hits
+
+    def take(self, finished: Iterable[Future[_Resolution[T]]]) -> list[tuple[int, T | LLMError]]:
+        """Account and cache finished requests; their answers or item errors."""
+        results: list[tuple[int, T | LLMError]] = []
+        for future in sorted(finished, key=lambda f: self.running[f][1]):
+            key, indexes = self.running.pop(future)
+            del self.by_key[key]
+            try:
+                result: T | LLMError = self.client._finish(future.result())
+            except (BudgetExceeded, ProviderError) as exc:
+                self.stop = self.stop or exc
+                continue
+            except LLMError as exc:
+                result = exc
+            except Exception as exc:  # a bug: still keep what else is in flight
+                self.stop = self.stop or exc
+                continue
+            results += [(index, result) for index in indexes]
+        return results
+
+    def settle(self) -> None:
+        """Finish requests in flight into the cache when nobody reads the answers."""
+        for future in as_completed(self.running):
+            try:
+                self.client._finish(future.result())
+            except Exception:  # nobody reads its error either
+                continue
+
+
 @dataclass
 class RunSummary:
     requests: int = 0  # requests sent to the provider, retries included
@@ -157,46 +257,37 @@ class LLMClient:
 
         Yields (job index, answer or that job's error) as each one finishes,
         on the caller's thread: the cache and call records are written there,
-        so a caller can store results as they come. A budget stop, a provider
-        error (a rate limit still hit after the SDK's retries) or a replay
-        miss starts no new request; the requests in flight finish and are
-        yielded, then that error is raised.
+        so a caller can store results as they come. Jobs with the same key
+        share one request.
+
+        A paid request is never thrown away. A budget stop, a provider error
+        (a rate limit still hit after the SDK's retries), a replay miss, an
+        unexpected error or a Ctrl-C starts no new request; the requests in
+        flight finish and are yielded, then that error is raised. If the
+        caller stops reading (an interrupt while it stores a result), the
+        requests in flight still finish into the cache, so a rerun gets them
+        free. A second Ctrl-C while waiting abandons them.
         """
-        pending = deque(enumerate(jobs))
-        running: dict[Future[_Resolution[T]], int] = {}
-        stop: SarafanError | None = None
-        pool = ThreadPoolExecutor(max_workers=self.concurrency, thread_name_prefix="llm")
+        batch = _Batch(self, jobs, answer)
         try:
-            while pending or running:
-                while pending and stop is None and len(running) < self.concurrency:
-                    index, (request, short_key) = pending.popleft()
-                    key = self.full_key(request, short_key)
-                    cached = self._cached(key, answer)
-                    if cached is not None:
-                        yield index, cached
-                    elif self.mode == "replay":
-                        stop = CacheMiss(f"no cached answer for {key} (replay mode)")
-                    else:
-                        running[pool.submit(self._resolve, request, answer, key)] = index
-                if not running:
-                    break
-                finished, _ = wait(running, return_when=FIRST_COMPLETED)
-                for future in sorted(finished, key=lambda f: running[f]):
-                    index = running.pop(future)
-                    try:
-                        result: T | LLMError = self._finish(future.result())
-                    except (BudgetExceeded, ProviderError) as exc:
-                        stop = stop or exc
-                        continue
-                    except LLMError as exc:
-                        result = exc
-                    yield index, result
+            while True:
+                try:
+                    yield from batch.start()
+                    if not batch.running:
+                        break
+                    finished, _ = wait(batch.running, return_when=FIRST_COMPLETED)
+                    yield from batch.take(finished)
+                except KeyboardInterrupt as exc:
+                    if isinstance(batch.stop, KeyboardInterrupt):
+                        raise  # the second one: abandon the requests in flight
+                    batch.stop = exc
+        except GeneratorExit:
+            batch.settle()
+            raise
         finally:
-            # Normally nothing is left running. On an interrupt, requests in
-            # flight are abandoned unstored; finished ones are already kept.
-            pool.shutdown(wait=False, cancel_futures=True)
-        if stop is not None:
-            raise stop
+            batch.workers.close()
+        if batch.stop is not None:
+            raise batch.stop
 
     def _cached[T: BaseModel](self, key: CacheKey, answer: type[T]) -> T | None:
         cached = self.cache.get(key)

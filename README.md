@@ -200,7 +200,9 @@ only). Rerunning the same sample sends nothing new and reports and writes
 the stored results again. Windows are sent `[llm] concurrency` at a time (8 by default),
 each result is stored as it arrives, and a progress line goes to stderr;
 after a stop (budget, a rate limit that outlasts the SDK's retries, Ctrl-C)
-the same command continues where it stopped. `stats` shows the card totals.
+the same command continues where it stopped. A stop waits for the requests
+already sent and keeps their answers, so nothing is paid twice; a second
+Ctrl-C quits without waiting. `stats` shows the card totals.
 
 The last stage (`publish`) is a stub for now.
 
