@@ -54,6 +54,23 @@ class ChatSection(BaseModel):
         return self.link_template.replace(MESSAGE_ID_PLACEHOLDER, str(message_id))
 
 
+class TopicSpec(BaseModel):
+    """A topic of the chat: a short title and a one-line description.
+
+    In sarafan.toml a topic is an inline table, or just its title as a string.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    title: NonEmptyStr
+    description: str = ""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _from_title(cls, value: object) -> object:
+        return {"title": value} if isinstance(value, str) else value
+
+
 class LLMSettings(BaseModel):
     """Model provider for the LLM stages; keys come from the environment."""
 
@@ -83,7 +100,7 @@ class ChatConfig(BaseModel):
     notebook: NonEmptyStr
     description: str = ""
     misc_title: NonEmptyStr = DEFAULT_MISC_TITLE
-    topics: list[NonEmptyStr] = Field(default_factory=list)
+    topics: list[TopicSpec] = Field(default_factory=list)
     bots: list[Annotated[str, Field(pattern=r"^(user|channel)\d+$")]] = Field(default_factory=list)
     episode_window_minutes: int = Field(default=DEFAULT_EPISODE_WINDOW_MINUTES, ge=1)
     episode_max_messages: int = Field(default=DEFAULT_EPISODE_MAX_MESSAGES, ge=2)
@@ -150,11 +167,8 @@ def dump_config(config: ChatConfig) -> str:
     doc.add("description", config.description)
     doc.add(tomlkit.comment("Document title suffix for topics too small to stand alone."))
     doc.add("misc_title", config.misc_title)
-    doc.add(tomlkit.comment("Topic list; `sarafan topics` proposes one."))
-    topics = tomlkit.array()
-    topics.extend(config.topics)
-    topics.multiline(True)
-    doc.add("topics", topics)
+    doc.add(tomlkit.comment("Topic list; `sarafan topics` proposes one. Other always exists."))
+    doc.add("topics", topics_array(config.topics))
     doc.add(tomlkit.comment("Sender ids (`user123`) whose messages are bot output and dropped."))
     bots = tomlkit.array()
     bots.extend(config.bots)
@@ -209,3 +223,14 @@ def write_config(path: Path, config: ChatConfig) -> None:
         path.write_text(dump_config(config), encoding="utf-8")
     except OSError as exc:
         raise SarafanError(f"cannot write {path}: {exc.strerror}") from exc
+
+
+def topics_array(topics: list[TopicSpec]) -> tomlkit.items.Array:
+    """Topics as a multi-line TOML array of inline tables."""
+    array = tomlkit.array()
+    for topic in topics:
+        item = tomlkit.inline_table()
+        item.update({"title": topic.title, "description": topic.description})
+        array.append(item)
+    array.multiline(True)
+    return array

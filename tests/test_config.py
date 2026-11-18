@@ -66,7 +66,11 @@ def test_round_trip(tmp_path: Path) -> None:
     config = _config(
         description='Owners of the "Example Roadster"',
         misc_title="Divers ☕",
-        topics=["Engine oil", "Tyres \\ wheels", "Größe und Gewicht"],
+        topics=[
+            "Engine oil",
+            {"title": "Tyres \\ wheels", "description": "Sizes, pressure, seasons"},
+            "Größe und Gewicht",
+        ],
     )
     path = tmp_path / "sarafan.toml"
     write_config(path, config)
@@ -153,3 +157,19 @@ def test_join_window_must_not_exceed_window() -> None:
     with pytest.raises(ValueError, match="must not exceed"):
         _config(episode_window_minutes=30, episode_join_window_minutes=45)
     assert _config(episode_join_window_minutes=30).episode_join_window_minutes == 30
+
+
+def test_topics_accept_titles_and_tables(tmp_path: Path) -> None:
+    path = tmp_path / "sarafan.toml"
+    text = dump_config(_config()).replace(
+        "topics = []",
+        'topics = ["Engine", {title = "Tyres", description = "Sizes and seasons"}]',
+    )
+    path.write_text(text, encoding="utf-8")
+    topics = load_config(path).topics
+    assert [(t.title, t.description) for t in topics] == [
+        ("Engine", ""),
+        ("Tyres", "Sizes and seasons"),
+    ]
+    write_config(path, load_config(path))
+    assert '{title = "Engine", description = ""}' in path.read_text("utf-8")

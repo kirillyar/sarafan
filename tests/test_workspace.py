@@ -56,7 +56,7 @@ def test_init_from_other_config(make_export: ExportFactory) -> None:
     assert config.chat.id == 2
     assert config.notebook == "Cars"
     assert config.description == "Example Roadster owners"
-    assert config.topics == ["Engine", "Tyres"]
+    assert [t.title for t in config.topics] == ["Engine", "Tyres"]
     assert config.misc_title == "Other"
 
 
