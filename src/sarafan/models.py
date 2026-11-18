@@ -11,6 +11,7 @@ CardKind = Literal["qa", "experience"]
 # (reply chain broken or leaving the chat).
 TopicStatus = Literal["topic", "none", "unknown"]
 Consensus = Literal["agreed", "disputed", "single"]
+OTHER_TOPIC = "other"  # the catch-all topic; it always exists
 
 
 class _Entity(BaseModel):
@@ -105,35 +106,47 @@ class Episode(_Entity):
 
 
 class Card(_Entity):
-    """An opinion extracted from one episode."""
+    """An opinion extracted from a unit, anchored at its question message.
+
+    The anchor is the message with the question, or the first message of an
+    experience report. Dates and links come from the messages the model
+    named, never from the model itself.
+    """
 
     chat_id: int
-    episode_id: int
+    anchor_id: int
     kind: CardKind
-    question: str
-    answer: str
+    question: str = Field(min_length=1)
+    answer: str = Field(min_length=1)
     conditions: str = ""
     consensus: Consensus
-    dispute_summary: str | None = None
+    dispute: str = ""  # what the disagreement is about; disputed cards only
     confirmations: int = Field(ge=0)
     objections: int = Field(ge=0)
     date_from: dt.date
     date_to: dt.date
     message_ids: list[int] = Field(min_length=1)
-    source_links: list[str]
-    topic: str | None = None
+    source_links: list[str] = Field(min_length=1)
+    topic: str = Field(min_length=1)  # a configured topic title, or OTHER_TOPIC
+    suggested_topic: str = ""  # with OTHER_TOPIC only
 
     @property
     def card_id(self) -> str:
-        """Chat id plus the first message id of the episode."""
-        return card_id(self.chat_id, self.episode_id)
+        """Chat id plus the anchor message id."""
+        return f"{self.chat_id}:{self.anchor_id}"
 
     @model_validator(mode="after")
     def _check(self) -> Self:
-        if (self.consensus == "disputed") != bool(self.dispute_summary):
-            raise ValueError("dispute_summary is required for disputed cards and only for them")
+        if (self.consensus == "disputed") != bool(self.dispute.strip()):
+            raise ValueError("dispute is required for disputed cards and only for them")
         if self.date_to < self.date_from:
             raise ValueError("date_to is before date_from")
+        if self.anchor_id not in self.message_ids or self.message_ids != sorted(
+            set(self.message_ids)
+        ):
+            raise ValueError("message_ids must be increasing and include the anchor")
+        if self.suggested_topic and self.topic != OTHER_TOPIC:
+            raise ValueError("a suggested topic goes with the 'other' topic only")
         return self
 
 
@@ -145,10 +158,6 @@ class PublishedSource(_Entity):
     source_id: str
     content_hash: str
     published_at: AwareDatetime
-
-
-def card_id(chat_id: int, episode_id: int) -> str:
-    return f"{chat_id}:{episode_id}"
 
 
 class Window(_Entity):

@@ -288,8 +288,6 @@ def run_episodes(workspace: Workspace) -> AssemblyResult:
         added = [e for e in episodes if e.episode_id not in old]
         with store.transaction():
             store.delete_episodes(removed)
-            # A changed episode's cards describe old content.
-            store.delete_cards_of([e.episode_id for e in changed])
             store.save_episodes(changed + added)
     return AssemblyResult(
         total=len(episodes),

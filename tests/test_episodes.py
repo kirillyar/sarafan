@@ -18,7 +18,7 @@ from sarafan.episodes import (
     run_episodes,
     write_sample,
 )
-from sarafan.models import Card, Episode, StoredMessage, TopicStatus
+from sarafan.models import Episode, StoredMessage, TopicStatus
 from sarafan.prefilter import run_prefilter
 from sarafan.synth import GroundTruth, write
 from sarafan.synth.evaluate import episode_quality
@@ -242,7 +242,6 @@ def test_run_episodes_is_incremental(make_export: ExportFactory) -> None:
     assert run_episodes(workspace) == AssemblyResult(3, new=0, changed=0, unchanged=3, removed=0)
     with workspace.open_store() as store:
         before = {e.episode_id: e for e in store.load_episodes()}
-        store.save_cards([_card(1), _card(3)])
 
     # A newer export: a late reply to message 3 and a new conversation.
     make_export(
@@ -257,11 +256,9 @@ def test_run_episodes_is_incremental(make_export: ExportFactory) -> None:
     assert run_episodes(workspace) == AssemblyResult(4, new=1, changed=1, unchanged=2, removed=0)
     with workspace.open_store() as store:
         after = {e.episode_id: e for e in store.load_episodes()}
-        cards = [c.episode_id for c in store.load_cards()]
     assert after[1] == before[1]
     assert after[3].message_ids == [3, 5]
-    assert after[3].content_hash != before[3].content_hash
-    assert cards == [1]  # the changed episode's card must be extracted again
+    assert after[3].content_hash != before[3].content_hash  # its cards are extracted again
 
 
 def test_shrinking_limit_removes_and_adds_episodes(make_export: ExportFactory) -> None:
@@ -275,23 +272,6 @@ def test_shrinking_limit_removes_and_adds_episodes(make_export: ExportFactory) -
     smaller = Workspace(export=workspace.export, config=config)
     # [1, 2, 3, 4] becomes [1, 2], [3, 4]: episode 1 changes, one is new.
     assert run_episodes(smaller) == AssemblyResult(2, new=1, changed=1, unchanged=0, removed=0)
-
-
-def _card(episode_id: int) -> Card:
-    return Card(
-        chat_id=1111111111,
-        episode_id=episode_id,
-        kind="qa",
-        question="q",
-        answer="a",
-        consensus="single",
-        confirmations=0,
-        objections=0,
-        date_from=dt.date(2024, 3, 1),
-        date_to=dt.date(2024, 3, 1),
-        message_ids=[episode_id],
-        source_links=["l"],
-    )
 
 
 def test_stats_and_sample(make_export: ExportFactory) -> None:

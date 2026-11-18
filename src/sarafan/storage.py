@@ -252,9 +252,58 @@ MIGRATIONS: tuple[str, ...] = (
         PRIMARY KEY (chat_id, window_id)
     );
     """,
+    # Version 9: card extraction per read unit (window or episode). Every
+    # unit's result is kept with its reason when it holds no card, and every
+    # card candidate is kept, so merges across overlapping units can be
+    # reviewed. The version 1 `cards` table stays unused.
+    """
+    CREATE TABLE unit_results (
+        chat_id INTEGER NOT NULL,
+        unit_kind TEXT NOT NULL,
+        unit_id TEXT NOT NULL,
+        prompt_version INTEGER NOT NULL,
+        content_hash TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('cards', 'empty', 'failed')),
+        reason TEXT NOT NULL,
+        created INTEGER NOT NULL,
+        PRIMARY KEY (chat_id, unit_kind, unit_id, prompt_version)
+    );
+
+    CREATE TABLE card_candidates (
+        chat_id INTEGER NOT NULL,
+        unit_kind TEXT NOT NULL,
+        unit_id TEXT NOT NULL,
+        prompt_version INTEGER NOT NULL,
+        position INTEGER NOT NULL,
+        anchor_id INTEGER NOT NULL,
+        card TEXT NOT NULL,
+        tokens INTEGER NOT NULL,
+        PRIMARY KEY (chat_id, unit_kind, unit_id, prompt_version, position)
+    );
+    CREATE INDEX card_candidates_anchor
+        ON card_candidates (chat_id, unit_kind, prompt_version, anchor_id);
+    """,
 )
 
 SCHEMA_VERSION = len(MIGRATIONS)
+
+
+@dataclass(frozen=True)
+class UnitResult:
+    unit_id: str
+    content_hash: str
+    status: str  # "cards", "empty" or "failed"
+    reason: str
+
+
+@dataclass(frozen=True)
+class CardCandidate:
+    """A card as extracted from one unit; overlapping units may repeat it."""
+
+    unit_id: str
+    position: int
+    card: Card
+    tokens: int  # estimated tokens of the card's text
 
 
 @dataclass(frozen=True)
@@ -585,13 +634,8 @@ class Store:
             for r in rows
         ]
 
-    def delete_cards_of(self, episode_ids: Iterable[int]) -> None:
-        rows = ((self.chat_id, episode_id) for episode_id in episode_ids)
-        with self.transaction():
-            self.conn.executemany("DELETE FROM cards WHERE chat_id = ? AND episode_id = ?", rows)
-
     def delete_episodes(self, episode_ids: Iterable[int]) -> None:
-        """Delete episodes and, through the foreign key, their cards."""
+        """Delete episodes (and, through the unused version 1 foreign key, old cards)."""
         rows = ((self.chat_id, episode_id) for episode_id in episode_ids)
         with self.transaction():
             self.conn.executemany("DELETE FROM episodes WHERE chat_id = ? AND episode_id = ?", rows)
@@ -712,68 +756,78 @@ class Store:
         with self.transaction():
             self.conn.executemany("DELETE FROM windows WHERE chat_id = ? AND window_id = ?", rows)
 
-    # Cards
+    # Card extraction
 
-    def save_cards(self, cards: Iterable[Card]) -> None:
-        rows = []
-        for c in cards:
-            if c.chat_id != self.chat_id:
-                raise ValueError(f"card {c.card_id} belongs to another chat")
-            rows.append(
-                (
-                    c.card_id,
-                    c.chat_id,
-                    c.episode_id,
-                    c.kind,
-                    c.question,
-                    c.answer,
-                    c.conditions,
-                    c.consensus,
-                    c.dispute_summary,
-                    c.confirmations,
-                    c.objections,
-                    c.date_from.isoformat(),
-                    c.date_to.isoformat(),
-                    json.dumps(c.message_ids),
-                    json.dumps(c.source_links),
-                    c.topic,
-                )
-            )
+    def unit_result(
+        self, unit_kind: str, unit_id: str, prompt_version: int
+    ) -> tuple[str, str] | None:
+        """(content hash, status) of a unit's stored extraction, if any."""
+        row = self.conn.execute(
+            "SELECT content_hash, status FROM unit_results WHERE chat_id = ? AND unit_kind = ?"
+            " AND unit_id = ? AND prompt_version = ?",
+            (self.chat_id, unit_kind, unit_id, prompt_version),
+        ).fetchone()
+        return None if row is None else (row[0], row[1])
+
+    def save_unit_result(  # noqa: PLR0913 - one row of the extraction log
+        self,
+        unit_kind: str,
+        unit_id: str,
+        *,
+        prompt_version: int,
+        content_hash: str,
+        status: str,
+        reason: str,
+        cards: Iterable[tuple[Card, int]] = (),
+    ) -> None:
+        """Replace a unit's result and its card candidates (card, estimated tokens)."""
+        key = (self.chat_id, unit_kind, unit_id, prompt_version)
         with self.transaction():
+            self.conn.execute(
+                "DELETE FROM card_candidates WHERE chat_id = ? AND unit_kind = ?"
+                " AND unit_id = ? AND prompt_version = ?",
+                key,
+            )
+            self.conn.execute(
+                "INSERT OR REPLACE INTO unit_results VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (*key, content_hash, status, reason, int(time.time())),
+            )
             self.conn.executemany(
-                "INSERT OR REPLACE INTO cards VALUES"
-                " (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                rows,
+                "INSERT INTO card_candidates VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    (*key, position, card.anchor_id, card.model_dump_json(), tokens)
+                    for position, (card, tokens) in enumerate(cards)
+                ),
             )
 
-    def load_cards(self) -> list[Card]:
+    def load_unit_results(self, unit_kind: str, prompt_version: int) -> dict[str, UnitResult]:
         rows = self.conn.execute(
-            "SELECT episode_id, kind, question, answer, conditions, consensus,"
-            " dispute_summary, confirmations, objections, date_from, date_to,"
-            " message_ids, source_links, topic FROM cards"
-            " WHERE chat_id = ? ORDER BY episode_id",
-            (self.chat_id,),
+            "SELECT unit_id, content_hash, status, reason FROM unit_results"
+            " WHERE chat_id = ? AND unit_kind = ? AND prompt_version = ?",
+            (self.chat_id, unit_kind, prompt_version),
         )
-        return [
-            Card(
-                chat_id=self.chat_id,
-                episode_id=r[0],
-                kind=r[1],
-                question=r[2],
-                answer=r[3],
-                conditions=r[4],
-                consensus=r[5],
-                dispute_summary=r[6],
-                confirmations=r[7],
-                objections=r[8],
-                date_from=dt.date.fromisoformat(r[9]),
-                date_to=dt.date.fromisoformat(r[10]),
-                message_ids=_int_list.validate_json(r[11]),
-                source_links=_str_list.validate_json(r[12]),
-                topic=r[13],
-            )
-            for r in rows
-        ]
+        return {r[0]: UnitResult(r[0], r[1], r[2], r[3]) for r in rows}
+
+    def load_candidates(self, unit_kind: str, prompt_version: int) -> list[CardCandidate]:
+        rows = self.conn.execute(
+            "SELECT unit_id, position, card, tokens FROM card_candidates"
+            " WHERE chat_id = ? AND unit_kind = ? AND prompt_version = ?"
+            " ORDER BY anchor_id, unit_id, position",
+            (self.chat_id, unit_kind, prompt_version),
+        )
+        return [CardCandidate(r[0], r[1], Card.model_validate_json(r[2]), r[3]) for r in rows]
+
+    def delete_unit_results(
+        self, unit_kind: str, prompt_version: int, unit_ids: Iterable[str]
+    ) -> None:
+        rows = [(self.chat_id, unit_kind, unit_id, prompt_version) for unit_id in unit_ids]
+        with self.transaction():
+            for table in ("card_candidates", "unit_results"):
+                self.conn.executemany(
+                    f"DELETE FROM {table} WHERE chat_id = ? AND unit_kind = ?"
+                    " AND unit_id = ? AND prompt_version = ?",
+                    rows,
+                )
 
     # Published sources
 

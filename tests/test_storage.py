@@ -34,7 +34,7 @@ def _episode(first: int = 10) -> Episode:
 def _card(**overrides: Any) -> Card:
     data: dict[str, Any] = {
         "chat_id": CHAT_ID,
-        "episode_id": 10,
+        "anchor_id": 10,
         "kind": "qa",
         "question": "Which oil fits the Example Roadster?",
         "answer": "Most owners use 5W-30.",
@@ -72,6 +72,8 @@ def test_fresh_database_is_migrated(store: Store) -> None:
         "llm_cache",
         "llm_calls",
         "windows",
+        "unit_results",
+        "card_candidates",
     }
 
 
@@ -137,49 +139,6 @@ def test_messages_round_trip(store: Store) -> None:
     assert [m.text for m in store.load_messages()] == ["edited", "[photo] 5W-30 👍"]
 
 
-def test_episode_update_keeps_cards(store: Store) -> None:
-    store.save_episodes([_episode()])
-    store.save_cards([_card()])
-    longer = _episode().model_copy(update={"message_ids": [10, 11, 12]})
-    store.save_episodes([longer])
-    assert store.load_episodes() == [longer]
-    assert store.load_cards() == [_card()]
-
-
-def test_cards_round_trip(store: Store) -> None:
-    store.save_episodes([_episode(10), _episode(20)])
-    disputed = _card(
-        episode_id=20,
-        kind="experience",
-        consensus="disputed",
-        dispute_summary="Some prefer 0W-20 in winter.",
-        objections=2,
-        topic=None,
-        conditions="",
-    )
-    store.save_cards([disputed, _card()])
-    assert store.load_cards() == [_card(), disputed]
-    row = store.conn.execute("SELECT card_id FROM cards WHERE episode_id = 20").fetchone()
-    assert row == (f"{CHAT_ID}:20",)
-
-
-def test_card_replaces_previous_version(store: Store) -> None:
-    store.save_episodes([_episode()])
-    store.save_cards([_card()])
-    store.save_cards([_card(answer="Updated answer")])
-    assert [c.answer for c in store.load_cards()] == ["Updated answer"]
-
-
-def test_card_needs_episode(store: Store) -> None:
-    with pytest.raises(sqlite3.IntegrityError):
-        store.save_cards([_card()])
-
-
-def test_card_of_other_chat_is_rejected(store: Store) -> None:
-    with pytest.raises(ValueError, match="belongs to another chat"):
-        store.save_cards([_card(chat_id=1)])
-
-
 def test_sources(store: Store) -> None:
     source = PublishedSource(
         chat_id=CHAT_ID,
@@ -214,7 +173,11 @@ def test_card_id() -> None:
     "overrides",
     [
         {"consensus": "disputed"},
-        {"consensus": "agreed", "dispute_summary": "x"},
+        {"consensus": "agreed", "dispute": "x"},
+        {"anchor_id": 99},  # not among its messages
+        {"message_ids": [11, 10]},
+        {"suggested_topic": "Brakes"},  # only with the other topic
+        {"source_links": []},
         {"date_to": dt.date(2024, 2, 1)},
         {"kind": "fact"},
         {"confirmations": -1},
@@ -308,14 +271,6 @@ def test_transaction_is_all_or_nothing(store: Store) -> None:
     assert store.load_messages() == [message]
 
 
-def test_delete_episodes_removes_their_cards(store: Store) -> None:
-    store.save_episodes([_episode(10), _episode(20)])
-    store.save_cards([_card()])
-    store.delete_episodes([10])
-    assert [e.episode_id for e in store.load_episodes()] == [20]
-    assert store.load_cards() == []
-
-
 def test_episode_update_keeps_all_fields(store: Store) -> None:
     store.save_episodes([_episode()])
     changed = _episode().model_copy(
@@ -323,3 +278,39 @@ def test_episode_update_keeps_all_fields(store: Store) -> None:
     )
     store.save_episodes([changed])
     assert store.load_episodes() == [changed]
+
+
+def test_unit_results_and_candidates(store: Store) -> None:
+    other = _card(anchor_id=11, message_ids=[11], topic="other", suggested_topic="Brakes")
+    store.save_unit_result(
+        "windows",
+        "10-20",
+        prompt_version=1,
+        content_hash="h1",
+        status="cards",
+        reason="",
+        cards=[(_card(), 120), (other, 90)],
+    )
+    store.save_unit_result(
+        "windows", "21-30", prompt_version=1, content_hash="h2", status="empty", reason="chat"
+    )
+    assert store.unit_result("windows", "10-20", 1) == ("h1", "cards")
+    assert store.unit_result("windows", "10-20", 2) is None
+    assert store.unit_result("episodes", "10-20", 1) is None
+    results = store.load_unit_results("windows", 1)
+    assert {k: (r.status, r.reason) for k, r in results.items()} == {
+        "10-20": ("cards", ""),
+        "21-30": ("empty", "chat"),
+    }
+    candidates = store.load_candidates("windows", 1)
+    assert [(c.unit_id, c.position, c.card, c.tokens) for c in candidates] == [
+        ("10-20", 0, _card(), 120),
+        ("10-20", 1, other, 90),
+    ]
+    # A new result replaces the unit's candidates.
+    store.save_unit_result(
+        "windows", "10-20", prompt_version=1, content_hash="h3", status="empty", reason="none"
+    )
+    assert store.load_candidates("windows", 1) == []
+    store.delete_unit_results("windows", 1, ["10-20"])
+    assert list(store.load_unit_results("windows", 1)) == ["21-30"]
