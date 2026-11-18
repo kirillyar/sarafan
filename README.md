@@ -211,6 +211,7 @@ provider = "anthropic"        # or "openai" (also any OpenAI-compatible server)
 model = "claude-haiku-5-5"
 # base_url = "http://localhost:8080/v1"   # openai provider only
 effort = "low"                # Anthropic thinking depth
+concurrency = 8               # requests in flight at once (1 sends one at a time)
 
 [llm.prices]                  # USD per million tokens, for cost accounting
 input = 0.1

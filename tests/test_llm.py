@@ -512,10 +512,14 @@ def test_llm_settings_defaults_and_round_trip(make_export: ExportFactory) -> Non
         model="local-model",
         base_url="http://localhost:8080/v1",
         effort="medium",
+        concurrency=1,
         prices=Prices(input=0, output=0, cache_read=0, cache_write=0),
     )
     write_config(path, config.model_copy(update={"llm": custom}))
     assert load_config(path).llm == custom
+    assert "concurrency = 1" in path.read_text("utf-8")
+    with pytest.raises(ValueError, match="concurrency"):
+        LLMSettings(concurrency=0)
 
 
 def test_base_url_only_for_openai() -> None:
@@ -548,6 +552,7 @@ def test_factory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         )
         assert client.ask(_request(), Answer, client.key("h", "v1")).votes == 3
         live = make_client(store, LLMSettings(), stage="cards", provider=FakeProvider(VALID))
+        assert live.concurrency == 8
         live.ask(_request(), Answer, live.key("h2", "v1"))
         assert store.get(live.full_key(_request(), live.key("h2", "v1"))) is not None
 

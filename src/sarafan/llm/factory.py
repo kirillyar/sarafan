@@ -38,4 +38,5 @@ def make_client(  # noqa: PLR0913 - mirrors the stage's command-line options
         stage=stage,
         mode=mode,
         budget=budget,
+        concurrency=settings.concurrency,
     )

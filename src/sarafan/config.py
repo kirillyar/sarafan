@@ -29,6 +29,7 @@ DEFAULT_EPISODE_CLOSE_AFTER_MESSAGES = 20
 DEFAULT_WINDOW_SIZE = 60
 DEFAULT_WINDOW_STEP = 40  # overlap of 20 messages
 DEFAULT_WINDOW_TOKENS = 12_000
+DEFAULT_LLM_CONCURRENCY = 8
 # The current Claude Haiku and its prices (USD per million tokens, prompts up
 # to 100K tokens; cache writes at the 5-minute TTL), checked on the Anthropic
 # pricing page in November 2026.
@@ -85,6 +86,8 @@ class LLMSettings(BaseModel):
     base_url: str | None = None
     # Anthropic only: thinking depth, which also drives output tokens.
     effort: Literal["low", "medium", "high", "xhigh", "max"] = "low"
+    # Requests in flight at once in stages with many independent requests.
+    concurrency: int = Field(default=DEFAULT_LLM_CONCURRENCY, ge=1, le=64)
     prices: Prices = DEFAULT_LLM_PRICES
 
     @model_validator(mode="after")
@@ -227,6 +230,7 @@ def _llm_table(llm: LLMSettings) -> tomlkit.items.Table:
     if llm.base_url is not None:
         table.add("base_url", llm.base_url)
     table.add("effort", llm.effort)
+    table.add("concurrency", llm.concurrency)
     prices = tomlkit.table()
     prices.add(tomlkit.comment("USD per million tokens; update them when you change the model."))
     for name, value in llm.prices.model_dump().items():
