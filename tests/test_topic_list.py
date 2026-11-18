@@ -50,7 +50,6 @@ def _message(message_id: int, text: str = "a question with several words") -> St
 
 def _window(*ids: int) -> Window:
     return Window(
-        window_id=ids[0],
         stream="main",
         message_ids=list(ids),
         context_ids=[],
@@ -62,7 +61,7 @@ def _window(*ids: int) -> Window:
 def test_sample_is_spread_over_time() -> None:
     windows = [_window(i) for i in range(1, 101)]
     sample = select_sample(list(reversed(windows)), 10)
-    assert [w.window_id for w in sample] == [1, 11, 21, 31, 41, 51, 61, 71, 81, 91]
+    assert [w.first_id for w in sample] == [1, 11, 21, 31, 41, 51, 61, 71, 81, 91]
     assert len(select_sample(windows, 1000)) == 100
 
 

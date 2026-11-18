@@ -159,15 +159,17 @@ def test_newer_export_changes_only_the_last_window(make_export: ExportFactory) -
         assert run_windows(store, params) == WindowsResult(2, 2, 0, 0, 0)
         assert run_windows(store, params) == WindowsResult(2, 0, 0, 2, 0)
         before = {w.window_id: w for w in store.load_windows()}
-    assert before[41].message_ids == list(range(41, 91))  # the last window is partial
+    assert before["41-90"].message_ids == list(range(41, 91))  # the last window is partial
     make_export(messages=[raw_message(i) for i in range(1, 131)])
     run_prefilter(workspace)
     with workspace.open_store() as store:
-        assert run_windows(store, params) == WindowsResult(3, 1, 1, 1, 0)
+        # The partial last window 41-90 is replaced by 41-100; 81-130 is new.
+        assert run_windows(store, params) == WindowsResult(3, 2, 0, 1, 1)
         after = {w.window_id: w for w in store.load_windows()}
-    assert after[1] == before[1]
-    assert after[41].message_ids == list(range(41, 101))
-    assert after[81].message_ids == list(range(81, 131))
+    assert after["1-60"] == before["1-60"]
+    assert "41-90" not in after  # the partial last window grew
+    assert after["41-100"].message_ids == list(range(41, 101))
+    assert after["81-130"].message_ids == list(range(81, 131))
 
 
 def test_evaluate_windows() -> None:
@@ -231,3 +233,27 @@ def test_window_settings(make_export: ExportFactory) -> None:
         config.model_validate(config.model_dump() | {"window_size": 10, "window_step": 20})
     write_config(path, config.model_copy(update={"window_size": 30, "window_step": 20}))
     assert WindowParams.from_config(load_config(path)).size == 30
+
+
+def test_halving_never_yields_two_windows_with_one_id(make_export: ExportFactory) -> None:
+    # Halves of one window can start where the next window starts (review repro).
+    long_head = [msg(i, text="x" * 800) for i in range(1, 31)]
+    params = WindowParams(size=60, step=30, max_tokens=6000)
+    for messages in (
+        long_head + [msg(i, text="short text") for i in range(31, 121)],
+        [msg(i, text="x" * 400) for i in range(1, 121)],
+    ):
+        windows = build_windows(messages, params)
+        assert len({w.window_id for w in windows}) == len(windows)
+        assert len({tuple(w.message_ids) for w in windows}) == len(windows)
+        covered = sorted({i for w in windows for i in w.message_ids})
+        assert covered == list(range(1, 121))
+    export = make_export(messages=[raw_message(i, text="x" * 400) for i in range(1, 121)])
+    init_workspace(export)
+    workspace = open_workspace(export)
+    run_prefilter(workspace)
+    with workspace.open_store() as store:
+        result = run_windows(store, params)
+        stored = store.load_windows()
+        assert result.total == len(stored)
+        assert run_windows(store, params).unchanged == result.total

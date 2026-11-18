@@ -74,7 +74,7 @@ class MergeAnswer(BaseModel):
 
 def select_sample(windows: list[Window], size: int) -> list[Window]:
     """Up to `size` windows spread evenly over time (message ids grow with time)."""
-    ordered = sorted(windows, key=lambda w: w.window_id)
+    ordered = sorted(windows, key=lambda w: (w.first_id, w.last_id))
     if len(ordered) <= size:
         return ordered
     step = len(ordered) / size

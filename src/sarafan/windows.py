@@ -90,7 +90,10 @@ def build_windows(messages: Iterable[StoredMessage], params: WindowParams) -> li
         for start in _starts(len(kept), params):
             run = kept[start : start + params.size]
             windows += _fit(stream, run, index, params.max_tokens)
-    return sorted(windows, key=lambda w: w.window_id)
+    # Halving can rebuild a window that a neighbouring start already made
+    # (same first and last message): keep one copy.
+    unique = {w.window_id: w for w in windows}
+    return sorted(unique.values(), key=lambda w: (w.first_id, w.last_id))
 
 
 def _starts(count: int, params: WindowParams) -> list[int]:
@@ -165,7 +168,6 @@ def _window(stream: str, run: list[StoredMessage], index: _Index) -> Window:
     }
     data = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     return Window(
-        window_id=run[0].message_id,
         stream=stream,
         message_ids=[m.message_id for m in run],
         context_ids=context,

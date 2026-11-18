@@ -241,7 +241,9 @@ MIGRATIONS: tuple[str, ...] = (
     """
     CREATE TABLE windows (
         chat_id INTEGER NOT NULL,
-        window_id INTEGER NOT NULL,
+        window_id TEXT NOT NULL,
+        first_id INTEGER NOT NULL,
+        last_id INTEGER NOT NULL,
         stream TEXT NOT NULL,
         message_ids TEXT NOT NULL,
         context_ids TEXT NOT NULL,
@@ -673,6 +675,8 @@ class Store:
             (
                 self.chat_id,
                 w.window_id,
+                w.first_id,
+                w.last_id,
                 w.stream,
                 json.dumps(w.message_ids),
                 json.dumps(w.context_ids),
@@ -683,28 +687,27 @@ class Store:
         )
         with self.transaction():
             self.conn.executemany(
-                "INSERT OR REPLACE INTO windows VALUES (?, ?, ?, ?, ?, ?, ?)", rows
+                "INSERT OR REPLACE INTO windows VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", rows
             )
 
     def load_windows(self) -> list[Window]:
         rows = self.conn.execute(
-            "SELECT window_id, stream, message_ids, context_ids, tokens, content_hash"
-            " FROM windows WHERE chat_id = ? ORDER BY window_id",
+            "SELECT stream, message_ids, context_ids, tokens, content_hash"
+            " FROM windows WHERE chat_id = ? ORDER BY first_id, last_id",
             (self.chat_id,),
         )
         return [
             Window(
-                window_id=r[0],
-                stream=r[1],
-                message_ids=_int_list.validate_json(r[2]),
-                context_ids=_int_list.validate_json(r[3]),
-                tokens=r[4],
-                content_hash=r[5],
+                stream=r[0],
+                message_ids=_int_list.validate_json(r[1]),
+                context_ids=_int_list.validate_json(r[2]),
+                tokens=r[3],
+                content_hash=r[4],
             )
             for r in rows
         ]
 
-    def delete_windows(self, window_ids: Iterable[int]) -> None:
+    def delete_windows(self, window_ids: Iterable[str]) -> None:
         rows = ((self.chat_id, window_id) for window_id in window_ids)
         with self.transaction():
             self.conn.executemany("DELETE FROM windows WHERE chat_id = ? AND window_id = ?", rows)
