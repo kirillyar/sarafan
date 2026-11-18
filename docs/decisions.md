@@ -125,4 +125,5 @@ too generous; the owner's review of the sample decides.
 Found: requests went one at a time, about 17 seconds per window, which is
 about 17 hours for one chat.
 Changed to: requests are sent concurrently (setting `[llm] concurrency`).
-Result: not measured yet.
+Result: 103 requests in 60 seconds and 230 in 89 seconds at concurrency 8,
+against about 17 seconds per request before.
