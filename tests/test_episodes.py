@@ -141,13 +141,21 @@ def test_oversized_episode_is_cut_at_largest_pause() -> None:
         msg(6, 302, "f", reply=1),
         msg(7, 303, "g", reply=1),
     ]
-    # [4..7] still has 4 messages; its pauses are equal, so the earliest is cut.
-    assert groups(messages, max_messages=3) == [[1, 2, 3], [4], [5, 6, 7]]
+    # [4..7] still has 4 messages; its pauses are equal, so it is halved.
+    assert groups(messages, max_messages=3) == [[1, 2, 3], [4, 5], [6, 7]]
 
 
-def test_equal_pauses_cut_at_the_earliest() -> None:
-    messages = [msg(i, i * 10, reply=1 if i > 1 else None) for i in range(1, 5)]
-    assert groups(messages, max_messages=3) == [[1], [2, 3, 4]]
+def test_equal_pauses_cut_near_the_middle() -> None:
+    messages = [msg(i, i * 10, reply=1 if i > 1 else None) for i in range(1, 6)]
+    assert groups(messages, max_messages=4) == [[1, 2], [3, 4, 5]]
+
+
+def test_flood_with_equal_timestamps_does_not_recurse() -> None:
+    messages = [msg(i, 0, reply=1 if i > 1 else None) for i in range(1, 5001)]
+    sizes = [len(ids) for ids in groups(messages, max_messages=40)]
+    assert sum(sizes) == 5000
+    assert max(sizes) <= 40
+    assert min(sizes) > 20  # halving, not shaving single messages off
 
 
 def test_episode_fields() -> None:
@@ -164,6 +172,7 @@ def test_content_hash_follows_content() -> None:
     assert content_hash(base) == content_hash([msg(1, 0, "a"), msg(2, 5, "b")])
     assert content_hash(base) != content_hash([msg(1, 0, "a"), msg(2, 5, "b", text="other")])
     assert content_hash(base) != content_hash([*base, msg(3, 6, "c")])
+    assert content_hash(base) != content_hash([msg(1, 0, "a"), msg(2, 5, "b", reply=1)])
 
 
 # Stage
@@ -227,8 +236,8 @@ def test_shrinking_limit_removes_and_adds_episodes(make_export: ExportFactory) -
     run_episodes(workspace)
     config = workspace.config.model_copy(update={"episode_max_messages": 2})
     smaller = Workspace(export=workspace.export, config=config)
-    # [1, 2, 3, 4] becomes [1], [2], [3, 4]: episode 1 changes, two are new.
-    assert run_episodes(smaller) == AssemblyResult(3, new=2, changed=1, unchanged=0, removed=0)
+    # [1, 2, 3, 4] becomes [1, 2], [3, 4]: episode 1 changes, one is new.
+    assert run_episodes(smaller) == AssemblyResult(2, new=1, changed=1, unchanged=0, removed=0)
 
 
 def _card(episode_id: int) -> Card:

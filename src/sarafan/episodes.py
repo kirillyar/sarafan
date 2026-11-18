@@ -47,7 +47,7 @@ SIZE_BUCKETS = (
 )
 
 
-@dataclass
+@dataclass(eq=False)  # drafts are compared by identity
 class _Draft:
     """An episode while it is being assembled."""
 
@@ -127,22 +127,44 @@ def _activity_key(draft: _Draft) -> tuple[dt.datetime, int]:
 
 
 def _cut(messages: list[StoredMessage], max_messages: int) -> list[list[StoredMessage]]:
-    """Split at the largest pause until every part fits the size limit."""
-    ordered = sorted(messages, key=lambda m: m.message_id)
-    if len(ordered) <= max_messages:
-        return [ordered]
-    pauses = [(ordered[i + 1].date - ordered[i].date, -i) for i in range(len(ordered) - 1)]
-    # The largest pause; among equal pauses the earliest one.
-    _, negative_index = max(pauses)
-    cut_after = -negative_index
-    return _cut(ordered[: cut_after + 1], max_messages) + _cut(
-        ordered[cut_after + 1 :], max_messages
-    )
+    """Split at the largest pause until every part fits the size limit.
+
+    Iterative, so a huge draft (a flood with equal timestamps) cannot exhaust
+    the recursion limit.
+    """
+    pending = [sorted(messages, key=lambda m: m.message_id)]
+    parts: list[list[StoredMessage]] = []
+    while pending:
+        part = pending.pop()
+        if len(part) <= max_messages:
+            parts.append(part)
+            continue
+        cut_after = _cut_point(part)
+        # Left half is processed first, so parts come out in message order.
+        pending += [part[cut_after + 1 :], part[: cut_after + 1]]
+    return parts
+
+
+def _cut_point(part: list[StoredMessage]) -> int:
+    """Index of the message after the largest pause.
+
+    Among equal pauses the one closest to the middle wins (the earlier one on
+    a tie), so equal gaps halve the draft instead of shaving one message off.
+    """
+    middle = (len(part) - 1) / 2
+
+    def key(i: int) -> tuple[dt.timedelta, float, int]:
+        return part[i + 1].date - part[i].date, -abs(i + 0.5 - middle), -i
+
+    return max(range(len(part) - 1), key=key)
 
 
 def content_hash(messages: list[StoredMessage]) -> str:
-    """Hash of what an LLM would see: ids, authors, text, topic."""
-    payload = [[m.message_id, m.author, m.text, m.topic_status, m.topic_id] for m in messages]
+    """Hash of what an LLM would see: ids, authors, reply links, text, topic."""
+    payload = [
+        [m.message_id, m.author, m.reply_to_message_id, m.text, m.topic_status, m.topic_id]
+        for m in messages
+    ]
     data = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(data.encode("utf-8")).hexdigest()
 
