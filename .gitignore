@@ -26,3 +26,6 @@ htmlcov/
 *.sqlite
 *.sqlite-*
 .claude/settings.local.json
+
+# Synthetic demo output (python -m sarafan.synth --out demo)
+/demo/

@@ -83,3 +83,24 @@ uv run ruff format --check
 uv run mypy
 uv run pytest
 ```
+
+### Synthetic demo chat
+
+Real chats never go into the repository. For tests, demos and evals, a
+generator builds a Telegram-format export about a fictional car, with known
+questions and answers hidden among greetings, off-topic talk, arguments,
+stickers, photos, bot posts and service messages; conversations interleave
+and some replies have no reply link. It uses templates, not an LLM, so the
+same seed always gives the same files:
+
+```sh
+uv run python -m sarafan.synth --seed 42 --out demo
+uv run sarafan init demo/result.json
+uv run sarafan prefilter demo/result.json
+```
+
+`demo/ground_truth.json` lists every planted fact (topic, kind, consensus)
+with the ids of its question, answer, confirmation and objection messages,
+and the role of every message. The chat text is Russian, like the target
+chats; it lives in `src/sarafan/synth/templates_ru.toml`, the only file in
+the repository allowed to contain Russian.

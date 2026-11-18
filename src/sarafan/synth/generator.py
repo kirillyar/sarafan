@@ -1,0 +1,451 @@
+"""Deterministic synthetic Telegram export with planted knowledge.
+
+The chat is about a fictional car. Known questions and answers (facts) are
+hidden among noise: greetings, off-topic talk, arguments, stickers, photos,
+bot posts and service messages. Conversations are interleaved, and some
+replies have no reply link. No LLM is involved: text comes from the
+templates in `templates_ru.toml`, so the same seed always gives the same
+bytes. The format follows docs/telegram-export-format.md.
+"""
+
+import datetime as dt
+import json
+import random
+import tomllib
+from dataclasses import dataclass, field
+from importlib import resources
+from pathlib import Path
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict
+
+CHAT_ID = 1000000001
+LOCAL_OFFSET = dt.timedelta(hours=3)  # the "exporter" machine's time zone
+START = dt.datetime(2024, 1, 10, 9, 0, tzinfo=dt.UTC)
+MAX_ACTIVE_THREADS = 3
+NOISE_ROUNDS = 3  # each off-topic and argument template is used this often
+
+# Probabilities that shape the chat.
+P_ANSWER_LINKED = 0.7  # an answer carries a reply link to its question
+P_REACTION_LINKED = 0.5  # a confirmation or objection links to the answer
+P_CHAT_LINKED = 0.6  # a message in an off-topic chat or argument links back
+P_THANKS = 0.6  # the asker says thanks
+P_MENTION = 0.2  # a reply starts with a mention of the person answered
+P_LONG_PAUSE = 0.05  # hours pass before the next message
+P_EDITED = 0.15  # a knowledge message was edited
+P_REACTIONS = 0.7  # an answer got emoji reactions
+
+Role = Literal[
+    "question",
+    "answer",
+    "confirmation",
+    "objection",
+    "thanks",
+    "greeting",
+    "offtopic",
+    "argument",
+    "sticker",
+    "photo",
+    "bot",
+    "service",
+]
+
+
+# Templates
+
+
+class FactTemplate(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    id: str
+    topic: str
+    kind: Literal["qa", "experience"]
+    consensus: Literal["agreed", "disputed", "single"]
+    question: list[str] = []
+    answer: list[str]
+    objections: list[str] = []
+    dispute: str = ""
+
+
+class Templates(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    chat_name: str
+    bot_name: str
+    first_names: list[str]
+    last_names: list[str]
+    confirmations: list[str]
+    thanks: list[str]
+    greetings: list[str]
+    offtopic: list[list[str]]
+    arguments: list[list[str]]
+    facts: list[FactTemplate]
+
+
+def load_templates() -> Templates:
+    text = resources.files("sarafan.synth").joinpath("templates_ru.toml").read_text("utf-8")
+    return Templates.model_validate(tomllib.loads(text))
+
+
+# Ground truth
+
+
+class PlantedFact(BaseModel):
+    """Where one fact landed in the generated chat."""
+
+    fact_id: str
+    topic: str
+    kind: Literal["qa", "experience"]
+    consensus: Literal["agreed", "disputed", "single"]
+    question: str | None
+    answer: str
+    dispute: str | None
+    question_message_id: int | None
+    answer_message_id: int
+    confirmation_message_ids: list[int]
+    objection_message_ids: list[int]
+
+
+class MessageRole(BaseModel):
+    message_id: int
+    role: Role
+    fact_id: str | None = None
+    reply_linked: bool
+
+
+class GroundTruth(BaseModel):
+    seed: int
+    chat_id: int
+    facts: list[PlantedFact]
+    messages: list[MessageRole]
+
+
+# Generation
+
+
+@dataclass(frozen=True)
+class Person:
+    user_id: int
+    name: str | None  # None: deleted account
+
+    @property
+    def from_id(self) -> str:
+        return f"user{self.user_id}"
+
+
+@dataclass
+class Planned:
+    """A message before ids and dates are assigned."""
+
+    role: Role
+    author: Person
+    text: str = ""
+    fact_id: str | None = None
+    reply_to: Planned | None = None
+    reply_linked: bool = True
+    extra: dict[str, Any] = field(default_factory=dict)
+    message_id: int = 0
+
+
+@dataclass
+class Generator:
+    seed: int
+    templates: Templates
+    rng: random.Random = field(init=False)
+    people: list[Person] = field(init=False)
+    bot: Person = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.rng = random.Random(self.seed)
+        self.people = self._make_people(30)
+        self.bot = Person(user_id=7000000001, name=self.templates.bot_name)
+
+    def _make_people(self, count: int) -> list[Person]:
+        names = [
+            f"{first} {last}"
+            for first in self.templates.first_names
+            for last in self.templates.last_names
+        ]
+        chosen = self.rng.sample(names, count)
+        ids = self.rng.sample(range(1_000_000_000, 2_000_000_000), count)
+        people = [Person(user_id=i, name=n) for i, n in zip(ids, chosen, strict=True)]
+        for index in self.rng.sample(range(count), 3):
+            people[index] = Person(user_id=people[index].user_id, name=None)
+        return people
+
+    def _pick(self, options: list[str]) -> str:
+        return self.rng.choice(options)
+
+    def _others(self, *exclude: Person) -> list[Person]:
+        return [p for p in self.people if p not in exclude]
+
+    # Threads: each is a list of planned messages in their own order.
+
+    def fact_thread(self, fact: FactTemplate) -> list[Planned]:
+        expert, asker = self.rng.sample(self.people, 2)
+        thread: list[Planned] = []
+        question = None
+        if fact.kind == "qa":
+            question = Planned("question", asker, self._pick(fact.question), fact.id)
+            thread.append(question)
+        answer = Planned(
+            "answer",
+            expert,
+            self._pick(fact.answer),
+            fact.id,
+            reply_to=question,
+            reply_linked=question is not None and self.rng.random() < P_ANSWER_LINKED,
+        )
+        thread.append(answer)
+        confirming = self.rng.randint(1, 3) if fact.consensus != "single" else 0
+        # Different people confirm and object, never the expert or the asker.
+        reactors = self.rng.sample(self._others(expert, asker), confirming + len(fact.objections))
+        for person in reactors[:confirming]:
+            thread.append(self._reply("confirmation", person, answer, fact))
+        for person, text in zip(reactors[confirming:], fact.objections, strict=True):
+            thread.append(self._reply("objection", person, answer, fact, text))
+        if question is not None and self.rng.random() < P_THANKS:
+            thread.append(Planned("thanks", asker, self._pick(self.templates.thanks), fact.id))
+        return thread
+
+    def _reply(
+        self,
+        role: Role,
+        person: Person,
+        target: Planned,
+        fact: FactTemplate,
+        text: str | None = None,
+    ) -> Planned:
+        reply = Planned(
+            role,
+            person,
+            text if text is not None else self._pick(self.templates.confirmations),
+            fact.id,
+            reply_to=target,
+            reply_linked=self.rng.random() < P_REACTION_LINKED,
+        )
+        if target.author.name and self.rng.random() < P_MENTION:
+            reply.extra["mention"] = target.author
+        return reply
+
+    def chain_thread(self, role: Role, lines: list[str]) -> list[Planned]:
+        """Lines said in turn by two or three people, each replying to the last."""
+        speakers = self.rng.sample(self.people, self.rng.randint(2, 3))
+        thread: list[Planned] = []
+        for index, text in enumerate(lines):
+            previous = thread[-1] if thread else None
+            thread.append(
+                Planned(
+                    role,
+                    speakers[index % len(speakers)],
+                    text,
+                    reply_to=previous,
+                    reply_linked=previous is not None and self.rng.random() < P_CHAT_LINKED,
+                )
+            )
+        return thread
+
+    def single_noise(self) -> list[Planned]:
+        person = self.rng.choice(self.people)
+        kind = self.rng.choice(["greeting", "sticker", "photo", "bot", "join"])
+        if kind == "greeting":
+            return [Planned("greeting", person, self._pick(self.templates.greetings))]
+        if kind == "sticker":
+            emoji = self.rng.choice(["👍", "😂", "🔥", "🤔"])
+            return [Planned("sticker", person, extra={"sticker": emoji})]
+        if kind == "photo":
+            return [Planned("photo", person, extra={"photo": True})]
+        if kind == "bot":
+            return [Planned("bot", self.bot, "https://example.org/strizh", extra={"bot": True})]
+        return [Planned("service", person, extra={"action": "join_group_by_link"})]
+
+    def plan(self) -> list[Planned]:
+        threads = [self.fact_thread(f) for f in self.templates.facts]
+        for _ in range(NOISE_ROUNDS):
+            threads += [self.chain_thread("offtopic", lines) for lines in self.templates.offtopic]
+            threads += [self.chain_thread("argument", lines) for lines in self.templates.arguments]
+        threads += [self.single_noise() for _ in range(len(self.templates.facts) * 5)]
+        self.rng.shuffle(threads)
+        return self._interleave(threads)
+
+    def _interleave(self, threads: list[list[Planned]]) -> list[Planned]:
+        pending = list(threads)
+        active: list[list[Planned]] = []
+        result: list[Planned] = []
+        while pending or active:
+            while pending and len(active) < MAX_ACTIVE_THREADS:
+                active.append(pending.pop())
+            thread = self.rng.choice(active)
+            result.append(thread.pop(0))
+            if not thread:
+                active.remove(thread)
+        # Pin one answer near the end, as admins do with useful messages.
+        answers = [m for m in result if m.role == "answer"]
+        admin = self.people[0]
+        pinned = self.rng.choice(answers)
+        result.append(Planned("service", admin, extra={"action": "pin_message", "pin": pinned}))
+        return result
+
+
+# Rendering
+
+
+def _local(moment: dt.datetime) -> str:
+    return (moment + LOCAL_OFFSET).replace(tzinfo=None).isoformat()
+
+
+def _unix(moment: dt.datetime) -> str:
+    return str(int(moment.timestamp()))
+
+
+def _text_fields(message: Planned) -> dict[str, Any]:
+    """`text` and `text_entities` in the shapes Telegram writes."""
+    parts: list[dict[str, Any]] = []
+    mention = message.extra.get("mention")
+    if isinstance(mention, Person) and mention.name:
+        parts.append({"type": "mention_name", "text": mention.name, "user_id": mention.user_id})
+        parts.append({"type": "plain", "text": ", "})
+    if message.role == "bot":
+        parts.append({"type": "link", "text": message.text})
+    elif message.text:
+        parts.append({"type": "plain", "text": message.text})
+    if all(p["type"] == "plain" for p in parts):
+        return {"text": "".join(p["text"] for p in parts), "text_entities": parts}
+    text = [p["text"] if p["type"] == "plain" else p for p in parts]
+    return {"text": text, "text_entities": parts}
+
+
+def _reactions(rng: random.Random, people: list[Person], when: dt.datetime) -> list[Any]:
+    count = rng.randint(1, 6)
+    recent = [
+        {"from": p.name, "from_id": p.from_id, "date": _local(when + dt.timedelta(minutes=5))}
+        for p in rng.sample(people, min(count, 3))
+    ]
+    return [{"type": "emoji", "count": count, "emoji": "👍", "recent": recent}]
+
+
+def render(generator: Generator, plan: list[Planned]) -> list[dict[str, Any]]:
+    rng = generator.rng
+    moment = START
+    messages: list[dict[str, Any]] = []
+    for index, planned in enumerate(plan, start=1):
+        planned.message_id = index
+        moment += dt.timedelta(minutes=rng.randint(1, 40))
+        if rng.random() < P_LONG_PAUSE:
+            moment += dt.timedelta(hours=rng.randint(6, 30))
+        base: dict[str, Any] = {
+            "id": index,
+            "type": "service" if planned.role == "service" else "message",
+            "date": _local(moment),
+            "date_unixtime": _unix(moment),
+        }
+        if planned.role == "service":
+            messages.append(base | _service_fields(planned))
+            continue
+        author = planned.author
+        message = base | {"from": author.name, "from_id": author.from_id}
+        if planned.reply_to is not None and planned.reply_linked:
+            message["reply_to_message_id"] = planned.reply_to.message_id
+        if "sticker" in planned.extra:
+            message |= {
+                "file": "(File not included. Change data exporting settings to download.)",
+                "file_name": "sticker.webp",
+                "file_size": 20480,
+                "thumbnail": "(File not included. Change data exporting settings to download.)",
+                "thumbnail_file_size": 4096,
+                "media_type": "sticker",
+                "sticker_emoji": planned.extra["sticker"],
+                "mime_type": "image/webp",
+                "width": 512,
+                "height": 512,
+            }
+        if "photo" in planned.extra:
+            message |= {
+                "photo": "(File not included. Change data exporting settings to download.)",
+                "photo_file_size": 102400,
+                "width": 1280,
+                "height": 960,
+            }
+        if "bot" in planned.extra:
+            message["inline_bot_buttons"] = [[{"type": "url", "text": "Open", "data": "x"}]]
+        message |= _text_fields(planned)
+        if planned.role in ("question", "answer", "confirmation") and rng.random() < P_EDITED:
+            edited = moment + dt.timedelta(minutes=rng.randint(1, 10))
+            message |= {"edited": _local(edited), "edited_unixtime": _unix(edited)}
+        if planned.role == "answer" and planned.fact_id and rng.random() < P_REACTIONS:
+            message["reactions"] = _reactions(rng, generator.people, moment)
+        messages.append(message)
+    return messages
+
+
+def _service_fields(planned: Planned) -> dict[str, Any]:
+    action = planned.extra["action"]
+    fields: dict[str, Any] = {
+        "actor": planned.author.name,
+        "actor_id": planned.author.from_id,
+        "action": action,
+    }
+    if action == "join_group_by_link":
+        fields["inviter"] = "Group"
+    if action == "pin_message":
+        fields["message_id"] = planned.extra["pin"].message_id
+    return fields | {"text": "", "text_entities": []}
+
+
+def ground_truth(seed: int, plan: list[Planned], templates: Templates) -> GroundTruth:
+    facts = []
+    for template in templates.facts:
+        mine = [m for m in plan if m.fact_id == template.id]
+        question = next((m for m in mine if m.role == "question"), None)
+        answer = next(m for m in mine if m.role == "answer")
+        facts.append(
+            PlantedFact(
+                fact_id=template.id,
+                topic=template.topic,
+                kind=template.kind,
+                consensus=template.consensus,
+                question=question.text if question else None,
+                answer=answer.text,
+                dispute=template.dispute or None,
+                question_message_id=question.message_id if question else None,
+                answer_message_id=answer.message_id,
+                confirmation_message_ids=[m.message_id for m in mine if m.role == "confirmation"],
+                objection_message_ids=[m.message_id for m in mine if m.role == "objection"],
+            )
+        )
+    roles = [
+        MessageRole(
+            message_id=m.message_id,
+            role=m.role,
+            fact_id=m.fact_id,
+            reply_linked=m.reply_to is not None and m.reply_linked,
+        )
+        for m in plan
+    ]
+    return GroundTruth(seed=seed, chat_id=CHAT_ID, facts=facts, messages=roles)
+
+
+def generate(seed: int) -> tuple[dict[str, Any], GroundTruth]:
+    """The export as a JSON-ready dict and its ground truth."""
+    templates = load_templates()
+    generator = Generator(seed, templates)
+    plan = generator.plan()
+    messages = render(generator, plan)
+    export = {
+        "name": templates.chat_name,
+        "type": "private_supergroup",
+        "id": CHAT_ID,
+        "messages": messages,
+    }
+    return export, ground_truth(seed, plan, templates)
+
+
+def write(seed: int, out: Path) -> tuple[Path, Path]:
+    """Write `result.json` and `ground_truth.json` into `out`."""
+    export, truth = generate(seed)
+    out.mkdir(parents=True, exist_ok=True)
+    export_path = out / "result.json"
+    truth_path = out / "ground_truth.json"
+    export_path.write_text(json.dumps(export, ensure_ascii=False, indent=1) + "\n", "utf-8")
+    truth_path.write_text(truth.model_dump_json(indent=2) + "\n", "utf-8")
+    return export_path, truth_path

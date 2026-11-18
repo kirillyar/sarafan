@@ -1,0 +1,246 @@
+# Russian chat text for the synthetic export generator (sarafan.synth).
+#
+# This file is the one documented exception to the English-only rule of the
+# repository: target chats are Russian, so the demo chat is too. Everything
+# here is invented: the car, the maker, the people and the advice.
+# Keys and structure are English; only the values are Russian.
+
+chat_name = "Клуб владельцев Аврора Стриж"
+bot_name = "StrizhHelperBot"
+
+first_names = [
+  "Алексей", "Марина", "Дмитрий", "Ольга", "Сергей", "Ирина", "Павел", "Елена",
+  "Игорь", "Наталья", "Андрей", "Татьяна", "Михаил", "Светлана", "Николай",
+  "Анна", "Виктор", "Юлия", "Роман", "Ксения", "Григорий", "Вера", "Константин",
+  "Людмила", "Тимур", "Дарья", "Олег", "Полина", "Степан", "Алина",
+]
+last_names = [
+  "К.", "М.", "С.", "Р.", "Л.", "Т.", "В.", "Б.", "Г.", "Д.", "Ж.", "З.", "Н.",
+  "П.", "Ф.", "Ч.", "Ш.", "Ю.", "Я.", "Е.",
+]
+
+# Short replies that confirm whatever was said just before.
+confirmations = [
+  "Да, подходит.",
+  "+1, у меня так же.",
+  "Подтверждаю, сам так делал.",
+  "Да, они подходят.",
+  "Так и есть.",
+  "Согласен, проверено.",
+  "У меня то же самое, всё нормально.",
+  "Да.",
+]
+
+thanks = [
+  "Спасибо!",
+  "Спасибо, понял.",
+  "Благодарю, очень помогли.",
+  "Ок, спасибо, попробую.",
+]
+
+greetings = [
+  "Всем привет!",
+  "Добрый день, чат.",
+  "Привет, только купил Стриж, рад быть здесь.",
+  "Доброе утро всем!",
+  "Привет! Давно читаю, решил написать.",
+]
+
+# Off-topic conversations; each list is said in order by alternating people.
+offtopic = [
+  [
+    "Кто-нибудь смотрел вчера хоккей?",
+    "Смотрел, ужасная игра.",
+    "Да, вратарь просто спал.",
+  ],
+  [
+    "Какая погода в выходные будет, не знаете?",
+    "Обещают дождь.",
+    "Опять дождь, весь июнь так.",
+    "Зато машину мыть не надо.",
+  ],
+  [
+    "Где тут рядом можно нормально пообедать?",
+    "На набережной открыли кафе, неплохо.",
+    "Был там, дорого.",
+  ],
+  [
+    "Кто в отпуск куда едет?",
+    "На море, своим ходом.",
+    "А я на дачу, как обычно.",
+  ],
+]
+
+# Heated exchanges with no knowledge in them.
+arguments = [
+  [
+    "Все, кто ездит без поворотников, должны лишиться прав.",
+    "Ну начинается.",
+    "А что не так? Правила для всех.",
+    "Иди лучше сам научись парковаться.",
+    "Модераторы, уймите его.",
+  ],
+  [
+    "Стриж вообще переоценён, за эти деньги можно взять лучше.",
+    "Так бери и уходи из чата.",
+    "Я имею право на своё мнение.",
+    "Имеешь, но не в каждом сообщении.",
+  ],
+]
+
+# Planted knowledge. kind: "qa" (question and answer) or "experience"
+# (someone shares what happened to them, nobody asked). consensus:
+# "agreed" (answer confirmed), "disputed" (answer objected to) or "single"
+# (nobody reacted). Each list holds alternative phrasings; the first one is
+# the canonical text in the ground truth.
+[[facts]]
+id = "engine-oil"
+topic = "engine"
+kind = "qa"
+consensus = "agreed"
+question = [
+  "Какое масло лить в Стриж 1.6?",
+  "Подскажите, какое масло заливаете в мотор 1.6?",
+]
+answer = [
+  "По мануалу 5W-30, синтетика, около 4 литров с фильтром.",
+  "Синтетику 5W-30, с фильтром уходит примерно 4 литра.",
+]
+
+[[facts]]
+id = "oil-interval"
+topic = "engine"
+kind = "qa"
+consensus = "disputed"
+question = [
+  "Как часто менять масло? В книжке 15 тысяч, не много?",
+]
+answer = [
+  "Меняю каждые 10 тысяч, в городе 15 это много.",
+]
+objections = [
+  "Ерунда, 15 тысяч нормально, завод не дурак.",
+  "Не согласен, на хорошем масле 15 спокойно ходит.",
+]
+dispute = "Одни меняют каждые 10 тысяч, другие считают нормой 15 по регламенту."
+
+[[facts]]
+id = "winter-tyres"
+topic = "tyres"
+kind = "qa"
+consensus = "agreed"
+question = [
+  "Какой размер зимней резины встаёт на штатные диски?",
+  "Что за размер шин зимой ставите на родные диски?",
+]
+answer = [
+  "205/55 R16 встаёт без проблем, ничего не трёт.",
+]
+
+[[facts]]
+id = "tyre-pressure"
+topic = "tyres"
+kind = "qa"
+consensus = "single"
+question = [
+  "Какое давление в шинах держите летом?",
+]
+answer = [
+  "2.3 спереди и 2.1 сзади, как на наклейке в проёме двери.",
+]
+
+[[facts]]
+id = "battery"
+topic = "electrics"
+kind = "qa"
+consensus = "agreed"
+question = [
+  "Аккумулятор сдох, какой ёмкости брать?",
+  "Какой аккумулятор ставить вместо штатного?",
+]
+answer = [
+  "Штатный 60 А·ч, прямая полярность, больше 65 не влезет по высоте.",
+]
+
+[[facts]]
+id = "brake-pads"
+topic = "brakes"
+kind = "experience"
+consensus = "agreed"
+answer = [
+  "Поставил передние колодки от Стрижа-универсала, подошли один в один, ходят уже 20 тысяч.",
+]
+
+[[facts]]
+id = "cabin-filter"
+topic = "maintenance"
+kind = "qa"
+consensus = "agreed"
+question = [
+  "Где салонный фильтр? Не могу найти.",
+  "Кто менял салонный фильтр, где он стоит?",
+]
+answer = [
+  "За бардачком, снимаешь две защёлки по бокам и он выдвигается.",
+]
+
+[[facts]]
+id = "timing-belt"
+topic = "engine"
+kind = "qa"
+consensus = "disputed"
+question = [
+  "Когда менять ремень ГРМ?",
+]
+answer = [
+  "Каждые 60 тысяч, вместе с роликами.",
+]
+objections = [
+  "На 1.6 там цепь, а не ремень, менять не надо.",
+]
+dispute = "Спорят, ремень там или цепь; часть участников меняет каждые 60 тысяч."
+
+[[facts]]
+id = "wipers"
+topic = "maintenance"
+kind = "qa"
+consensus = "agreed"
+question = [
+  "Какой длины дворники брать?",
+]
+answer = [
+  "600 мм водительский и 400 мм пассажирский, крепление крючок.",
+]
+
+[[facts]]
+id = "winter-start"
+topic = "electrics"
+kind = "experience"
+consensus = "single"
+answer = [
+  "В минус 30 завёлся с третьего раза, помогло включить фары на минуту перед стартом.",
+]
+
+[[facts]]
+id = "service-dealer"
+topic = "service"
+kind = "qa"
+consensus = "agreed"
+question = [
+  "Обязательно ТО у дилера, чтобы гарантия не слетела?",
+]
+answer = [
+  "Нет, можно в любом сервисе, главное чеки и отметки в сервисной книжке.",
+]
+
+[[facts]]
+id = "fuel"
+topic = "engine"
+kind = "qa"
+consensus = "agreed"
+question = [
+  "Девяносто второй можно лить или только 95?",
+]
+answer = [
+  "Только 95, на 92 появляется детонация на подъёмах.",
+]

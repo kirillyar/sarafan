@@ -1,0 +1,166 @@
+"""The synthetic chat generator. Assertions are on structure and ground truth,
+never on the (Russian) chat text itself."""
+
+import datetime as dt
+import json
+import runpy
+import sys
+from collections import Counter
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from sarafan.export import read_chat_info
+from sarafan.prefilter import BOT, MEDIA_WITHOUT_TEXT, STICKER, run_prefilter
+from sarafan.synth import GroundTruth, generate, write
+from sarafan.synth.generator import CHAT_ID, LOCAL_OFFSET, load_templates
+from sarafan.workspace import init_workspace, open_workspace
+
+KNOWLEDGE_ROLES = {"question", "answer", "confirmation", "objection"}
+
+
+@pytest.fixture(scope="module")
+def demo() -> tuple[dict[str, Any], GroundTruth]:
+    return generate(42)
+
+
+def _by_id(export: dict[str, Any]) -> dict[int, dict[str, Any]]:
+    return {m["id"]: m for m in export["messages"]}
+
+
+def test_same_seed_same_bytes(tmp_path: Path) -> None:
+    first = write(7, tmp_path / "a")
+    second = write(7, tmp_path / "b")
+    for one, two in zip(first, second, strict=True):
+        assert one.read_bytes() == two.read_bytes()
+    other = write(8, tmp_path / "c")
+    assert other[0].read_bytes() != first[0].read_bytes()
+
+
+def test_templates_are_consistent() -> None:
+    templates = load_templates()
+    ids = [f.id for f in templates.facts]
+    assert len(ids) == len(set(ids))
+    for fact in templates.facts:
+        assert fact.answer
+        assert bool(fact.question) == (fact.kind == "qa")
+        assert bool(fact.objections) == (fact.consensus == "disputed")
+        assert bool(fact.dispute) == (fact.consensus == "disputed")
+
+
+def test_export_follows_the_format(demo: tuple[dict[str, Any], GroundTruth]) -> None:
+    export, _ = demo
+    assert (export["type"], export["id"]) == ("private_supergroup", CHAT_ID)
+    ids = [m["id"] for m in export["messages"]]
+    assert ids == sorted(set(ids))
+    previous = None
+    for message in export["messages"]:
+        utc = dt.datetime.fromtimestamp(int(message["date_unixtime"]), tz=dt.UTC)
+        local = dt.datetime.fromisoformat(message["date"]).replace(tzinfo=dt.UTC)
+        assert local - utc == LOCAL_OFFSET
+        assert previous is None or utc >= previous
+        previous = utc
+        entities = message["text_entities"]
+        flat = message["text"]
+        if isinstance(flat, list):
+            flat = "".join(p if isinstance(p, str) else p["text"] for p in flat)
+        assert flat == "".join(e["text"] for e in entities)
+        if message["type"] == "message":
+            assert message["from_id"].startswith("user")
+
+
+def test_reader_accepts_the_export(tmp_path: Path) -> None:
+    export_path, _ = write(42, tmp_path)
+    assert read_chat_info(export_path).id == CHAT_ID
+
+
+def test_ground_truth_points_at_the_right_messages(
+    demo: tuple[dict[str, Any], GroundTruth],
+) -> None:
+    export, truth = demo
+    messages = _by_id(export)
+    roles = {m.message_id: m for m in truth.messages}
+    assert set(roles) == set(messages)
+    assert {f.fact_id for f in truth.facts} == {f.id for f in load_templates().facts}
+    for fact in truth.facts:
+        answer = fact.answer_message_id
+        assert roles[answer].role == "answer"
+        if fact.kind == "qa":
+            assert fact.question_message_id is not None
+            assert fact.question_message_id < answer
+            assert roles[fact.question_message_id].role == "question"
+        else:
+            assert fact.question_message_id is None
+        for reply in fact.confirmation_message_ids + fact.objection_message_ids:
+            assert reply > answer
+            assert roles[reply].fact_id == fact.fact_id
+        if fact.consensus == "agreed":
+            assert fact.confirmation_message_ids
+            assert not fact.objection_message_ids
+        elif fact.consensus == "disputed":
+            assert fact.objection_message_ids
+            assert fact.dispute
+        else:
+            assert not fact.confirmation_message_ids + fact.objection_message_ids
+
+
+def test_reply_links_match_ground_truth(demo: tuple[dict[str, Any], GroundTruth]) -> None:
+    export, truth = demo
+    messages = _by_id(export)
+    for role in truth.messages:
+        assert ("reply_to_message_id" in messages[role.message_id]) == role.reply_linked
+
+
+def test_noise_and_hard_cases_are_present(demo: tuple[dict[str, Any], GroundTruth]) -> None:
+    export, truth = demo
+    roles: Counter[str] = Counter(m.role for m in truth.messages)
+    for role in ("greeting", "offtopic", "argument", "sticker", "photo", "bot", "service"):
+        assert roles[role] > 0
+    knowledge = sum(roles[r] for r in KNOWLEDGE_ROLES)
+    assert knowledge < len(truth.messages) / 2  # facts are hidden among noise
+
+    # Replies without a reply link.
+    unlinked = [
+        m for m in truth.messages if m.role in {"answer", "confirmation"} and not m.reply_linked
+    ]
+    assert unlinked
+    # Interleaving: some fact's messages have foreign messages in between.
+    by_fact: dict[str, list[int]] = {}
+    for m in truth.messages:
+        if m.fact_id:
+            by_fact.setdefault(m.fact_id, []).append(m.message_id)
+    assert any(ids[-1] - ids[0] + 1 > len(ids) for ids in by_fact.values())
+    # Deleted accounts and mention entities occur.
+    assert any(m.get("from", "") is None for m in export["messages"])
+    entity_types = {e["type"] for m in export["messages"] for e in m["text_entities"]}
+    assert {"plain", "link"} <= entity_types
+
+
+def test_prefilter_keeps_knowledge_and_drops_noise(tmp_path: Path) -> None:
+    export_path, truth_path = write(42, tmp_path)
+    truth = GroundTruth.model_validate_json(truth_path.read_text("utf-8"))
+    init_workspace(export_path)
+    workspace = open_workspace(export_path)
+    run_prefilter(workspace)
+    with workspace.open_store() as store:
+        reasons = {m.message_id: m.drop_reason for m in store.load_messages()}
+    expected = {"sticker": STICKER, "photo": MEDIA_WITHOUT_TEXT, "bot": BOT}
+    for role in truth.messages:
+        if role.role in KNOWLEDGE_ROLES:
+            assert reasons[role.message_id] is None
+        elif role.role in expected:
+            assert reasons[role.message_id] == expected[role.role]
+        elif role.role == "service":
+            assert role.message_id not in reasons
+
+
+def test_command_line(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    out = tmp_path / "demo"
+    monkeypatch.setattr(sys, "argv", ["synth", "--out", str(out)])
+    with pytest.raises(SystemExit) as exc_info:
+        runpy.run_module("sarafan.synth", run_name="__main__")
+    assert exc_info.value.code == 0
+    truth = json.loads((out / "ground_truth.json").read_text("utf-8"))
+    assert truth["seed"] == 42
+    assert (out / "result.json").exists()
