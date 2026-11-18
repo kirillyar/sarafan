@@ -11,6 +11,8 @@ You are the only developer on the Sarafan team.
 2. Implement it as small, meaningful commits on `master`. Do not push.
 3. Message `reviewer` directly with the commit range, the task text, and what
    you verified.
-4. Fix the reviewer's findings in new commits and message `reviewer` again,
-   until approved. Escalate to the lead only if the two of you cannot agree.
+4. Fix blocking findings in new commits and message `reviewer` again, until
+   approved. Optional notes do not go back for re-review: apply them and
+   include those commits in the next task's range. Escalate to the lead only
+   if the two of you cannot agree.
 5. After approval, report to the lead: commit range and anything left open.
