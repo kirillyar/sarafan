@@ -127,3 +127,24 @@ about 17 hours for one chat.
 Changed to: requests are sent concurrently (setting `[llm] concurrency`).
 Result: 103 requests in 60 seconds and 230 in 89 seconds at concurrency 8,
 against about 17 seconds per request before.
+
+## 2026-11-18. Answers in the wrong language: fix the prompt, keep a check
+
+Found by reading the first sample: the question of a card was in the chat's
+language and the answer in English in 30 of 307 cards on chat A and 54 of
+276 on chat B (windows; about the same share on episodes). The prompt
+contained English phrasing examples and the model copied them.
+Changed to: prompt v2 without the English examples, plus a check in code: a
+card field with 20 or more letters, most of them in another script than the
+messages, is invalid and the request is repeated.
+
+| Same 1% of windows, chat A / chat B | Prompt v1  | Prompt v2  |
+|--------------------------------------|------------|------------|
+| Answers in the wrong language        | 30 / 54    | 0 / 0      |
+| Requests repeated by the check       | none       | 2 / 6      |
+| Cards per window                     | 8.5 / 5.3  | 9.0 / 5.4  |
+| Projected full run                   | $9.22 / $7.08 | $10.92 / $9.12 |
+
+Result: the prompt change did almost all of the work; the check caught the
+remaining 8 answers at the price of 8 extra requests. Volume did not go
+down: what deserves a card is a separate question, still open.
