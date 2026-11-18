@@ -10,6 +10,10 @@ import datetime as dt
 import hashlib
 import json
 import logging
+import threading
+from collections import deque
+from collections.abc import Iterator, Sequence
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal, Protocol
@@ -17,10 +21,13 @@ from typing import Literal, Protocol
 from pydantic import BaseModel, ValidationError
 
 from sarafan.errors import SarafanError
-from sarafan.llm.providers import Provider
+from sarafan.llm.providers import Provider, ProviderError
 from sarafan.llm.types import Completion, LLMError, Prices, RefusalError, Request, Turn, Usage
 
 MAX_ATTEMPTS = 3  # the first answer plus two retries
+# Tokens the provider adds around a structured-output request, for the
+# worst-case cost that the budget is checked against.
+PROMPT_OVERHEAD_TOKENS = 1000
 
 # Prompts above this size are priced higher by some models (Claude Haiku 5.5),
 # which the configured prices do not model; reaching it signals a bug.
@@ -76,6 +83,16 @@ class CacheMiss(SarafanError):
 
 
 @dataclass
+class _Resolution[T: BaseModel]:
+    """What one request came to, before it is accounted on the caller's thread."""
+
+    key: CacheKey
+    calls: list[tuple[Usage, Outcome]] = field(default_factory=list)
+    answer: T | None = None
+    error: SarafanError | None = None
+
+
+@dataclass
 class RunSummary:
     requests: int = 0  # requests sent to the provider, retries included
     cache_hits: int = 0
@@ -97,6 +114,7 @@ class LLMClient:
         stage: str,
         mode: Mode = "live",
         budget: float | None = None,
+        concurrency: int = 1,
     ) -> None:
         self.provider = provider
         self.prices = prices
@@ -105,7 +123,12 @@ class LLMClient:
         self.stage = stage
         self.mode = mode
         self.budget = budget
+        self.concurrency = concurrency
         self.summary = RunSummary()
+        # Budget accounting shared with worker threads.
+        self._lock = threading.Lock()
+        self._spent = 0.0
+        self._reserved = 0.0  # worst case of the calls in flight
 
     def key(self, content_hash: str, prompt_version: str) -> CacheKey:
         return CacheKey(content_hash, prompt_version, self.provider.model)
@@ -118,65 +141,174 @@ class LLMClient:
         an old answer.
         """
         key = self.full_key(request, key)
-        cached = self.cache.get(key)
+        cached = self._cached(key, answer)
         if cached is not None:
-            self.summary.cache_hits += 1
-            return answer.model_validate_json(cached)
+            return cached
         if self.mode == "replay":
             raise CacheMiss(f"no cached answer for {key} (replay mode)")
+        return self._finish(self._resolve(request, answer, key))
+
+    def ask_all[T: BaseModel](
+        self, jobs: Sequence[tuple[Request, CacheKey]], answer: type[T]
+    ) -> Iterator[tuple[int, T | LLMError]]:
+        """Answers to independent requests, up to `concurrency` in flight at once.
+
+        Yields (job index, answer or that job's error) as each one finishes,
+        on the caller's thread: the cache and call records are written there,
+        so a caller can store results as they come. A budget stop, a provider
+        error (a rate limit still hit after the SDK's retries) or a replay
+        miss starts no new request; the requests in flight finish and are
+        yielded, then that error is raised.
+        """
+        pending = deque(enumerate(jobs))
+        running: dict[Future[_Resolution[T]], int] = {}
+        stop: SarafanError | None = None
+        pool = ThreadPoolExecutor(max_workers=self.concurrency, thread_name_prefix="llm")
+        try:
+            while pending or running:
+                while pending and stop is None and len(running) < self.concurrency:
+                    index, (request, short_key) = pending.popleft()
+                    key = self.full_key(request, short_key)
+                    cached = self._cached(key, answer)
+                    if cached is not None:
+                        yield index, cached
+                    elif self.mode == "replay":
+                        stop = CacheMiss(f"no cached answer for {key} (replay mode)")
+                    else:
+                        running[pool.submit(self._resolve, request, answer, key)] = index
+                if not running:
+                    break
+                finished, _ = wait(running, return_when=FIRST_COMPLETED)
+                for future in sorted(finished, key=lambda f: running[f]):
+                    index = running.pop(future)
+                    try:
+                        result: T | LLMError = self._finish(future.result())
+                    except (BudgetExceeded, ProviderError) as exc:
+                        stop = stop or exc
+                        continue
+                    except LLMError as exc:
+                        result = exc
+                    yield index, result
+        finally:
+            # Normally nothing is left running. On an interrupt, requests in
+            # flight are abandoned unstored; finished ones are already kept.
+            pool.shutdown(wait=False, cancel_futures=True)
+        if stop is not None:
+            raise stop
+
+    def _cached[T: BaseModel](self, key: CacheKey, answer: type[T]) -> T | None:
+        cached = self.cache.get(key)
+        if cached is None:
+            return None
+        self.summary.cache_hits += 1
+        return answer.model_validate_json(cached)
+
+    def _resolve[T: BaseModel](
+        self, request: Request, answer: type[T], key: CacheKey
+    ) -> _Resolution[T]:
+        """Send the request (with retries) and validate; may run on a worker thread.
+
+        Touches neither the cache nor the recorder: the calls it made are
+        returned and accounted by _finish on the caller's thread.
+        """
+        resolution: _Resolution[T] = _Resolution(key)
         attempt_request = request
         error = ""
         enlarged = False
-        for _ in range(MAX_ATTEMPTS):
-            completion = self._complete(attempt_request)
-            if completion.refused:
-                # A distinct result, never retried as a validation failure.
-                self._account(key, completion.usage, "refused")
-                raise RefusalError(f"{self.provider.model} declined the request for {key}")
-            if completion.truncated:
-                # The same limit would cut the retry off again: retry the same
-                # request once with twice the limit, then give up on the item.
-                self._account(key, completion.usage, "truncated")
-                if enlarged:
-                    raise TruncatedError(
-                        f"answer for {key} cut off at {attempt_request.max_output_tokens} tokens"
+        try:
+            for _ in range(MAX_ATTEMPTS):
+                completion = self._complete(attempt_request)
+                if completion.refused:
+                    # A distinct result, never retried as a validation failure.
+                    resolution.calls.append((completion.usage, "refused"))
+                    raise RefusalError(f"{self.provider.model} declined the request for {key}")
+                if completion.truncated:
+                    # The same limit would cut the retry off again: retry the same
+                    # request once with twice the limit, then give up on the item.
+                    resolution.calls.append((completion.usage, "truncated"))
+                    if enlarged:
+                        raise TruncatedError(
+                            f"answer for {key} cut off at "
+                            f"{attempt_request.max_output_tokens} tokens"
+                        )
+                    enlarged = True
+                    attempt_request = replace(
+                        attempt_request, max_output_tokens=attempt_request.max_output_tokens * 2
                     )
-                enlarged = True
-                attempt_request = replace(
-                    attempt_request, max_output_tokens=attempt_request.max_output_tokens * 2
-                )
-                continue
-            try:
-                parsed = answer.model_validate_json(completion.text)
-            except ValidationError as exc:
-                error = _short(exc)
-                self._account(key, completion.usage, "invalid")
-                self.summary.invalid += 1
-                attempt_request = replace(
-                    attempt_request,
-                    turns=(
-                        *attempt_request.turns,
-                        Turn("assistant", completion.text or "(empty)"),
-                        Turn(
-                            "user",
-                            "That answer does not match the required JSON schema: "
-                            f"{error}. Reply again with the corrected JSON only.",
+                    continue
+                try:
+                    parsed = answer.model_validate_json(completion.text)
+                except ValidationError as exc:
+                    error = _short(exc)
+                    resolution.calls.append((completion.usage, "invalid"))
+                    attempt_request = replace(
+                        attempt_request,
+                        turns=(
+                            *attempt_request.turns,
+                            Turn("assistant", completion.text or "(empty)"),
+                            Turn(
+                                "user",
+                                "That answer does not match the required JSON schema: "
+                                f"{error}. Reply again with the corrected JSON only.",
+                            ),
                         ),
-                    ),
-                )
-                continue
-            self._account(key, completion.usage, "ok")
-            self.cache.put(key, parsed.model_dump_json())
-            return parsed
-        raise LLMError(f"no valid answer for {key} after {MAX_ATTEMPTS} attempts: {error}")
+                    )
+                    continue
+                resolution.calls.append((completion.usage, "ok"))
+                resolution.answer = parsed
+                return resolution
+            raise LLMError(f"no valid answer for {key} after {MAX_ATTEMPTS} attempts: {error}")
+        except SarafanError as exc:  # LLM errors and a budget stop
+            resolution.error = exc
+            return resolution
+
+    def _finish[T: BaseModel](self, resolution: _Resolution[T]) -> T:
+        """Account the calls of a resolved request, cache its answer or raise its error."""
+        for usage, outcome in resolution.calls:
+            self._account(resolution.key, usage, outcome)
+            if outcome == "invalid":
+                self.summary.invalid += 1
+        if resolution.answer is None:
+            assert resolution.error is not None
+            raise resolution.error
+        self.cache.put(resolution.key, resolution.answer.model_dump_json())
+        return resolution.answer
 
     def _complete(self, request: Request) -> Completion:
-        if self.budget is not None and self.summary.cost >= self.budget:
-            raise BudgetExceeded(
-                f"budget of ${self.budget:.2f} spent (${self.summary.cost:.4f}); "
-                "finished answers are kept"
-            )
-        return self.provider.complete(request)
+        """One provider call, started only if its worst case fits the budget.
+
+        Spent plus the worst case of the calls in flight never exceeds the
+        budget, so the budget holds however many requests run at once.
+        """
+        worst = self.worst_cost(request)
+        with self._lock:
+            if self.budget is not None and self._spent + self._reserved + worst > self.budget:
+                raise BudgetExceeded(
+                    f"budget of ${self.budget:.2f} reached: spent ${self._spent:.4f}, "
+                    f"in flight up to ${self._reserved:.4f}, next request up to "
+                    f"${worst:.4f}; finished answers are kept"
+                )
+            self._reserved += worst
+        try:
+            completion = self.provider.complete(request)
+        finally:
+            with self._lock:
+                self._reserved -= worst
+        with self._lock:
+            self._spent += completion.usage.cost(self.prices)
+        return completion
+
+    def worst_cost(self, request: Request) -> float:
+        """An upper bound on the cost of one call, without calling anything.
+
+        Every character counted as a token (more than any text needs), all
+        input priced at the dearer of the input and cache write prices, and
+        the full output limit.
+        """
+        chars = len(request.instructions) + sum(len(t.text) for t in request.turns)
+        chars += len(json.dumps(request.schema)) + PROMPT_OVERHEAD_TOKENS
+        input_price = max(self.prices.input, self.prices.cache_write)
+        return (chars * input_price + request.max_output_tokens * self.prices.output) / 1_000_000
 
     def full_key(self, request: Request, key: CacheKey) -> CacheKey:
         """The cache key of `request`: `key` plus a hash of the request itself."""

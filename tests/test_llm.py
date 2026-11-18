@@ -5,6 +5,9 @@ import datetime as dt
 import json
 import re
 import sqlite3
+import threading
+import time
+from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -29,7 +32,7 @@ from sarafan.llm.client import (
     TruncatedError,
 )
 from sarafan.llm.factory import make_client, make_provider
-from sarafan.llm.providers import AnthropicProvider, OpenAIProvider, ProviderError
+from sarafan.llm.providers import AnthropicProvider, OpenAIProvider, Provider, ProviderError
 from sarafan.llm.types import Completion, LLMError, Prices, RefusalError, Request, Turn, Usage
 from sarafan.storage import MIGRATIONS, Store
 from sarafan.workspace import init_workspace, open_workspace
@@ -98,7 +101,7 @@ class MemoryCache:
 VALID = '{"question": "Which oil fits?", "votes": 3}'
 
 
-def _client(provider: FakeProvider, **options: Any) -> tuple[LLMClient, MemoryCache, Recorder]:
+def _client(provider: Provider, **options: Any) -> tuple[LLMClient, MemoryCache, Recorder]:
     cache, recorder = MemoryCache(), Recorder()
     client = LLMClient(provider, PRICES, cache, recorder, stage="cards", **options)
     return client, cache, recorder
@@ -157,13 +160,156 @@ def test_refusal_is_recorded_and_not_retried() -> None:
 
 
 def test_budget_stops_the_run_and_keeps_finished_work() -> None:
-    provider = FakeProvider(VALID, VALID)
-    client, cache, _ = _client(provider, budget=0.001)
-    client.ask(_request(), Answer, client.key("first", "v1"))  # spends $0.002
-    with pytest.raises(BudgetExceeded, match=r"budget of \$0.00 spent"):
-        client.ask(_request(), Answer, client.key("second", "v1"))
-    assert list(cache.entries) == [client.full_key(_request(), client.key("first", "v1"))]
-    assert len(provider.requests) == 1
+    provider = FakeProvider(VALID, VALID, VALID)
+    request = _request()
+    # Each call costs $0.002; its worst case (every character a token, the
+    # whole output limit) is a little above $0.0026.
+    worst = (
+        len(request.instructions)
+        + len(request.turns[0].text)
+        + len(json.dumps(request.schema))
+        + 1000
+    ) * 1.25 / 1e6 + 100 * 10 / 1e6
+    client, cache, _ = _client(provider, budget=0.005)
+    assert client.worst_cost(request) == pytest.approx(worst)
+    client.ask(request, Answer, client.key("first", "v1"))
+    client.ask(request, Answer, client.key("second", "v1"))  # 0.002 + worst still fits
+    with pytest.raises(BudgetExceeded, match=r"budget of \$0.01 reached: spent \$0.0040"):
+        client.ask(request, Answer, client.key("third", "v1"))
+    assert len(cache.entries) == 2
+    assert len(provider.requests) == 2
+    assert client.summary.cost == pytest.approx(0.004)
+
+
+# Many requests at once
+
+
+class ThreadedProvider:
+    """Answers by the request's text: "slow", "fail" (a rate limit), "invalid" or valid.
+
+    Keeps the most requests it ever had in flight at once.
+    """
+
+    model = "fake-model"
+
+    def __init__(self, barrier: threading.Barrier | None = None) -> None:
+        self.barrier = barrier
+        self.lock = threading.Lock()
+        self.in_flight = 0
+        self.most_in_flight = 0
+        self.started: list[str] = []
+
+    def options(self) -> dict[str, object]:
+        return {}
+
+    def complete(self, request: Request) -> Completion:
+        text = request.turns[0].text
+        with self.lock:
+            self.started.append(text)
+            self.in_flight += 1
+            self.most_in_flight = max(self.most_in_flight, self.in_flight)
+        try:
+            if self.barrier is not None:
+                self.barrier.wait(timeout=5)  # breaks unless all of them are in flight
+            if text.startswith("slow"):
+                time.sleep(0.2)
+            if text.startswith("fail"):
+                raise ProviderError("rate limit still hit after 6 retries; try again later")
+            answer = "{}" if text.startswith("invalid") else VALID
+            return Completion(text=answer, usage=Usage(input=1000, output=100))
+        finally:
+            with self.lock:
+                self.in_flight -= 1
+
+    def count_input_tokens(self, request: Request) -> int:
+        return 2000
+
+
+def _jobs(*texts: str) -> list[tuple[Request, CacheKey]]:
+    return [
+        (dataclasses.replace(_request(), turns=(Turn("user", text),)), CacheKey(text, "v1", "m"))
+        for text in texts
+    ]
+
+
+def _drain(results: Iterator[tuple[int, Answer | LLMError]], seen: list[int]) -> None:
+    """Collect the indexes of valid answers until the iterator ends or raises."""
+    for index, result in results:
+        assert isinstance(result, Answer)
+        seen.append(index)
+
+
+def test_ask_all_overlaps_requests() -> None:
+    provider = ThreadedProvider(threading.Barrier(4))
+    client, cache, recorder = _client(provider, concurrency=4)
+    results = dict(client.ask_all(_jobs("a", "b", "c", "d"), Answer))
+    assert sorted(results) == [0, 1, 2, 3]
+    assert all(isinstance(r, Answer) for r in results.values())
+    assert provider.most_in_flight == 4
+    assert len(cache.entries) == len(recorder.calls) == 4
+    assert client.summary.cost == pytest.approx(4 * 0.002)
+
+
+def test_ask_all_keeps_to_the_concurrency() -> None:
+    provider = ThreadedProvider()
+    client, _, _ = _client(provider, concurrency=2)
+    assert len(list(client.ask_all(_jobs(*[f"slow {i}" for i in range(5)]), Answer))) == 5
+    assert provider.most_in_flight == 2
+
+
+def test_ask_all_yields_item_errors_and_cache_hits() -> None:
+    provider = ThreadedProvider()
+    client, cache, _ = _client(provider, concurrency=3)
+    jobs = _jobs("known", "invalid", "new")
+    request, key = jobs[0]
+    cache.entries[client.full_key(request, key)] = VALID
+    results = dict(client.ask_all(jobs, Answer))
+    assert isinstance(results[0], Answer)
+    assert isinstance(results[1], LLMError)
+    assert "no valid answer" in str(results[1])
+    assert isinstance(results[2], Answer)
+    assert client.summary.cache_hits == 1
+    assert client.summary.invalid == 3
+    assert "known" not in provider.started
+
+
+def test_ask_all_stops_on_a_rate_limit_and_finishes_what_is_in_flight() -> None:
+    provider = ThreadedProvider()
+    client, cache, _ = _client(provider, concurrency=2)
+    seen: list[int] = []
+    with pytest.raises(ProviderError, match="rate limit"):
+        _drain(client.ask_all(_jobs("fail", "slow", "c", "d"), Answer), seen)
+    assert seen == [1]  # the slow request in flight finished and was handed over
+    assert sorted(provider.started) == ["fail", "slow"]  # nothing new after the stop
+    assert len(cache.entries) == 1
+
+
+def test_ask_all_never_exceeds_the_budget() -> None:
+    provider = ThreadedProvider()
+    request = _jobs("slow")[0][0]
+    worst = LLMClient(provider, PRICES, MemoryCache(), Recorder(), stage="t").worst_cost(request)
+    # Room for the worst case of three calls at once: the rest must wait, and
+    # what is spent leaves room for fewer and fewer.
+    budget = 3.5 * worst
+    client, cache, _ = _client(provider, budget=budget, concurrency=8)
+    done: list[int] = []
+    with pytest.raises(BudgetExceeded, match="finished answers are kept"):
+        _drain(client.ask_all(_jobs(*[f"slow {i}" for i in range(20)]), Answer), done)
+    assert provider.most_in_flight == 3
+    assert len(done) == len(provider.started) == len(cache.entries)
+    assert client.summary.cost <= budget
+
+
+def test_ask_all_in_replay_mode_stops_at_a_miss() -> None:
+    provider = ThreadedProvider()
+    client, cache, _ = _client(provider, mode="replay", concurrency=2)
+    jobs = _jobs("known", "unknown", "later")
+    cache.entries[client.full_key(*jobs[0])] = VALID
+    seen: list[int] = []
+    with pytest.raises(CacheMiss):
+        _drain(client.ask_all(jobs, Answer), seen)
+    assert seen == [0]
+    assert provider.started == []
 
 
 def test_replay_reads_only_from_the_cache() -> None:

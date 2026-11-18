@@ -159,8 +159,10 @@ topics = [
 ```
 
 A catch-all topic is never proposed; it always exists (`misc_title`).
-`--dry-run` estimates the cost without calling the model, `--budget 0.50`
-stops after spending that many dollars, keeping finished answers.
+`--dry-run` estimates the cost without calling the model. `--budget 0.50` is
+a hard limit: a request starts only while the money spent plus the worst
+case of every request in flight (and of this one) stays within it, so the
+run stops a little before the budget, keeping finished answers.
 
 ```sh
 uv run sarafan cards path/to/chat/result.json --sample 1% --dry-run

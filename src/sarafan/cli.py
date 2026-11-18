@@ -222,7 +222,10 @@ DryRun = Annotated[
 ]
 Budget = Annotated[
     float | None,
-    typer.Option(help="Stop the run after spending this many USD; finished answers are kept."),
+    typer.Option(
+        help="Spend at most this many USD: no request starts unless its worst case fits; "
+        "finished answers are kept."
+    ),
 ]
 Replay = Annotated[
     Path | None,
