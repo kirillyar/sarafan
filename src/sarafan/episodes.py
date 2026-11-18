@@ -71,6 +71,10 @@ def assemble(
 ) -> list[Episode]:
     """Episodes of the kept messages; `messages` are all stored messages."""
     episode_of: dict[int, _Draft] = {}  # message id -> draft, dropped ones too
+    # Message id -> nearest kept message up its reply chain (itself if kept),
+    # so a reply through a dropped sticker still links two kept messages.
+    anchor: dict[int, int] = {}
+    links: dict[int, int] = {}  # kept reply -> kept message it answers (rule 1)
     drafts: list[_Draft] = []
     recent: dict[GroupKey, list[_Draft]] = {}  # drafts that rules 2 and 3 may join
 
@@ -79,9 +83,13 @@ def assemble(
         linked = episode_of.get(target) if target is not None else None
         if message.drop_reason is not None:
             # Dropped messages carry the chain but add no text.
-            if linked is not None:
+            if linked is not None and target is not None:
                 episode_of[message.message_id] = linked
+                anchor[message.message_id] = anchor[target]
             continue
+        anchor[message.message_id] = message.message_id
+        if linked is not None and target is not None:
+            links[message.message_id] = anchor[target]
         draft = linked or _by_time(message, recent, window)
         if draft is None:
             draft = _Draft(group=_group(message))
@@ -96,7 +104,7 @@ def assemble(
 
     episodes: list[Episode] = []
     for draft in drafts:
-        for part in _cut(draft.messages, max_messages):
+        for part in _cut(draft.messages, max_messages, links):
             episodes.append(_episode(part, draft.group))
     return sorted(episodes, key=lambda e: e.episode_id)
 
@@ -126,11 +134,15 @@ def _activity_key(draft: _Draft) -> tuple[dt.datetime, int]:
     return draft.last_active, draft.messages[-1].message_id
 
 
-def _cut(messages: list[StoredMessage], max_messages: int) -> list[list[StoredMessage]]:
+def _cut(
+    messages: list[StoredMessage], max_messages: int, links: dict[int, int]
+) -> list[list[StoredMessage]]:
     """Split at the largest pause until every part fits the size limit.
 
-    Iterative, so a huge draft (a flood with equal timestamps) cannot exhaust
-    the recursion limit.
+    A pause that a reply link crosses (answered message before it, reply
+    after it) is only cut when every pause of the part is crossed, so a late
+    reply stays with the message it answers. Iterative, so a huge draft (a
+    flood with equal timestamps) cannot exhaust the recursion limit.
     """
     pending = [sorted(messages, key=lambda m: m.message_id)]
     parts: list[list[StoredMessage]] = []
@@ -139,24 +151,39 @@ def _cut(messages: list[StoredMessage], max_messages: int) -> list[list[StoredMe
         if len(part) <= max_messages:
             parts.append(part)
             continue
-        cut_after = _cut_point(part)
+        cut_after = _cut_point(part, links)
         # Left half is processed first, so parts come out in message order.
         pending += [part[cut_after + 1 :], part[: cut_after + 1]]
     return parts
 
 
-def _cut_point(part: list[StoredMessage]) -> int:
-    """Index of the message after the largest pause.
+def _cut_point(part: list[StoredMessage], links: dict[int, int]) -> int:
+    """Index of the message after which to cut: the largest pause no reply
+    link crosses, or the largest pause at all when every one is crossed.
 
     Among equal pauses the one closest to the middle wins (the earlier one on
     a tie), so equal gaps halve the draft instead of shaving one message off.
     """
+    position = {m.message_id: i for i, m in enumerate(part)}
+    # crossing[i] > 0: some link spans the pause between part[i] and part[i + 1].
+    crossing = [0] * len(part)
+    for i, message in enumerate(part):
+        answered = position.get(links.get(message.message_id, -1))
+        if answered is not None and answered < i:
+            crossing[answered] += 1
+            crossing[i] -= 1
+    free: list[int] = []
+    open_links = 0
+    for i in range(len(part) - 1):
+        open_links += crossing[i]
+        if open_links == 0:
+            free.append(i)
     middle = (len(part) - 1) / 2
 
     def key(i: int) -> tuple[dt.timedelta, float, int]:
         return part[i + 1].date - part[i].date, -abs(i + 0.5 - middle), -i
 
-    return max(range(len(part) - 1), key=key)
+    return max(free or range(len(part) - 1), key=key)
 
 
 def content_hash(messages: list[StoredMessage]) -> str:

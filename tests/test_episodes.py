@@ -131,6 +131,40 @@ def test_reply_to_missing_message_falls_back_to_time() -> None:
     assert groups(messages) == [[1, 2]]
 
 
+def test_late_reply_stays_with_its_target_when_cut() -> None:
+    # 45 messages a minute apart, then a reply to message 10 two days later.
+    messages = [msg(i, i, f"p{i % 5}") for i in range(1, 46)]
+    messages.append(msg(100, 3000, "late", reply=10))
+    parts = groups(messages)
+    assert all(len(part) <= 40 for part in parts)
+    assert any({10, 100} <= set(part) for part in parts)
+    # The cut goes at a pause no link crosses, near the middle of what is left.
+    assert parts == [list(range(1, 10)), [*range(10, 46), 100]]
+
+
+def test_uncrossed_pause_beats_a_larger_crossed_one() -> None:
+    messages = [
+        msg(1, 0, "a"),
+        msg(2, 1, "b"),
+        msg(3, 50, "c", reply=1),  # 49-minute pause, crossed by the link 3 -> 1
+        msg(4, 51, "d"),  # a 1-minute pause no link crosses
+        msg(5, 52, "e", reply=4),
+    ]
+    assert groups(messages, max_messages=4) == [[1, 2, 3], [4, 5]]
+
+
+def test_link_through_a_dropped_message_is_not_cut() -> None:
+    messages = [
+        msg(1, 0, "a"),
+        msg(2, 1, "b"),
+        msg(3, 2, "c"),
+        msg(4, 600, "d", reply=3, dropped="sticker"),
+        msg(5, 601, "e", reply=4),  # answers 3 through the sticker
+    ]
+    # Without following the sticker, the 10-hour pause would separate 5.
+    assert groups(messages, max_messages=3) == [[1, 2], [3, 5]]
+
+
 def test_oversized_episode_is_cut_at_largest_pause() -> None:
     messages = [
         msg(1, 0, "a"),

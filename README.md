@@ -96,7 +96,8 @@ joins the episode where its author wrote within the last
 episode within that window, otherwise it starts a new one. Forum topics are
 never mixed; messages with an unknown topic only follow their reply chain.
 Episodes longer than `episode_max_messages` (40) are cut at their largest
-pause. Each run recomputes all episodes but writes only those that changed;
+pause that no reply link crosses, so a late reply stays with the message it
+answers; only when every pause is crossed is the largest one cut anyway. Each run recomputes all episodes but writes only those that changed;
 a changed episode gets a new content hash and loses its cards, so they are
 extracted again. `--sample 50` writes 50 random episodes with their text to
 `.sarafan/episodes_sample.txt` for review; the file holds real chat text and
