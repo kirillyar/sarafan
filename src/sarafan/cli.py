@@ -4,11 +4,16 @@ Every command takes the path to a Telegram export (`result.json`); the
 workspace (`sarafan.toml` and `.sarafan/`) lives next to it.
 """
 
+from collections import Counter
 from pathlib import Path
 from typing import Annotated
 
 import typer
 
+from sarafan.cards import CARD_TOKEN_LIMIT, extract_cards, merged_cards
+from sarafan.cards import PROMPT_VERSION as CARDS_PROMPT_VERSION
+from sarafan.cards import SAMPLE_FILE_NAME as CARDS_SAMPLE_FILE
+from sarafan.cards import write_sample as write_cards_sample
 from sarafan.config import LLMSettings
 from sarafan.episodes import (
     AssemblyParams,
@@ -38,6 +43,7 @@ from sarafan.topics import (
     propose_topics,
     write_proposal,
 )
+from sarafan.units import UnitKind
 from sarafan.windows import WindowEvaluation, WindowParams, evaluate_windows, run_windows
 from sarafan.workspace import Workspace, config_path_for, init_workspace, open_workspace
 
@@ -285,10 +291,83 @@ def topics(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
     typer.echo(f"wrote {path}; copy what you accept into sarafan.toml")
 
 
+def _sample_share(value: str | None) -> float | None:
+    if value is None:
+        return None
+    try:
+        share = float(value.removesuffix("%")) / 100
+    except ValueError as exc:
+        raise _fail(f"--sample must be a percentage such as 1%, not {value!r}") from exc
+    if not 0 < share <= 1:
+        raise _fail("--sample must be above 0% and at most 100%")
+    return share
+
+
 @app.command()
-def cards(export: ExportPath) -> None:
-    """Extract opinion cards from episodes with an LLM."""
-    _not_implemented("cards", export)
+def cards(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
+    export: ExportPath,
+    sample: Annotated[
+        str | None,
+        typer.Option(
+            help="Only a seeded random share of the units, e.g. 1%; writes them with their "
+            "cards to .sarafan/ for review (real text, local only)."
+        ),
+    ] = None,
+    seed: Annotated[int, typer.Option(help="Seed of the --sample choice.")] = 0,
+    dry_run: DryRun = False,
+    budget: Budget = None,
+    replay: Replay = None,
+) -> None:
+    """Extract opinion cards from windows (or episodes) with an LLM."""
+    share = _sample_share(sample)
+    workspace = _open(export)
+    config = workspace.config
+    try:
+        with workspace.open_store() as store:
+            client = make_client(
+                store,
+                config.llm,
+                stage="cards",
+                mode="replay" if replay else "live",
+                budget=budget,
+                replay_file=replay,
+            )
+            run = extract_cards(store, client, config, sample=share, seed=seed, dry_run=dry_run)
+            merged = len(merged_cards(store, config.unit))
+    except SarafanError as exc:
+        raise _fail(str(exc)) from exc
+    unit = config.unit
+    typer.echo(f"{unit}: {run.selected} of {run.units} selected, {run.reused} unchanged")
+    if run.estimated_cost is not None:
+        projected = run.estimated_cost * run.units / max(run.selected, 1)
+        typer.echo(f"estimated cost: ${run.estimated_cost:.4f} (nothing sent)")
+        if share is not None:
+            typer.echo(f"projected full run: ${projected:.2f}")
+        return
+    summary = client.summary
+    u = summary.usage
+    typer.echo(
+        f"sent: {run.extracted} {unit}, {summary.requests} requests (cached {summary.cache_hits}), "
+        f"tokens in {u.input + u.cache_read + u.cache_write} (cache read {u.cache_read}), "
+        f"out {u.output}, cost ${summary.cost:.4f}"
+    )
+    skip = run.empty / run.extracted if run.extracted else 0.0
+    typer.echo(
+        f"with cards: {run.with_cards}, without: {run.empty} ({skip:.0%}), failed: {run.failed}"
+    )
+    typer.echo(
+        f"card candidates: {run.candidates}, over {CARD_TOKEN_LIMIT} tokens: {run.over_limit}, "
+        f"anchored in context (dropped): {run.rejections.context_anchor}"
+    )
+    typer.echo(f"cards after merging overlaps: {merged}")
+    if share is not None:
+        per_unit = summary.cost / run.extracted if run.extracted else 0.0
+        typer.echo(f"projected full run: ${per_unit * run.units:.2f}")
+        path = workspace.state_dir / CARDS_SAMPLE_FILE
+        write_cards_sample(path, run)
+        typer.echo(f"wrote {path}")
+    if run.stopped:
+        raise _fail(f"stopped early, finished {unit} are kept: {run.stopped}")
 
 
 @app.command()
@@ -319,7 +398,21 @@ def stats(export: ExportPath) -> None:
         for label, episodes_of_size in stats.sizes.items():
             typer.echo(f"    {label}: {episodes_of_size}")
         _echo_window_totals(store)
+        _echo_card_totals(store, workspace.config.unit)
         _echo_llm_totals(store)
+
+
+def _echo_card_totals(store: Store, unit: UnitKind) -> None:
+    results = store.load_unit_results(unit, CARDS_PROMPT_VERSION)
+    statuses = Counter(r.status for r in results.values())
+    candidates = store.load_candidates(unit, CARDS_PROMPT_VERSION)
+    over = sum(c.tokens > CARD_TOKEN_LIMIT for c in candidates)
+    typer.echo(f"cards (from {unit}, prompt v{CARDS_PROMPT_VERSION})")
+    typer.echo(
+        f"  {unit} done: {len(results)}, with cards: {statuses['cards']}, "
+        f"without: {statuses['empty']}, failed: {statuses['failed']}"
+    )
+    typer.echo(f"  candidates: {len(candidates)}, over {CARD_TOKEN_LIMIT} tokens: {over}")
 
 
 def _echo_window_totals(store: Store) -> None:

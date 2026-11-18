@@ -115,6 +115,8 @@ class ChatConfig(BaseModel):
     window_size: int = Field(default=DEFAULT_WINDOW_SIZE, ge=2)
     window_step: int = Field(default=DEFAULT_WINDOW_STEP, ge=1)
     window_max_tokens: int = Field(default=DEFAULT_WINDOW_TOKENS, ge=1000)
+    # The unit the card model reads.
+    unit: Literal["windows", "episodes"] = "windows"
     llm: LLMSettings = Field(default_factory=LLMSettings)
 
     @model_validator(mode="after")
@@ -200,6 +202,8 @@ def dump_config(config: ChatConfig) -> str:
     doc.add("window_size", config.window_size)
     doc.add("window_step", config.window_step)
     doc.add("window_max_tokens", config.window_max_tokens)
+    doc.add(tomlkit.comment("What the card model reads: windows (default) or episodes."))
+    doc.add("unit", config.unit)
     doc.add(tomlkit.nl())
 
     chat = tomlkit.table()

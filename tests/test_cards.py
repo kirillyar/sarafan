@@ -1,0 +1,440 @@
+"""Card extraction with a fake model that reads the rendered excerpt."""
+
+import datetime as dt
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+import pytest
+from pydantic import ValidationError
+from typer.testing import CliRunner
+
+from sarafan.cards import (
+    CARD_TOKEN_LIMIT,
+    SAMPLE_FILE_NAME,
+    CardDraft,
+    Rejections,
+    UnitAnswer,
+    card_request,
+    card_tokens,
+    dominant_script,
+    extract_cards,
+    instructions,
+    merge_candidates,
+    merged_cards,
+    render_unit,
+    to_cards,
+)
+from sarafan.cli import app
+from sarafan.config import ChatConfig, TopicSpec, load_config, write_config
+from sarafan.episodes import run_episodes
+from sarafan.llm.client import LLMClient
+from sarafan.llm.types import Completion, Prices, Request, Usage
+from sarafan.models import OTHER_TOPIC, Card, StoredMessage
+from sarafan.prefilter import run_prefilter
+from sarafan.storage import CardCandidate
+from sarafan.units import ReadUnit, load_units
+from sarafan.windows import WindowParams, run_windows
+from sarafan.workspace import Workspace, init_workspace, open_workspace
+from tests.conftest import ExportFactory, raw_message
+
+START = dt.datetime(2024, 3, 1, 10, tzinfo=dt.UTC)
+PRICES = Prices(input=1.0, output=10.0, cache_read=0.1, cache_write=1.25)
+LINE = re.compile(r"^\[(\d+)\] \(([^)]*)\) (.*)$")
+
+
+def msg(message_id: int, text: str = "hello", reply: int | None = None) -> StoredMessage:
+    return StoredMessage(
+        message_id=message_id,
+        date=START + dt.timedelta(days=message_id),
+        from_id=f"user{message_id}",
+        author=f"user_{message_id}",
+        reply_to_message_id=reply,
+        text=text,
+        link=f"https://t.me/c/1111111111/{message_id}",
+    )
+
+
+def draft(**changes: Any) -> CardDraft:
+    data: dict[str, Any] = {
+        "kind": "qa",
+        "anchor": 2,
+        "question": "Which oil?",
+        "answer": "5W-30, say most.",
+        "conditions": "",
+        "consensus": "agreed",
+        "dispute": "",
+        "confirmations": 2,
+        "objections": 0,
+        "topic": "engine",
+        "suggested_topic": "",
+        "messages": [3],
+    }
+    return CardDraft.model_validate(data | changes)
+
+
+def _config(topics: list[Any] | None = None) -> ChatConfig:
+    return ChatConfig.model_validate(
+        {
+            "chat": {
+                "name": "Example Club",
+                "id": 1111111111,
+                "type": "private_supergroup",
+                "link_template": "https://t.me/c/1111111111/{message_id}",
+            },
+            "notebook": "Cars",
+            "description": "Example Roadster owners",
+            "topics": topics if topics is not None else ["Engine", "Tyres"],
+        }
+    )
+
+
+# Rendering and prompt
+
+
+def test_render_numbers_marks_context_and_replies() -> None:
+    messages = {i: msg(i) for i in (1, 5, 6, 9)}
+    messages[6] = msg(6, "answer", reply=5)
+    messages[9] = msg(9, "late", reply=1)
+    unit = ReadUnit("windows", "5-6", (5, 6), (1, 9), "h")
+    rendered = render_unit(unit, messages)
+    assert rendered.text.splitlines() == [
+        "[1] (context, 2024-03-02, user_1) hello",
+        "[2] (2024-03-06, user_5) hello",
+        "[3] (2024-03-07, user_6, reply to [2]) answer",
+        "[4] (context, 2024-03-10, user_9, reply to [1]) late",
+    ]
+    assert rendered.numbers == {1: 1, 2: 5, 3: 6, 4: 9}
+    assert rendered.window_numbers == {2, 3}
+    lonely = render_unit(ReadUnit("windows", "6-6", (6,), (), "h"), messages)
+    assert lonely.text.endswith("(2024-03-07, user_6, reply to earlier) answer")
+
+
+def test_instructions_list_topics_and_rules() -> None:
+    text = instructions(_config(["Engine", {"title": "Tyres", "description": "Sizes"}]))
+    assert "- Engine\n- Tyres: Sizes" in text
+    assert f'or "{OTHER_TOPIC}"' in text
+    assert "Never write names" in text
+    assert "The chat is about: Example Roadster owners" in text
+    assert "(no topics configured)" in instructions(_config([]))
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"answer": "user_3 says 5W-30"},
+        {"consensus": "disputed"},
+        {"dispute": "some say 0W-20"},
+        {"confirmations": -1},
+        {"question": " "},
+    ],
+)
+def test_invalid_drafts_are_rejected(changes: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        draft(**changes)
+
+
+# From drafts to cards
+
+
+def test_to_cards_fills_ids_dates_links_and_topics() -> None:
+    messages = {i: msg(i) for i in (1, 5, 6, 7)}
+    unit = ReadUnit("windows", "5-7", (5, 6, 7), (1,), "h")
+    rendered = render_unit(unit, messages)  # numbers: 1->1, 2->5, 3->6, 4->7
+    answer = UnitAnswer(
+        cards=[
+            draft(anchor=2, messages=[3, 4, 99]),  # unknown numbers are ignored
+            draft(anchor=3, topic="Brakes", suggested_topic=""),  # unknown topic
+            draft(anchor=2, topic="other", suggested_topic="Insurance", messages=[]),
+            draft(anchor=1),  # anchored in the context: dropped
+            draft(anchor=42),  # not in the excerpt: dropped
+        ],
+        reason="",
+    )
+    rejections = Rejections()
+    cards = to_cards(answer, rendered, messages, _config(), rejections)
+    assert (rejections.context_anchor, rejections.bad_anchor) == (1, 1)
+    first, second, third = cards
+    assert (first.anchor_id, first.message_ids, first.topic) == (5, [5, 6, 7], "Engine")
+    assert (first.date_from, first.date_to) == (dt.date(2024, 3, 6), dt.date(2024, 3, 8))
+    assert first.source_links[0] == "https://t.me/c/1111111111/5"
+    assert first.card_id == "1111111111:5"
+    assert (second.topic, second.suggested_topic) == (OTHER_TOPIC, "Brakes")
+    assert (third.topic, third.suggested_topic, third.message_ids) == ("other", "Insurance", [5])
+
+
+def test_card_tokens_estimate() -> None:
+    card = to_cards(
+        UnitAnswer(cards=[draft(answer="word " * 400)], reason=""),
+        render_unit(ReadUnit("windows", "2-3", (2, 3), (), "h"), {2: msg(2), 3: msg(3)}),
+        {2: msg(2), 3: msg(3)},
+        _config(),
+        Rejections(),
+    )[0]
+    assert card_tokens(card) > CARD_TOKEN_LIMIT
+
+
+# Merging
+
+
+def _candidate(unit_id: str, anchor: int, relied: int, position: int = 0) -> CardCandidate:
+    ids = list(range(anchor, anchor + relied))
+    card = Card(
+        chat_id=1,
+        anchor_id=anchor,
+        kind="qa",
+        question="q",
+        answer=f"from {unit_id}",
+        consensus="single",
+        confirmations=0,
+        objections=0,
+        date_from=dt.date(2024, 1, 1),
+        date_to=dt.date(2024, 1, 1),
+        message_ids=ids,
+        source_links=["l"] * relied,
+        topic="Engine",
+    )
+    return CardCandidate(unit_id, position, card, 50)
+
+
+def test_merge_prefers_more_messages_then_the_earlier_unit() -> None:
+    order = {"1-60": (1, 60), "41-100": (41, 100), "81-140": (81, 140)}
+    candidates = [
+        _candidate("41-100", 50, 3),
+        _candidate("1-60", 50, 2),  # fewer messages: loses
+        _candidate("81-140", 90, 2),
+        _candidate("41-100", 90, 2),  # tie: the earlier unit wins
+        _candidate("gone", 95, 9),  # a unit that no longer exists
+    ]
+    merged = merge_candidates(candidates, order)
+    assert [(c.card.anchor_id, c.unit_id) for c in merged] == [(50, "41-100"), (90, "41-100")]
+    assert merge_candidates(reversed(candidates), order) == merged  # deterministic
+
+
+# The stage with a fake model
+
+
+class CardProvider:
+    """One card per window message with a question mark; the next message answers."""
+
+    model = "fake-model"
+
+    def __init__(self, invalid_text: str | None = None) -> None:
+        self.requests: list[Request] = []
+        self.invalid_text = invalid_text
+
+    def options(self) -> dict[str, object]:
+        return {}
+
+    def complete(self, request: Request) -> Completion:
+        self.requests.append(request)
+        lines = [LINE.match(line) for line in request.turns[0].text.splitlines()]
+        parsed = [(int(m[1]), m[2], m[3]) for m in lines if m]
+        if self.invalid_text and self.invalid_text in request.turns[0].text:
+            return Completion(text="{}", usage=Usage(input=100, output=5))
+        cards = [
+            {
+                "kind": "qa",
+                "anchor": number,
+                "question": text,
+                "answer": "An answer from the chat.",
+                "conditions": "",
+                "consensus": "single",
+                "dispute": "",
+                "confirmations": 0,
+                "objections": 0,
+                "topic": "engine",
+                "suggested_topic": "",
+                "messages": [number, number + 1],
+            }
+            for number, marks, text in parsed
+            if "?" in text and not marks.startswith("context")
+        ]
+        reason = "" if cards else "small talk only"
+        text = json.dumps({"cards": cards, "reason": reason})
+        return Completion(text=text, usage=Usage(input=1000, output=100))
+
+    def count_input_tokens(self, request: Request) -> int:
+        return 3000
+
+
+def said(message_id: int, text: str) -> dict[str, Any]:
+    return raw_message(message_id, text=text, text_entities=[{"type": "plain", "text": text}])
+
+
+CHAT = [said(i, f"question {i}?" if i % 10 == 1 else "reply") for i in range(1, 101)]
+
+
+def _workspace(make_export: ExportFactory, messages: list[dict[str, Any]] = CHAT) -> Workspace:
+    export = make_export(messages=messages)
+    init_workspace(export)
+    path = export.parent / "sarafan.toml"
+    write_config(path, load_config(path).model_copy(update={"topics": [TopicSpec(title="Engine")]}))
+    workspace = open_workspace(export)
+    run_prefilter(workspace)
+    with workspace.open_store() as store:
+        run_windows(store, WindowParams(size=20, step=10))
+    return workspace
+
+
+def _extract(workspace: Workspace, provider: CardProvider, **options: Any) -> Any:
+    with workspace.open_store() as store:
+        client = LLMClient(
+            provider, PRICES, store, store, stage="cards", budget=options.pop("budget", None)
+        )
+        run = extract_cards(store, client, workspace.config, **options)
+        merged = merged_cards(store, workspace.config.unit)
+        results = store.load_unit_results(workspace.config.unit, 1)
+    return run, merged, results, client
+
+
+def test_extract_store_merge_and_reuse(make_export: ExportFactory) -> None:
+    workspace = _workspace(make_export)
+    run, merged, results, _ = _extract(workspace, CardProvider())
+    assert (run.units, run.selected, run.extracted) == (9, 9, 9)
+    # Windows 1-20, 11-30, ... overlap: each question appears in two windows.
+    assert run.candidates == 18
+    assert [c.card.anchor_id for c in merged] == [1, 11, 21, 31, 41, 51, 61, 71, 81, 91]
+    assert all(c.card.topic == "Engine" for c in merged)
+    assert merged[1].unit_id == "1-20"  # a tie between 1-20 and 11-30: the earlier window
+    assert {r.status for r in results.values()} == {"cards"}
+
+    again, _, _, second_client = _extract(workspace, CardProvider())
+    assert (again.extracted, again.reused) == (0, 9)
+    assert second_client.summary.requests == 0
+
+
+def test_empty_and_failed_units(make_export: ExportFactory) -> None:
+    chat = [said(i, "hello there") for i in range(1, 31)]
+    chat[24] = said(25, "anyone?")
+    workspace = _workspace(make_export, chat)
+    # Windows: 1-20 (small talk only) and 11-30, where the model keeps failing.
+    run, merged, results, _ = _extract(workspace, CardProvider(invalid_text="anyone?"))
+    assert (run.with_cards, run.empty, run.failed) == (0, 1, 1)
+    assert (results["1-20"].status, results["1-20"].reason) == ("empty", "small talk only")
+    assert results["11-30"].status == "failed"
+    assert "no valid answer" in results["11-30"].reason
+    assert merged == []
+    # A failed unit is sent again on the next run.
+    retry, merged, results, _ = _extract(workspace, CardProvider())
+    assert (retry.extracted, retry.reused) == (1, 1)
+    assert results["11-30"].status == "cards"
+    assert [c.card.anchor_id for c in merged] == [25]
+
+
+def test_sample_dry_run_and_budget(make_export: ExportFactory) -> None:
+    workspace = _workspace(make_export)
+    dry, _, results, client = _extract(workspace, CardProvider(), dry_run=True)
+    assert dry.estimated_cost == pytest.approx(client.summary.estimated_cost)
+    assert results == {}
+
+    first, _, _, _ = _extract(workspace, CardProvider(), sample=0.3, seed=7)
+    second, _, _, _ = _extract(workspace, CardProvider(), sample=0.3, seed=7)
+    assert first.selected == second.selected == 3
+    assert [u.unit_id for u, *_ in first.samples] == sorted(
+        [u.unit_id for u, *_ in first.samples], key=lambda i: int(i.split("-")[0])
+    )
+    assert second.reused == 3  # the same seed picks the same units
+
+    stopped, _, results, _ = _extract(workspace, CardProvider(), budget=0.0015)
+    assert "budget" in stopped.stopped
+    assert 0 < len(results) < 9  # finished units are kept
+
+
+def test_full_run_forgets_vanished_units(make_export: ExportFactory) -> None:
+    workspace = _workspace(make_export)
+    _extract(workspace, CardProvider())
+    with workspace.open_store() as store:
+        run_windows(store, WindowParams(size=30, step=20))  # different windows
+    _, merged, results, _ = _extract(workspace, CardProvider())
+    assert set(results) == {u.unit_id for u in _units(workspace)}
+    assert len(merged) == 10
+
+
+def _units(workspace: Workspace) -> list[ReadUnit]:
+    with workspace.open_store() as store:
+        return load_units(store, workspace.config.unit)
+
+
+def test_episodes_as_the_unit(make_export: ExportFactory) -> None:
+    workspace = _workspace(make_export)
+    run_episodes(workspace)
+    path = workspace.export.parent / "sarafan.toml"
+    write_config(path, load_config(path).model_copy(update={"unit": "episodes"}))
+    episodes = open_workspace(workspace.export)
+    run, merged, results, _ = _extract(episodes, CardProvider())
+    assert run.units == len(_units(episodes))
+    assert all(u.kind == "episodes" for u in _units(episodes))
+    assert len(merged) == 10
+    assert set(results) == {u.unit_id for u in _units(episodes)}
+
+
+def test_units_need_building(make_export: ExportFactory) -> None:
+    export = make_export()
+    init_workspace(export)
+    workspace = open_workspace(export)
+    run_prefilter(workspace)
+    with workspace.open_store() as store, pytest.raises(Exception, match="sarafan windows"):
+        load_units(store, "windows")
+
+
+# Command line
+
+
+def test_cards_command(make_export: ExportFactory, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("sarafan.llm.factory.make_provider", lambda settings: CardProvider())
+    workspace = _workspace(make_export)
+    runner = CliRunner()
+    export = str(workspace.export)
+
+    dry = runner.invoke(app, ["cards", export, "--sample", "50%", "--dry-run"])
+    assert dry.exit_code == 0, dry.output
+    assert "projected full run: $" in dry.output
+
+    sample = runner.invoke(app, ["cards", export, "--sample", "50%"])
+    assert sample.exit_code == 0, sample.output
+    assert "windows: 4 of 9 selected" in sample.output  # round(9 * 0.5)
+    assert (workspace.state_dir / SAMPLE_FILE_NAME).exists()
+    text = (workspace.state_dir / SAMPLE_FILE_NAME).read_text("utf-8")
+    assert "=== windows" in text
+    assert "--- result" in text
+
+    full = runner.invoke(app, ["cards", export])
+    assert full.exit_code == 0, full.output
+    assert "cards after merging overlaps: 10" in full.output
+    stats = runner.invoke(app, ["stats", export]).output
+    assert "  windows done: 9, with cards: 9, without: 0, failed: 0" in stats
+
+    for bad in ("abc", "0%", "150%"):
+        result = runner.invoke(app, ["cards", export, "--sample", bad])
+        assert result.exit_code == 1
+        assert "--sample" in result.output
+
+
+def test_cards_command_reports_a_stop(
+    make_export: ExportFactory, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr("sarafan.llm.factory.make_provider", lambda settings: CardProvider())
+    workspace = _workspace(make_export)
+    # Each fake request costs $0.00015 at the default Haiku prices.
+    result = CliRunner().invoke(app, ["cards", str(workspace.export), "--budget", "0.0004"])
+    assert result.exit_code == 1
+    assert "stopped early, finished windows are kept" in result.output
+    replay = CliRunner().invoke(
+        app, ["cards", str(workspace.export), "--replay", str(tmp_path / "none.jsonl")]
+    )
+    assert replay.exit_code == 1
+    assert "replay mode" in replay.output
+
+
+def test_script_hint_for_non_latin_chats() -> None:
+    cyrillic = "какое масло?"  # escapes
+    assert dominant_script(cyrillic + " ok") == "CYRILLIC"
+    assert dominant_script("which oil?") == "LATIN"
+    assert dominant_script("123 ?!") is None
+    unit = ReadUnit("windows", "1-1", (1,), (), "h")
+    hinted = card_request(_config(), render_unit(unit, {1: msg(1, cyrillic)}))
+    assert "written mostly in Cyrillic script" in hinted.turns[0].text
+    plain = card_request(_config(), render_unit(unit, {1: msg(1, "which oil?")}))
+    assert "script" not in plain.turns[0].text

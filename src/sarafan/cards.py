@@ -1,0 +1,400 @@
+"""`sarafan cards`: extract opinion cards from read units (windows or episodes).
+
+The model reads one unit and returns every card it finds, or an empty list
+with a short reason. It never writes dates, ids or links: it names the
+numbers of the messages it relies on, and this module fills the rest from
+them. Cards are anchored at their question message (or the first message of
+an experience report); overlapping windows that produce a card for the same
+anchor are merged deterministically, and every candidate stays stored.
+"""
+
+import random
+import re
+import unicodedata
+from collections import Counter
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Literal, Self
+
+from pydantic import BaseModel, ConfigDict, model_validator
+
+from sarafan.config import ChatConfig, TopicSpec
+from sarafan.llm.client import BudgetExceeded, LLMClient
+from sarafan.llm.providers import ProviderError
+from sarafan.llm.types import LLMError, Request, Turn
+from sarafan.models import OTHER_TOPIC, Card, StoredMessage
+from sarafan.storage import CardCandidate, Store
+from sarafan.units import ReadUnit, UnitKind, load_units
+from sarafan.windows import estimate_tokens
+
+PROMPT_VERSION = 1  # a new version never reuses answers or results of an old one
+CARD_TOKEN_LIMIT = 400  # one card = one search chunk in open-notebook
+OUTPUT_TOKENS = 8000
+SAMPLE_FILE_NAME = "cards_sample.txt"
+
+_PSEUDONYM = re.compile(r"\buser_\d+\b")
+
+
+# What the model returns. Numeric bounds and text rules are checked here
+# rather than in the JSON schema, which structured outputs keep simple.
+
+
+class CardDraft(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["qa", "experience"]
+    anchor: int
+    question: str
+    answer: str
+    conditions: str
+    consensus: Literal["agreed", "disputed", "single"]
+    dispute: str
+    confirmations: int
+    objections: int
+    topic: str
+    suggested_topic: str
+    messages: list[int]
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        for name in ("question", "answer", "conditions", "dispute"):
+            if _PSEUDONYM.search(getattr(self, name)):
+                raise ValueError(f"{name} names a participant; describe them without names")
+        if not self.question.strip() or not self.answer.strip():
+            raise ValueError("question and answer must not be empty")
+        if (self.consensus == "disputed") != bool(self.dispute.strip()):
+            raise ValueError("dispute must say what is disputed, and only when disputed")
+        if self.confirmations < 0 or self.objections < 0:
+            raise ValueError("confirmations and objections cannot be negative")
+        return self
+
+
+class UnitAnswer(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    cards: list[CardDraft]
+    reason: str  # why there are no cards; empty when there are
+
+
+# Rendering
+
+
+@dataclass(frozen=True)
+class RenderedUnit:
+    text: str
+    numbers: dict[int, int]  # message number in the prompt -> message id
+    window_numbers: frozenset[int]  # numbers of unit messages (not context)
+
+
+def render_unit(unit: ReadUnit, messages: dict[int, StoredMessage]) -> RenderedUnit:
+    """Messages and context in id order, numbered from 1, with reply arrows."""
+    ids = sorted({*unit.message_ids, *unit.context_ids})
+    number_of = {message_id: n for n, message_id in enumerate(ids, start=1)}
+    lines = []
+    for message_id in ids:
+        message = messages[message_id]
+        marks = [message.date.strftime("%Y-%m-%d"), message.author]
+        if message_id in unit.context_ids:
+            marks.insert(0, "context")
+        target = message.reply_to_message_id
+        if target is not None:
+            marks.append(
+                f"reply to [{number_of[target]}]" if target in number_of else "reply to earlier"
+            )
+        lines.append(f"[{number_of[message_id]}] ({', '.join(marks)}) {message.text}")
+    return RenderedUnit(
+        text="\n".join(lines),
+        numbers={n: message_id for message_id, n in number_of.items()},
+        window_numbers=frozenset(number_of[i] for i in unit.message_ids),
+    )
+
+
+def instructions(config: ChatConfig) -> str:
+    """The shared, cached part of every card request."""
+    topics = "\n".join(_topic_line(t) for t in config.topics) or "(no topics configured)"
+    about = f"The chat is about: {config.description}\n\n" if config.description else ""
+    return f"""You extract knowledge cards from a group chat. {about}You get a numbered \
+excerpt of consecutive messages. Messages marked "context" are earlier or later \
+messages of the same reply threads, shown so you can follow them.
+
+Return every card the excerpt holds, or no cards and a one-line reason.
+A card is either:
+- "qa": a question asked in the chat together with a substantive answer, or
+- "experience": a standalone report of what someone did or found.
+Greetings, thanks, jokes, arguments without facts and unanswered questions give no card.
+
+Rules:
+- Use only what is said in the excerpt. Never add your own knowledge.
+- Record disagreement, do not smooth it over: if participants disagree, set consensus \
+to "disputed" and say in "dispute" what the disagreement is about. "agreed" means \
+others confirmed the answer; "single" means one person said it and nobody reacted.
+- Never write names or user_N labels. Write "one participant reported", "two \
+confirmed".
+- Write every text field in the language the chat messages are written in, even \
+though these instructions are in English: Russian messages give Russian cards. Never \
+translate.
+- question: the question in one sentence (for an experience report, what it is about).
+- answer: 1-5 sentences. conditions: when the answer applies (model, year, situation), \
+or empty. The whole card must stay well under 400 tokens.
+- confirmations / objections: how many participants agreed / disagreed with the answer.
+- anchor: the number of the message with the question, or the first message of an \
+experience report. It must be a message that is not marked "context"; a card whose \
+question lies only in the context belongs to another excerpt, so skip it.
+- messages: the numbers of all messages the card relies on, the anchor included.
+- topic: exactly one title from the topic list below, or "{OTHER_TOPIC}" with a short \
+new topic title in suggested_topic (empty otherwise).
+- Never write dates, message ids or links: the numbers are enough.
+
+Topics:
+{topics}"""
+
+
+def _topic_line(topic: TopicSpec) -> str:
+    return f"- {topic.title}: {topic.description}" if topic.description else f"- {topic.title}"
+
+
+def dominant_script(text: str) -> str | None:
+    """The writing system of most letters in `text` (e.g. "CYRILLIC", "LATIN")."""
+    counts: Counter[str] = Counter(
+        unicodedata.name(char, "?").split(" ")[0] for char in text if char.isalpha()
+    )
+    return counts.most_common(1)[0][0] if counts else None
+
+
+def card_request(config: ChatConfig, rendered: RenderedUnit) -> Request:
+    body = rendered.text
+    script = dominant_script(body)
+    if script and script != "LATIN":
+        # Models drift into English when the instructions are in English.
+        body += (
+            f"\n\n(These messages are written mostly in {script.title()} script: write "
+            "every card field in their language, not in English.)"
+        )
+    return Request(
+        instructions=instructions(config),
+        turns=(Turn("user", body),),
+        schema=UnitAnswer.model_json_schema(),
+        schema_name="cards",
+        max_output_tokens=OUTPUT_TOKENS,
+    )
+
+
+# From drafts to cards
+
+
+@dataclass
+class Rejections:
+    """Drafts dropped while turning them into cards."""
+
+    context_anchor: int = 0  # anchored at a context message
+    bad_anchor: int = 0  # anchor number not in the excerpt
+
+
+def to_cards(
+    answer: UnitAnswer,
+    rendered: RenderedUnit,
+    messages: dict[int, StoredMessage],
+    config: ChatConfig,
+    rejections: Rejections,
+) -> list[Card]:
+    titles = {t.title.casefold(): t.title for t in config.topics}
+    cards = []
+    for draft in answer.cards:
+        if draft.anchor not in rendered.numbers:
+            rejections.bad_anchor += 1
+            continue
+        if draft.anchor not in rendered.window_numbers:
+            rejections.context_anchor += 1
+            continue
+        relied = sorted(
+            {rendered.numbers[n] for n in [*draft.messages, draft.anchor] if n in rendered.numbers}
+        )
+        topic = titles.get(draft.topic.strip().casefold())
+        suggested = ""
+        if topic is None:
+            topic = OTHER_TOPIC
+            given = draft.topic.strip()
+            suggested = draft.suggested_topic.strip() or (
+                given if given.casefold() != OTHER_TOPIC else ""
+            )
+        dates = [messages[i].date.date() for i in relied]
+        cards.append(
+            Card(
+                chat_id=config.chat.id,
+                anchor_id=rendered.numbers[draft.anchor],
+                kind=draft.kind,
+                question=draft.question.strip(),
+                answer=draft.answer.strip(),
+                conditions=draft.conditions.strip(),
+                consensus=draft.consensus,
+                dispute=draft.dispute.strip() if draft.consensus == "disputed" else "",
+                confirmations=draft.confirmations,
+                objections=draft.objections,
+                date_from=min(dates),
+                date_to=max(dates),
+                message_ids=relied,
+                source_links=[messages[i].link for i in relied],
+                topic=topic,
+                suggested_topic=suggested,
+            )
+        )
+    return cards
+
+
+def card_tokens(card: Card) -> int:
+    """Estimated tokens of the card's text as published."""
+    parts = [card.question, card.answer, card.conditions, card.dispute, *card.source_links]
+    return estimate_tokens(" ".join(parts)) + 40  # headings and labels
+
+
+# Merging candidates from overlapping units
+
+
+def merge_candidates(
+    candidates: Iterable[CardCandidate], unit_order: dict[str, tuple[int, int]]
+) -> list[CardCandidate]:
+    """One card per anchor: the one relying on more messages, ties to the earlier unit."""
+    best: dict[int, CardCandidate] = {}
+    for candidate in candidates:
+        if candidate.unit_id not in unit_order:
+            continue  # a unit that no longer exists
+        anchor = candidate.card.anchor_id
+        current = best.get(anchor)
+        if current is None or _rank(candidate, unit_order) < _rank(current, unit_order):
+            best[anchor] = candidate
+    return [best[anchor] for anchor in sorted(best)]
+
+
+def _rank(
+    candidate: CardCandidate, unit_order: dict[str, tuple[int, int]]
+) -> tuple[int, tuple[int, int], int]:
+    return (-len(candidate.card.message_ids), unit_order[candidate.unit_id], candidate.position)
+
+
+# The stage
+
+
+@dataclass
+class CardsRun:
+    units: int  # units of the configured kind
+    selected: int  # units this run looked at (all, or the sample)
+    extracted: int = 0  # units sent to the model in this run
+    reused: int = 0  # units whose stored result was still valid
+    with_cards: int = 0
+    empty: int = 0
+    failed: int = 0
+    candidates: int = 0
+    over_limit: int = 0  # candidate cards above CARD_TOKEN_LIMIT
+    rejections: Rejections = field(default_factory=Rejections)
+    estimated_cost: float | None = None  # dry run only
+    stopped: str = ""  # why the run stopped early, if it did
+    samples: list[tuple[ReadUnit, RenderedUnit, list[Card], str]] = field(default_factory=list)
+
+
+def extract_cards(  # noqa: PLR0913 - one stage run with its options
+    store: Store,
+    client: LLMClient,
+    config: ChatConfig,
+    *,
+    sample: float | None = None,
+    seed: int = 0,
+    dry_run: bool = False,
+) -> CardsRun:
+    """Extract cards from every unit (or a seeded random share of them).
+
+    A unit whose stored result matches its content hash and the prompt
+    version is not sent again; failed units are retried. A full run also
+    forgets results of units that no longer exist.
+    """
+    kind: UnitKind = config.unit
+    units = load_units(store, kind)
+    selected = units
+    if sample is not None:
+        count = max(1, round(len(units) * sample))
+        selected = sorted(
+            random.Random(seed).sample(units, min(count, len(units))), key=lambda u: u.order
+        )
+    messages = {m.message_id: m for m in store.load_messages()}
+    results = store.load_unit_results(kind, PROMPT_VERSION)
+    run = CardsRun(units=len(units), selected=len(selected))
+    if dry_run:
+        run.estimated_cost = 0.0
+    for unit in selected:
+        stored = results.get(unit.unit_id)
+        if stored and stored.content_hash == unit.content_hash and stored.status != "failed":
+            run.reused += 1
+            continue
+        rendered = render_unit(unit, messages)
+        request = card_request(config, rendered)
+        key = client.key(unit.content_hash, f"cards-v{PROMPT_VERSION}")
+        if dry_run:
+            run.estimated_cost = (run.estimated_cost or 0.0) + client.estimate(request, key)
+            continue
+        try:
+            answer = client.ask(request, UnitAnswer, key)
+        except (BudgetExceeded, ProviderError) as exc:
+            run.stopped = str(exc)
+            break
+        except LLMError as exc:  # refused, cut off, or invalid after retries
+            run.extracted += 1
+            run.failed += 1
+            store.save_unit_result(
+                kind,
+                unit.unit_id,
+                prompt_version=PROMPT_VERSION,
+                content_hash=unit.content_hash,
+                status="failed",
+                reason=str(exc),
+            )
+            continue
+        run.extracted += 1
+        cards = to_cards(answer, rendered, messages, config, run.rejections)
+        sized = [(card, card_tokens(card)) for card in cards]
+        run.candidates += len(cards)
+        run.over_limit += sum(tokens > CARD_TOKEN_LIMIT for _, tokens in sized)
+        reason = "" if cards else answer.reason.strip() or "no cards"
+        if cards:
+            run.with_cards += 1
+        else:
+            run.empty += 1
+        store.save_unit_result(
+            kind,
+            unit.unit_id,
+            prompt_version=PROMPT_VERSION,
+            content_hash=unit.content_hash,
+            status="cards" if cards else "empty",
+            reason=reason,
+            cards=sized,
+        )
+        if sample is not None:
+            run.samples.append((unit, rendered, cards, reason))
+    if sample is None and not dry_run and not run.stopped:
+        current = {u.unit_id for u in units}
+        store.delete_unit_results(kind, PROMPT_VERSION, [i for i in results if i not in current])
+    return run
+
+
+def merged_cards(store: Store, kind: UnitKind) -> list[CardCandidate]:
+    """The current cards: one per anchor across the current units."""
+    order = {u.unit_id: u.order for u in load_units(store, kind)}
+    return merge_candidates(store.load_candidates(kind, PROMPT_VERSION), order)
+
+
+def write_sample(path: Path, run: CardsRun) -> None:
+    """ "Unit -> cards or reason" pairs for the owner; real chat text, local only."""
+    blocks = []
+    for unit, rendered, cards, reason in run.samples:
+        lines = [f"=== {unit.kind} {unit.unit_id}", rendered.text, "--- result"]
+        if not cards:
+            lines.append(f"no cards: {reason}")
+        for card in cards:
+            lines.append(
+                f"* [{card.kind}, {card.consensus}, +{card.confirmations}/-{card.objections}, "
+                f"{card.topic}{' -> ' + card.suggested_topic if card.suggested_topic else ''}, "
+                f"~{card_tokens(card)} tokens] {card.question}\n  {card.answer}"
+                + (f"\n  conditions: {card.conditions}" if card.conditions else "")
+                + (f"\n  dispute: {card.dispute}" if card.dispute else "")
+            )
+        blocks.append("\n".join(lines))
+    path.write_text("\n\n".join(blocks) + "\n", encoding="utf-8")

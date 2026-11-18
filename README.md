@@ -162,7 +162,38 @@ A catch-all topic is never proposed; it always exists (`misc_title`).
 `--dry-run` estimates the cost without calling the model, `--budget 0.50`
 stops after spending that many dollars, keeping finished answers.
 
-The later stages (`cards`, `publish`) are stubs for now.
+```sh
+uv run sarafan cards path/to/chat/result.json --sample 1% --dry-run
+uv run sarafan cards path/to/chat/result.json --sample 1%
+uv run sarafan cards path/to/chat/result.json
+```
+
+`cards` sends each window (or each episode, with `unit = "episodes"` in
+`sarafan.toml`) to the model, which returns every card it finds or a short
+reason why there is none. A card is a question with a substantive answer, or
+a standalone experience report: question, answer of 1-5 sentences,
+conditions, consensus (`agreed`, `disputed` with what the dispute is about,
+or `single`), confirmations and objections, and a topic from the list (or
+`other` with a suggested new topic). The model may only use what the
+messages say, never names participants, and writes in the chat's language.
+It never writes dates or links: it names the messages it relies on, and
+Sarafan fills dates and source links from them.
+
+Every card is anchored at its question message (or the first message of an
+experience report); a card whose anchor is only context is dropped, since
+another window holds it. When overlapping windows give a card for the same
+anchor, the one relying on more messages wins, ties going to the earlier
+window; all candidates stay stored. Results are kept per window and prompt
+version, so a rerun only sends new or changed windows (and retries failed
+ones); a new prompt version starts afresh.
+
+`--sample 1%` takes a seeded random 1% of the windows (`--seed`), prints
+tokens, cost, the share of windows without cards, cards over 400 tokens and
+the projected cost of a full run, and writes each window with its cards or
+reason to `.sarafan/cards_sample.txt` for review (real chat text, local
+only). `stats` shows the card totals.
+
+The last stage (`publish`) is a stub for now.
 
 ## LLM settings
 
