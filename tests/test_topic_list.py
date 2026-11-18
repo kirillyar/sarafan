@@ -2,7 +2,9 @@
 
 import datetime as dt
 import json
+import time
 import tomllib
+import zlib
 from pathlib import Path
 from typing import Any
 
@@ -12,7 +14,7 @@ from typer.testing import CliRunner
 from sarafan.cli import app
 from sarafan.config import TopicSpec, load_config
 from sarafan.llm.client import LLMClient
-from sarafan.llm.types import Completion, Prices, Request, Usage
+from sarafan.llm.types import Completion, LLMError, Prices, Request, Usage
 from sarafan.models import StoredMessage, Window
 from sarafan.prefilter import run_prefilter
 from sarafan.synth import write
@@ -197,7 +199,15 @@ def synthetic(tmp_path: Path) -> Workspace:
 
 def _run(workspace: Workspace, provider: TopicProvider, **options: Any) -> Any:
     with workspace.open_store() as store:
-        client = LLMClient(provider, PRICES, store, store, stage="topics")
+        client = LLMClient(
+            provider,
+            PRICES,
+            store,
+            store,
+            stage="topics",
+            concurrency=options.pop("concurrency", 1),
+            budget=options.pop("budget", None),
+        )
         result = propose_topics(
             store,
             client,
@@ -227,6 +237,75 @@ def test_propose_topics_in_portions_then_merge(
     _, cached = _run(synthetic, again, sample_size=25)
     assert again.requests == []  # every answer comes from the cache
     assert cached.summary.cache_hits == 4
+
+
+class ConcurrentTopicProvider(TopicProvider):
+    """Proposals named after the portion, answered after a delay that differs per portion."""
+
+    def __init__(self, invalid_portion: int | None = None) -> None:
+        super().__init__()
+        self.invalid_portion = invalid_portion
+        self.counted: list[Request] = []  # requests priced in a dry run
+
+    def count_input_tokens(self, request: Request) -> int:
+        self.counted.append(request)
+        return 5000
+
+    def complete(self, request: Request) -> Completion:
+        if request.schema_name != "topic_proposals":
+            return super().complete(request)
+        self.requests.append(request)
+        text = request.turns[0].text
+        portion = zlib.crc32(text.encode()) % 1000
+        time.sleep(portion % 7 / 200)
+        if portion == self.invalid_portion:
+            return Completion(text="{}", usage=Usage(input=1000, output=100))
+        topics = [{"title": f"Topic {portion}", "description": "Something"}]
+        return Completion(text=json.dumps({"topics": topics}), usage=Usage(input=1000, output=100))
+
+
+def test_concurrent_portions_give_the_same_list(synthetic: Workspace, tmp_path: Path) -> None:
+    export_path, _ = write(42, tmp_path / "again")
+    init_workspace(export_path)
+    other = open_workspace(export_path)
+    run_prefilter(other)
+    with other.open_store() as store:
+        run_windows(store, WindowParams(size=10, step=5))
+    one, many = ConcurrentTopicProvider(), ConcurrentTopicProvider()
+    progress: list[int] = []
+    first, _ = _run(synthetic, one, sample_size=40, concurrency=1)
+    second, _ = _run(
+        other,
+        many,
+        sample_size=40,
+        concurrency=4,
+        progress=lambda done, total, cost: progress.append(done),
+    )
+    assert first.topics == second.topics
+    assert one.requests[-1] == many.requests[-1]  # the same merge request
+    assert progress == list(range(1, second.portions + 1))
+
+
+def test_a_failed_portion_fails_the_run(synthetic: Workspace) -> None:
+    probe = ConcurrentTopicProvider()
+    _run(synthetic, probe, sample_size=30, dry_run=True)  # sees the requests, sends nothing
+    first_portion = zlib.crc32(probe.counted[0].turns[0].text.encode()) % 1000
+    provider = ConcurrentTopicProvider(invalid_portion=first_portion)
+    with pytest.raises(LLMError, match="no valid answer"):
+        _run(synthetic, provider, sample_size=30, concurrency=3)
+    # The other portions were answered and cached: a rerun sends only the failed one.
+    again = ConcurrentTopicProvider()
+    _run(synthetic, again, sample_size=30, concurrency=3)
+    assert [r.schema_name for r in again.requests] == ["topic_proposals", "topic_list"]
+
+
+def test_topics_command_says_how_to_resume(
+    synthetic: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("sarafan.llm.factory.make_provider", lambda settings: TopicProvider())
+    result = CliRunner().invoke(app, ["topics", str(synthetic.export), "--budget", "0"])
+    assert result.exit_code == 1
+    assert "finished portions are kept, run the same command again" in result.output
 
 
 def test_existing_topics_change_the_requests(synthetic: Workspace) -> None:

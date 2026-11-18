@@ -21,7 +21,7 @@ from typing import Literal, Self
 from pydantic import BaseModel, ConfigDict, model_validator
 
 from sarafan.config import ChatConfig, TopicSpec
-from sarafan.llm.client import BudgetExceeded, LLMClient
+from sarafan.llm.client import BudgetExceeded, LLMClient, Progress
 from sarafan.llm.providers import ProviderError
 from sarafan.llm.types import LLMError, Request, Turn
 from sarafan.models import OTHER_TOPIC, Card, StoredMessage
@@ -293,6 +293,7 @@ def _rank(
 class CardsRun:
     units: int  # units of the configured kind
     selected: int  # units this run looked at (all, or the sample)
+    sampling: bool = False  # a --sample run: keep what each unit gave in `samples`
     extracted: int = 0  # units sent to the model in this run
     reused: int = 0  # units whose stored result was still valid
     # The counts below cover every selected unit with a result, whether it
@@ -316,6 +317,7 @@ def extract_cards(  # noqa: PLR0913 - one stage run with its options
     sample: float | None = None,
     seed: int = 0,
     dry_run: bool = False,
+    progress: Progress | None = None,
 ) -> CardsRun:
     """Extract cards from every unit (or a seeded random share of them).
 
@@ -323,7 +325,9 @@ def extract_cards(  # noqa: PLR0913 - one stage run with its options
     and the request hash (topics, model) is not sent again; failed units are
     retried. A full run also forgets results of units that no longer exist.
     In sample mode, every selected unit with a result (sent now or reused)
-    goes into `samples`.
+    goes into `samples`. Units are sent `[llm] concurrency` at a time and
+    each result is stored as it arrives; `progress` hears (done, to send,
+    cost so far) after each one.
     """
     kind: UnitKind = config.unit
     units = load_units(store, kind)
@@ -339,9 +343,8 @@ def extract_cards(  # noqa: PLR0913 - one stage run with its options
     for candidate in store.load_candidates(kind, PROMPT_VERSION):
         stored_cards.setdefault(candidate.unit_id, []).append(candidate)
     fingerprint = request_hash(client, config)
-    run = CardsRun(units=len(units), selected=len(selected))
-    if dry_run:
-        run.estimated_cost = 0.0
+    run = CardsRun(units=len(units), selected=len(selected), sampling=sample is not None)
+    to_send: list[tuple[ReadUnit, RenderedUnit]] = []
     for unit in selected:
         stored = results.get(unit.unit_id)
         if stored and stored.status != "failed" and _up_to_date(stored, unit, fingerprint):
@@ -349,48 +352,38 @@ def extract_cards(  # noqa: PLR0913 - one stage run with its options
             if not dry_run:
                 kept = sorted(stored_cards.get(unit.unit_id, []), key=lambda c: c.position)
                 sized = [(c.card, c.tokens) for c in kept]
-                _tally(run, unit, messages, sized, stored.reason, sample=sample is not None)
+                _tally(run, unit, messages, sized, stored.reason)
             continue
-        rendered = render_unit(unit, messages)
-        request = card_request(config, rendered)
-        key = client.key(unit.content_hash, f"cards-v{PROMPT_VERSION}")
-        if dry_run:
-            run.estimated_cost = (run.estimated_cost or 0.0) + client.estimate(request, key)
-            continue
-        try:
-            answer = client.ask(request, UnitAnswer, key)
-        except (BudgetExceeded, ProviderError) as exc:
-            run.stopped = str(exc)
-            break
-        except LLMError as exc:  # refused, cut off, or invalid after retries
+        to_send.append((unit, render_unit(unit, messages)))
+    jobs = [
+        (card_request(config, rendered), client.key(unit.content_hash, f"cards-v{PROMPT_VERSION}"))
+        for unit, rendered in to_send
+    ]
+    if dry_run:
+        run.estimated_cost = sum(client.estimate(request, key) for request, key in jobs)
+        return run
+    try:
+        # Answers come in completion order; every result is stored on its own
+        # and the samples are sorted below, so the order leaves no trace.
+        for index, answer in client.ask_all(jobs, UnitAnswer):
+            unit, rendered = to_send[index]
             run.extracted += 1
-            run.failed += 1
-            store.save_unit_result(
-                kind,
-                unit.unit_id,
-                prompt_version=PROMPT_VERSION,
-                content_hash=unit.content_hash,
-                request_hash=fingerprint,
-                status="failed",
-                reason=str(exc),
+            _store_answer(
+                store,
+                run,
+                unit,
+                rendered,
+                answer,
+                config=config,
+                messages=messages,
+                fingerprint=fingerprint,
             )
-            continue
-        run.extracted += 1
-        cards = to_cards(answer, rendered, messages, config, run.rejections)
-        sized = [(card, card_tokens(card)) for card in cards]
-        reason = "" if cards else _empty_reason(answer)
-        _tally(run, unit, messages, sized, reason, sample=sample is not None)
-        store.save_unit_result(
-            kind,
-            unit.unit_id,
-            prompt_version=PROMPT_VERSION,
-            content_hash=unit.content_hash,
-            request_hash=fingerprint,
-            status="cards" if cards else "empty",
-            reason=reason,
-            cards=sized,
-        )
-    if sample is None and not dry_run and not run.stopped:
+            if progress is not None:
+                progress(run.extracted, len(jobs), client.summary.cost)
+    except (BudgetExceeded, ProviderError) as exc:
+        run.stopped = str(exc)
+    run.samples.sort(key=lambda s: s[0].order)
+    if sample is None and not run.stopped:
         current = {u.unit_id for u in units}
         store.delete_unit_results(kind, PROMPT_VERSION, [i for i in results if i not in current])
     return run
@@ -404,20 +397,57 @@ def _up_to_date(stored: UnitResult | None, unit: ReadUnit, fingerprint: str) -> 
     )
 
 
+def _store_answer(  # noqa: PLR0913 - one unit's answer with what it was read from
+    store: Store,
+    run: CardsRun,
+    unit: ReadUnit,
+    rendered: RenderedUnit,
+    answer: UnitAnswer | LLMError,
+    *,
+    config: ChatConfig,
+    messages: dict[int, StoredMessage],
+    fingerprint: str,
+) -> None:
+    if isinstance(answer, LLMError):  # refused, cut off, or invalid after retries
+        run.failed += 1
+        store.save_unit_result(
+            unit.kind,
+            unit.unit_id,
+            prompt_version=PROMPT_VERSION,
+            content_hash=unit.content_hash,
+            request_hash=fingerprint,
+            status="failed",
+            reason=str(answer),
+        )
+        return
+    cards = to_cards(answer, rendered, messages, config, run.rejections)
+    sized = [(card, card_tokens(card)) for card in cards]
+    reason = "" if cards else _empty_reason(answer)
+    _tally(run, unit, messages, sized, reason)
+    store.save_unit_result(
+        unit.kind,
+        unit.unit_id,
+        prompt_version=PROMPT_VERSION,
+        content_hash=unit.content_hash,
+        request_hash=fingerprint,
+        status="cards" if cards else "empty",
+        reason=reason,
+        cards=sized,
+    )
+
+
 def _empty_reason(answer: UnitAnswer) -> str:
     if answer.cards:
         return f"all {len(answer.cards)} cards dropped: anchored in context or outside the excerpt"
     return answer.reason.strip() or "no cards"
 
 
-def _tally(  # noqa: PLR0913 - one unit's result with what it was read from
+def _tally(
     run: CardsRun,
     unit: ReadUnit,
     messages: dict[int, StoredMessage],
     sized: list[tuple[Card, int]],
     reason: str,
-    *,
-    sample: bool,
 ) -> None:
     run.candidates += len(sized)
     run.over_limit += sum(tokens > CARD_TOKEN_LIMIT for _, tokens in sized)
@@ -425,7 +455,7 @@ def _tally(  # noqa: PLR0913 - one unit's result with what it was read from
         run.with_cards += 1
     else:
         run.empty += 1
-    if sample:
+    if run.sampling:
         cards = [card for card, _ in sized]
         run.samples.append((unit, render_unit(unit, messages), cards, reason))
 

@@ -12,7 +12,7 @@ import json
 import logging
 import threading
 from collections import deque
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -36,6 +36,8 @@ LONG_PROMPT_TOKENS = 100_000
 logger = logging.getLogger(__name__)
 
 Mode = Literal["live", "replay"]
+# A stage's progress: (requests done, requests to send, cost so far in USD).
+type Progress = Callable[[int, int, float], None]
 Outcome = Literal["ok", "invalid", "truncated", "refused"]
 
 

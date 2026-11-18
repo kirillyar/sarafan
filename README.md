@@ -197,7 +197,10 @@ tokens, cost, the share of windows without cards, cards over 400 tokens and
 the projected cost of a full run, and writes each window with its cards or
 reason to `.sarafan/cards_sample.txt` for review (real chat text, local
 only). Rerunning the same sample sends nothing new and reports and writes
-the stored results again. `stats` shows the card totals.
+the stored results again. Windows are sent `[llm] concurrency` at a time (8 by default),
+each result is stored as it arrives, and a progress line goes to stderr;
+after a stop (budget, a rate limit that outlasts the SDK's retries, Ctrl-C)
+the same command continues where it stopped. `stats` shows the card totals.
 
 The last stage (`publish`) is a stub for now.
 

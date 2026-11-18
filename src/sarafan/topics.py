@@ -17,8 +17,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from sarafan.config import TopicSpec, topics_array
 from sarafan.errors import SarafanError
-from sarafan.llm.client import LLMClient
-from sarafan.llm.types import Request, Turn
+from sarafan.llm.client import LLMClient, Progress
+from sarafan.llm.types import LLMError, Request, Turn
 from sarafan.models import StoredMessage, Window
 from sarafan.prefilter import FEW_WORDS
 from sarafan.storage import Store
@@ -225,7 +225,14 @@ def propose_topics(  # noqa: PLR0913 - settings of one stage run
     min_topics: int = DEFAULT_MIN_TOPICS,
     max_topics: int = DEFAULT_MAX_TOPICS,
     dry_run: bool = False,
+    progress: Progress | None = None,
 ) -> TopicsResult:
+    """Topic proposals from a sample of windows, merged into one list.
+
+    Portions are sent `[llm] concurrency` at a time; their proposals are
+    joined in portion order, so the merge request does not depend on which
+    portion finished first.
+    """
     windows = store.load_windows()
     if not windows:
         raise SarafanError("no windows stored; run `sarafan windows` first")
@@ -234,18 +241,17 @@ def propose_topics(  # noqa: PLR0913 - settings of one stage run
     sample = select_sample(windows, sample_size)
     portions = [sample[i : i + PORTION_WINDOWS] for i in range(0, len(sample), PORTION_WINDOWS)]
 
-    proposals: list[TopicProposal] = []
-    estimated = 0.0
-    for portion in portions:
-        request = portion_request(
-            [render_window(w, messages) for w in portion], description, forum_titles, existing
+    jobs = [
+        (
+            portion_request(
+                [render_window(w, messages) for w in portion], description, forum_titles, existing
+            ),
+            client.key(_hash([w.content_hash for w in portion]), PORTION_PROMPT_VERSION),
         )
-        key = client.key(_hash([w.content_hash for w in portion]), PORTION_PROMPT_VERSION)
-        if dry_run:
-            estimated += client.estimate(request, key)
-        else:
-            proposals += client.ask(request, PortionAnswer, key).topics
+        for portion in portions
+    ]
     if dry_run:
+        estimated = sum(client.estimate(request, key) for request, key in jobs)
         # The merge input is not known yet; price it with a generous number
         # of proposals per portion.
         filler = TopicProposal(title="x" * 20, description="x" * 80)
@@ -261,6 +267,17 @@ def propose_topics(  # noqa: PLR0913 - settings of one stage run
         estimated += client.estimate(request, client.key("dry-run", MERGE_PROMPT_VERSION))
         return TopicsResult(existing, [], [], len(sample), len(portions), estimated)
 
+    answers: dict[int, PortionAnswer | LLMError] = {}
+    for index, portion_answer in client.ask_all(jobs, PortionAnswer):
+        answers[index] = portion_answer
+        if progress is not None:
+            progress(len(answers), len(jobs), client.summary.cost)
+    proposals: list[TopicProposal] = []
+    for index in range(len(jobs)):
+        found = answers[index]
+        if isinstance(found, LLMError):
+            raise found  # every other portion is cached; a rerun sends only this one
+        proposals += found.topics
     proposals = [p for p in proposals if p.title.strip() and not _reserved(p.title, misc_title)]
     request = merge_request(
         proposals,

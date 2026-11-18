@@ -4,6 +4,7 @@ Every command takes the path to a Telegram export (`result.json`); the
 workspace (`sarafan.toml` and `.sarafan/`) lives next to it.
 """
 
+import time
 from collections import Counter
 from pathlib import Path
 from typing import Annotated
@@ -25,7 +26,9 @@ from sarafan.episodes import (
 )
 from sarafan.errors import SarafanError
 from sarafan.llm.check import run_check
+from sarafan.llm.client import BudgetExceeded
 from sarafan.llm.factory import make_client
+from sarafan.llm.providers import ProviderError
 from sarafan.prefilter import (
     FEW_WORDS,
     PrefilterStats,
@@ -57,6 +60,24 @@ ExportPath = Annotated[
     Path,
     typer.Argument(help="Path to the Telegram export (result.json)."),
 ]
+
+
+PROGRESS_SECONDS = 15.0
+RESUME_HINT = "run the same command again to continue"
+
+
+class ProgressLine:
+    """Requests done of the total and the cost so far, on stderr, now and then."""
+
+    def __init__(self, label: str) -> None:
+        self.label = label
+        self.last = time.monotonic()
+
+    def __call__(self, done: int, total: int, cost: float) -> None:
+        now = time.monotonic()
+        if now - self.last >= PROGRESS_SECONDS:
+            self.last = now
+            typer.echo(f"{self.label}: {done}/{total} done, ${cost:.4f} so far", err=True)
 
 
 def _fail(message: str) -> typer.Exit:
@@ -272,7 +293,10 @@ def topics(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
                 min_topics=min_topics,
                 max_topics=max_topics,
                 dry_run=dry_run,
+                progress=ProgressLine("topics: portions"),
             )
+    except (BudgetExceeded, ProviderError) as exc:
+        raise _fail(f"{exc}; finished portions are kept, {RESUME_HINT}") from exc
     except SarafanError as exc:
         raise _fail(str(exc)) from exc
     typer.echo(f"sample: {result.sample} windows in {result.portions} portions")
@@ -335,7 +359,15 @@ def cards(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
                 budget=budget,
                 replay_file=replay,
             )
-            run = extract_cards(store, client, config, sample=share, seed=seed, dry_run=dry_run)
+            run = extract_cards(
+                store,
+                client,
+                config,
+                sample=share,
+                seed=seed,
+                dry_run=dry_run,
+                progress=ProgressLine(f"cards: {config.unit}"),
+            )
             merged = len(merged_cards(store, config.unit, request_hash(client, config)))
     except SarafanError as exc:
         raise _fail(str(exc)) from exc
@@ -372,7 +404,7 @@ def cards(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
         else:
             typer.echo(f"no {unit} with a result, {path} left as it was")
     if run.stopped:
-        raise _fail(f"stopped early, finished {unit} are kept: {run.stopped}")
+        raise _fail(f"stopped early, finished {unit} are kept: {run.stopped}; {RESUME_HINT}")
 
 
 @app.command()

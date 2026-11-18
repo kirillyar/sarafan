@@ -3,6 +3,8 @@
 import datetime as dt
 import json
 import re
+import time
+import zlib
 from pathlib import Path
 from typing import Any
 
@@ -26,11 +28,13 @@ from sarafan.cards import (
     render_unit,
     request_hash,
     to_cards,
+    write_sample,
 )
 from sarafan.cli import app
 from sarafan.config import ChatConfig, TopicSpec, load_config, write_config
 from sarafan.episodes import run_episodes
 from sarafan.llm.client import LLMClient
+from sarafan.llm.providers import ProviderError
 from sarafan.llm.types import Completion, Prices, Request, Usage
 from sarafan.models import OTHER_TOPIC, Card, StoredMessage
 from sarafan.prefilter import run_prefilter
@@ -267,8 +271,10 @@ def said(message_id: int, text: str) -> dict[str, Any]:
 CHAT = [said(i, f"question {i}?" if i % 10 == 1 else "reply") for i in range(1, 101)]
 
 
-def _workspace(make_export: ExportFactory, messages: list[dict[str, Any]] = CHAT) -> Workspace:
-    export = make_export(messages=messages)
+def _workspace(
+    make_export: ExportFactory, messages: list[dict[str, Any]] = CHAT, folder: str = "chat"
+) -> Workspace:
+    export = make_export(folder, messages=messages)
     init_workspace(export)
     path = export.parent / "sarafan.toml"
     write_config(path, load_config(path).model_copy(update={"topics": [TopicSpec(title="Engine")]}))
@@ -282,7 +288,13 @@ def _workspace(make_export: ExportFactory, messages: list[dict[str, Any]] = CHAT
 def _extract(workspace: Workspace, provider: CardProvider, **options: Any) -> Any:
     with workspace.open_store() as store:
         client = LLMClient(
-            provider, PRICES, store, store, stage="cards", budget=options.pop("budget", None)
+            provider,
+            PRICES,
+            store,
+            store,
+            stage="cards",
+            budget=options.pop("budget", None),
+            concurrency=options.pop("concurrency", 1),
         )
         run = extract_cards(store, client, workspace.config, **options)
         merged = merged_cards(store, workspace.config.unit, request_hash(client, workspace.config))
@@ -363,9 +375,13 @@ def test_sample_dry_run_and_budget(make_export: ExportFactory) -> None:
     counts = ("with_cards", "empty", "failed", "candidates", "over_limit")
     assert [getattr(second, c) for c in counts] == [getattr(first, c) for c in counts]
 
-    stopped, _, results, _ = _extract(workspace, CardProvider(), budget=0.0015)
+    # A request costs $0.002 and its worst case is about $0.086: the budget
+    # leaves room for one or two of the six remaining units.
+    stopped, _, results, client = _extract(workspace, CardProvider(), budget=0.09, concurrency=4)
     assert "budget" in stopped.stopped
-    assert 0 < len(results) < 9  # finished units are kept
+    assert 0 < stopped.extracted < 6
+    assert len(results) == 3 + stopped.extracted  # finished units are kept
+    assert client.summary.cost <= 0.09
 
 
 def _set_topics(workspace: Workspace, *titles: str) -> Workspace:
@@ -388,6 +404,61 @@ def test_changed_topics_extract_again(make_export: ExportFactory) -> None:
     assert (full.extracted, full.reused) == (6, 3)
     assert len(merged) == 10
     assert all(c.card.topic == OTHER_TOPIC for c in merged)
+
+
+class ShuffledProvider(CardProvider):
+    """Answers after a delay that differs per unit, so they finish out of order."""
+
+    def complete(self, request: Request) -> Completion:
+        time.sleep(zlib.crc32(request.turns[0].text.encode()) % 7 / 200)
+        return super().complete(request)
+
+
+class RateLimitedProvider(CardProvider):
+    """Hits a rate limit (after the SDK's retries) from the fourth request on."""
+
+    def complete(self, request: Request) -> Completion:
+        if len(self.requests) >= 3:
+            raise ProviderError("Anthropic rate limit still hit after 6 retries; try again later")
+        return super().complete(request)
+
+
+def _stored(workspace: Workspace) -> Any:
+    with workspace.open_store() as store:
+        results = store.load_unit_results("windows", 1)
+        candidates = store.load_candidates("windows", 1)
+    return results, candidates
+
+
+def test_concurrent_runs_store_the_same_as_sequential(make_export: ExportFactory) -> None:
+    one, many = _workspace(make_export), _workspace(make_export, folder="other")
+    first, _, _, _ = _extract(one, ShuffledProvider(), sample=0.7, concurrency=1)
+    progress: list[tuple[int, int]] = []
+    second, *_ = _extract(
+        many,
+        ShuffledProvider(),
+        sample=0.7,
+        concurrency=4,
+        progress=lambda done, total, cost: progress.append((done, total)),
+    )
+    assert _stored(one) == _stored(many)
+    assert first.samples == second.samples
+    assert [u.order for u, *_ in second.samples] == sorted(u.order for u, *_ in second.samples)
+    assert progress == [(n, 6) for n in range(1, 7)]
+    write_sample(one.state_dir / "a.txt", first)
+    write_sample(many.state_dir / "b.txt", second)
+    assert (one.state_dir / "a.txt").read_bytes() == (many.state_dir / "b.txt").read_bytes()
+
+
+def test_a_rate_limit_stops_the_run_and_keeps_finished_units(make_export: ExportFactory) -> None:
+    workspace = _workspace(make_export)
+    run, _, results, _ = _extract(workspace, RateLimitedProvider(), concurrency=3)
+    assert "rate limit" in run.stopped
+    assert run.extracted == len(results) == 3
+    resumed, merged, results, _ = _extract(workspace, CardProvider(), concurrency=3)
+    assert (resumed.reused, resumed.extracted, resumed.stopped) == (3, 6, "")
+    assert len(results) == 9
+    assert len(merged) == 10
 
 
 def test_full_run_forgets_vanished_units(make_export: ExportFactory) -> None:
@@ -440,8 +511,10 @@ def test_cards_command(make_export: ExportFactory, monkeypatch: pytest.MonkeyPat
     assert dry.exit_code == 0, dry.output
     assert "projected full run: $" in dry.output
 
+    monkeypatch.setattr("sarafan.cli.PROGRESS_SECONDS", 0.0)
     sample = runner.invoke(app, ["cards", export, "--sample", "50%"])
     assert sample.exit_code == 0, sample.output
+    assert "cards: windows: 4/4 done, $" in sample.stderr
     assert "windows: 4 of 9 selected" in sample.output  # round(9 * 0.5)
     assert (workspace.state_dir / SAMPLE_FILE_NAME).exists()
     text = (workspace.state_dir / SAMPLE_FILE_NAME).read_text("utf-8")
@@ -484,6 +557,7 @@ def test_cards_command_reports_a_stop(
     result = CliRunner().invoke(app, ["cards", str(workspace.export), "--budget", "0.0004"])
     assert result.exit_code == 1
     assert "stopped early, finished windows are kept" in result.output
+    assert "run the same command again to continue" in result.output
     replay = CliRunner().invoke(
         app, ["cards", str(workspace.export), "--replay", str(tmp_path / "none.jsonl")]
     )
