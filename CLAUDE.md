@@ -27,8 +27,10 @@ message links, and confirmation/objection counts.
   (looked up by name, created if missing).
 - One source per topic, titled `<chat name> — <topic>`. Topics below a card
   threshold are merged into `<chat name> — Misc`; a topic above the size limit
-  is split by year. Both thresholds are set after checking open-notebook
-  chunking.
+  is split by year.
+- open-notebook facts are in `docs/open-notebook-api.md`: one card must be
+  one `##` block under 400 tokens; re-publishing deletes and recreates the
+  source.
 
 ## Stack
 
