@@ -1,0 +1,147 @@
+"""Provider adapters: one interface, two official SDKs.
+
+API keys come only from the environment (ANTHROPIC_API_KEY, OPENAI_API_KEY);
+the SDKs read them. Network errors, rate limits and server errors are
+retried by the SDKs with exponential backoff (`max_retries`).
+"""
+
+from typing import Literal, Protocol
+
+import anthropic
+import openai
+from anthropic.types import MessageParam, OutputConfigParam, TextBlockParam
+from openai.types.chat import ChatCompletionMessageParam
+from openai.types.shared_params import ResponseFormatJSONSchema
+
+from sarafan.llm.types import Completion, RefusalError, Request, Usage
+
+MAX_RETRIES = 6  # SDK retries with backoff for 408/409/429/5xx and network errors
+
+# Rough characters per token for a local estimate where the provider has no
+# counting endpoint (Cyrillic text runs at about 2-3 characters per token).
+CHARS_PER_TOKEN = 2.5
+
+Effort = Literal["low", "medium", "high", "xhigh", "max"]
+
+
+class Provider(Protocol):
+    model: str
+
+    def complete(self, request: Request) -> Completion: ...
+
+    def count_input_tokens(self, request: Request) -> int:
+        """Input tokens of the request, without generating anything."""
+        ...
+
+
+class AnthropicProvider:
+    """Claude through the official `anthropic` SDK."""
+
+    def __init__(
+        self, model: str, effort: Effort | None = None, client: anthropic.Anthropic | None = None
+    ) -> None:
+        self.model = model
+        self.effort = effort
+        self._client = client or anthropic.Anthropic(max_retries=MAX_RETRIES)
+
+    @staticmethod
+    def _system(request: Request) -> list[TextBlockParam]:
+        # The shared instructions are the cached prefix of every request.
+        return [
+            {"type": "text", "text": request.instructions, "cache_control": {"type": "ephemeral"}}
+        ]
+
+    @staticmethod
+    def _messages(request: Request) -> list[MessageParam]:
+        messages: list[MessageParam] = []
+        for turn in request.turns:
+            if turn.role == "assistant":
+                messages.append({"role": "assistant", "content": turn.text})
+            else:
+                messages.append({"role": "user", "content": turn.text})
+        return messages
+
+    def complete(self, request: Request) -> Completion:
+        output_config: OutputConfigParam = {
+            "format": {"type": "json_schema", "schema": request.schema}
+        }
+        if self.effort:
+            output_config["effort"] = self.effort
+        response = self._client.messages.create(
+            model=self.model,
+            max_tokens=request.max_output_tokens,
+            system=self._system(request),
+            messages=self._messages(request),
+            output_config=output_config,
+        )
+        if response.stop_reason == "refusal":
+            raise RefusalError(f"{self.model} declined the request")
+        text = "".join(block.text for block in response.content if block.type == "text")
+        usage = response.usage
+        return Completion(
+            text=text,
+            usage=Usage(
+                input=usage.input_tokens,
+                output=usage.output_tokens,
+                cache_read=usage.cache_read_input_tokens or 0,
+                cache_write=usage.cache_creation_input_tokens or 0,
+            ),
+            truncated=response.stop_reason == "max_tokens",
+        )
+
+    def count_input_tokens(self, request: Request) -> int:
+        result = self._client.messages.count_tokens(
+            model=self.model, system=self._system(request), messages=self._messages(request)
+        )
+        return int(result.input_tokens)
+
+
+class OpenAIProvider:
+    """OpenAI or any OpenAI-compatible endpoint through the official `openai` SDK."""
+
+    def __init__(
+        self, model: str, base_url: str | None = None, client: openai.OpenAI | None = None
+    ) -> None:
+        self.model = model
+        self._client = client or openai.OpenAI(base_url=base_url, max_retries=MAX_RETRIES)
+
+    def complete(self, request: Request) -> Completion:
+        messages: list[ChatCompletionMessageParam] = [
+            {"role": "system", "content": request.instructions}
+        ]
+        for turn in request.turns:
+            if turn.role == "assistant":
+                messages.append({"role": "assistant", "content": turn.text})
+            else:
+                messages.append({"role": "user", "content": turn.text})
+        # Not strict: compatible endpoints differ in schema support, and the
+        # answer is validated on our side anyway. Prompt caching is automatic.
+        response_format: ResponseFormatJSONSchema = {
+            "type": "json_schema",
+            "json_schema": {"name": request.schema_name, "schema": request.schema},
+        }
+        response = self._client.chat.completions.create(
+            model=self.model,
+            messages=messages,
+            max_completion_tokens=request.max_output_tokens,
+            response_format=response_format,
+        )
+        choice = response.choices[0]
+        if choice.message.refusal:
+            raise RefusalError(f"{self.model} declined the request")
+        usage = response.usage
+        prompt = output = cached = 0
+        if usage is not None:
+            prompt, output = usage.prompt_tokens, usage.completion_tokens
+            if usage.prompt_tokens_details is not None:
+                cached = usage.prompt_tokens_details.cached_tokens or 0
+        return Completion(
+            text=choice.message.content or "",
+            usage=Usage(input=prompt - cached, output=output, cache_read=cached),
+            truncated=choice.finish_reason == "length",
+        )
+
+    def count_input_tokens(self, request: Request) -> int:
+        # No counting endpoint on compatible servers: a local estimate.
+        chars = len(request.instructions) + sum(len(t.text) for t in request.turns)
+        return round(chars / CHARS_PER_TOKEN)

@@ -3,7 +3,7 @@
 import re
 import tomllib
 from pathlib import Path
-from typing import Annotated, Self
+from typing import Annotated, Literal, Self
 
 import tomlkit
 from pydantic import (
@@ -17,6 +17,7 @@ from pydantic import (
 
 from sarafan.errors import SarafanError
 from sarafan.export import ChatInfo
+from sarafan.llm.types import Prices
 
 CONFIG_FILE_NAME = "sarafan.toml"
 DEFAULT_MISC_TITLE = "Misc"
@@ -25,6 +26,11 @@ DEFAULT_EPISODE_MAX_MESSAGES = 40
 # Chosen from the hold-out grid (task #13): closing busy episodes to unlinked
 # messages keeps them below the size limit, so cuts rarely break reply links.
 DEFAULT_EPISODE_CLOSE_AFTER_MESSAGES = 20
+# The current Claude Haiku and its prices (USD per million tokens, prompts up
+# to 100K tokens; cache writes at the 5-minute TTL), checked on the Anthropic
+# pricing page in November 2026.
+DEFAULT_LLM_MODEL = "claude-haiku-5-5"
+DEFAULT_LLM_PRICES = Prices(input=0.10, output=0.50, cache_read=0.01, cache_write=0.125)
 MESSAGE_ID_PLACEHOLDER = "{message_id}"
 
 NonEmptyStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
@@ -48,6 +54,26 @@ class ChatSection(BaseModel):
         return self.link_template.replace(MESSAGE_ID_PLACEHOLDER, str(message_id))
 
 
+class LLMSettings(BaseModel):
+    """Model provider for the LLM stages; keys come from the environment."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    provider: Literal["anthropic", "openai"] = "anthropic"
+    model: NonEmptyStr = DEFAULT_LLM_MODEL
+    # OpenAI-compatible endpoints only.
+    base_url: str | None = None
+    # Anthropic only: thinking depth, which also drives output tokens.
+    effort: Literal["low", "medium", "high", "xhigh", "max"] = "low"
+    prices: Prices = DEFAULT_LLM_PRICES
+
+    @model_validator(mode="after")
+    def _check_provider_options(self) -> Self:
+        if self.base_url is not None and self.provider != "openai":
+            raise ValueError("base_url is only for provider = 'openai'")
+        return self
+
+
 class ChatConfig(BaseModel):
     """Contents of `sarafan.toml`."""
 
@@ -63,10 +89,10 @@ class ChatConfig(BaseModel):
     episode_max_messages: int = Field(default=DEFAULT_EPISODE_MAX_MESSAGES, ge=2)
     # Bounds on joining without a reply link; None keeps the plain rules.
     episode_join_window_minutes: int | None = Field(default=None, ge=1)
-    episode_close_after_messages: int | None = Field(
-        default=DEFAULT_EPISODE_CLOSE_AFTER_MESSAGES, ge=1
-    )
+    # TOML has no null: set a large value to effectively disable closing.
+    episode_close_after_messages: int = Field(default=DEFAULT_EPISODE_CLOSE_AFTER_MESSAGES, ge=1)
     episode_close_after_minutes: int | None = Field(default=None, ge=1)
+    llm: LLMSettings = Field(default_factory=LLMSettings)
 
     @model_validator(mode="after")
     def _check_join_window(self) -> Self:
@@ -137,15 +163,13 @@ def dump_config(config: ChatConfig) -> str:
     doc.add(tomlkit.comment("active within this many minutes; longer episodes are cut."))
     doc.add("episode_window_minutes", config.episode_window_minutes)
     doc.add("episode_max_messages", config.episode_max_messages)
+    doc.add(tomlkit.comment("An episode takes no more unlinked messages after this many;"))
+    doc.add(tomlkit.comment("linked replies always join. Set a large value to disable."))
+    doc.add("episode_close_after_messages", config.episode_close_after_messages)
     doc.add(tomlkit.comment("Optional: a shorter window for joining the most recently active"))
     doc.add(tomlkit.comment("episode (episode_join_window_minutes), and closing an episode to"))
-    doc.add(tomlkit.comment("unlinked messages after episode_close_after_messages messages or"))
-    doc.add(tomlkit.comment("episode_close_after_minutes minutes. Linked replies always join."))
-    for key in (
-        "episode_join_window_minutes",
-        "episode_close_after_messages",
-        "episode_close_after_minutes",
-    ):
+    doc.add(tomlkit.comment("unlinked messages after episode_close_after_minutes minutes."))
+    for key in ("episode_join_window_minutes", "episode_close_after_minutes"):
         value = getattr(config, key)
         if value is not None:
             doc.add(key, value)
@@ -158,7 +182,26 @@ def dump_config(config: ChatConfig) -> str:
     chat.add("type", config.chat.type)
     chat.add("link_template", config.chat.link_template)
     doc.add("chat", chat)
+    doc.add(tomlkit.nl())
+    doc.add("llm", _llm_table(config.llm))
     return tomlkit.dumps(doc)
+
+
+def _llm_table(llm: LLMSettings) -> tomlkit.items.Table:
+    table = tomlkit.table()
+    table.add(tomlkit.comment("Provider: anthropic or openai (also OpenAI-compatible endpoints"))
+    table.add(tomlkit.comment("via base_url). Keys come from ANTHROPIC_API_KEY / OPENAI_API_KEY."))
+    table.add("provider", llm.provider)
+    table.add("model", llm.model)
+    if llm.base_url is not None:
+        table.add("base_url", llm.base_url)
+    table.add("effort", llm.effort)
+    prices = tomlkit.table()
+    prices.add(tomlkit.comment("USD per million tokens; update them when you change the model."))
+    for name, value in llm.prices.model_dump().items():
+        prices.add(name, value)
+    table.add("prices", prices)
+    return table
 
 
 def write_config(path: Path, config: ChatConfig) -> None:

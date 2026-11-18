@@ -1,0 +1,398 @@
+"""LLM layer: client behaviour with a fake provider, adapters with fake SDK clients."""
+
+import datetime as dt
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, cast
+
+import anthropic
+import openai
+import pytest
+from pydantic import BaseModel, ConfigDict
+from typer.testing import CliRunner
+
+from sarafan.cli import app
+from sarafan.config import DEFAULT_LLM_PRICES, LLMSettings, load_config, write_config
+from sarafan.llm.client import (
+    BudgetExceeded,
+    CacheKey,
+    CacheMiss,
+    CallRecord,
+    FileCache,
+    LLMClient,
+)
+from sarafan.llm.factory import make_client, make_provider
+from sarafan.llm.providers import AnthropicProvider, OpenAIProvider
+from sarafan.llm.types import Completion, LLMError, Prices, RefusalError, Request, Turn, Usage
+from sarafan.storage import Store
+from sarafan.workspace import init_workspace, open_workspace
+from tests.conftest import ExportFactory
+
+PRICES = Prices(input=1.0, output=10.0, cache_read=0.1, cache_write=1.25)
+
+
+class Answer(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    question: str
+    votes: int
+
+
+def _request(max_output_tokens: int = 100) -> Request:
+    return Request(
+        instructions="Extract the question.",
+        turns=(Turn("user", "Which oil fits?"),),
+        schema=Answer.model_json_schema(),
+        schema_name="answer",
+        max_output_tokens=max_output_tokens,
+    )
+
+
+class FakeProvider:
+    model = "fake-model"
+
+    def __init__(self, *answers: str | Completion) -> None:
+        self.answers = list(answers)
+        self.requests: list[Request] = []
+
+    def complete(self, request: Request) -> Completion:
+        self.requests.append(request)
+        answer = self.answers.pop(0)
+        if isinstance(answer, Completion):
+            return answer
+        return Completion(text=answer, usage=Usage(input=1000, output=100))
+
+    def count_input_tokens(self, request: Request) -> int:
+        return 2000
+
+
+class Recorder:
+    def __init__(self) -> None:
+        self.calls: list[CallRecord] = []
+
+    def record(self, call: CallRecord) -> None:
+        self.calls.append(call)
+
+
+class MemoryCache:
+    def __init__(self) -> None:
+        self.entries: dict[CacheKey, str] = {}
+
+    def get(self, key: CacheKey) -> str | None:
+        return self.entries.get(key)
+
+    def put(self, key: CacheKey, response: str) -> None:
+        self.entries[key] = response
+
+
+VALID = '{"question": "Which oil fits?", "votes": 3}'
+
+
+def _client(provider: FakeProvider, **options: Any) -> tuple[LLMClient, MemoryCache, Recorder]:
+    cache, recorder = MemoryCache(), Recorder()
+    client = LLMClient(provider, PRICES, cache, recorder, stage="cards", **options)
+    return client, cache, recorder
+
+
+# Client
+
+
+def test_answer_is_validated_cached_and_costed() -> None:
+    provider = FakeProvider(VALID)
+    client, cache, recorder = _client(provider)
+    key = client.key("episode-hash", "v1")
+    assert key == CacheKey("episode-hash", "v1", "fake-model")
+    assert client.ask(_request(), Answer, key) == Answer(question="Which oil fits?", votes=3)
+    # 1000 input at $1/M plus 100 output at $10/M.
+    assert [(c.outcome, c.cost, c.stage) for c in recorder.calls] == [("ok", 0.002, "cards")]
+    assert client.ask(_request(), Answer, key).votes == 3  # from the cache
+    assert len(provider.requests) == 1
+    assert (client.summary.requests, client.summary.cache_hits) == (1, 1)
+    assert client.summary.cost == pytest.approx(0.002)
+    assert key in cache.entries
+
+
+def test_invalid_answer_is_retried_with_the_error() -> None:
+    provider = FakeProvider('{"question": "x"}', VALID)
+    client, _, recorder = _client(provider)
+    assert client.ask(_request(), Answer, client.key("h", "v1")).votes == 3
+    retry = provider.requests[1]
+    assert [t.role for t in retry.turns] == ["user", "assistant", "user"]
+    assert retry.turns[1].text == '{"question": "x"}'
+    assert "votes: Field required" in retry.turns[2].text
+    assert [c.outcome for c in recorder.calls] == ["invalid", "ok"]
+    assert client.summary.invalid == 1
+
+
+def test_gives_up_after_three_attempts() -> None:
+    truncated = Completion(text='{"question": "Which', usage=Usage(output=100), truncated=True)
+    provider = FakeProvider("not json", "", truncated)
+    client, cache, recorder = _client(provider)
+    with pytest.raises(LLMError, match=r"no valid answer .* after 3 attempts"):
+        client.ask(_request(), Answer, client.key("h", "v1"))
+    assert [c.outcome for c in recorder.calls] == ["invalid", "invalid", "truncated"]
+    assert provider.requests[2].turns[3].text == "(empty)"
+    assert cache.entries == {}
+
+
+def test_budget_stops_the_run_and_keeps_finished_work() -> None:
+    provider = FakeProvider(VALID, VALID)
+    client, cache, _ = _client(provider, budget=0.001)
+    client.ask(_request(), Answer, client.key("first", "v1"))  # spends $0.002
+    with pytest.raises(BudgetExceeded, match=r"budget of \$0.00 spent"):
+        client.ask(_request(), Answer, client.key("second", "v1"))
+    assert list(cache.entries) == [client.key("first", "v1")]
+    assert len(provider.requests) == 1
+
+
+def test_replay_reads_only_from_the_cache() -> None:
+    provider = FakeProvider()
+    client, cache, _ = _client(provider, mode="replay")
+    cache.entries[client.key("known", "v1")] = VALID
+    assert client.ask(_request(), Answer, client.key("known", "v1")).votes == 3
+    with pytest.raises(CacheMiss, match="replay mode"):
+        client.ask(_request(), Answer, client.key("unknown", "v1"))
+    assert provider.requests == []
+
+
+def test_dry_run_estimate() -> None:
+    client, cache, recorder = _client(FakeProvider())
+    cache.entries[client.key("known", "v1")] = VALID
+    assert client.estimate(_request(), client.key("known", "v1")) == 0.0
+    # 2000 counted input tokens at $1/M plus the 100-token output limit at $10/M.
+    assert client.estimate(_request(), client.key("new", "v1")) == pytest.approx(0.003)
+    assert client.summary.estimated_cost == pytest.approx(0.003)
+    assert recorder.calls == []
+
+
+def test_usage_cost() -> None:
+    usage = Usage(input=1_000_000, output=1_000_000, cache_read=1_000_000, cache_write=1_000_000)
+    assert usage.cost(PRICES) == pytest.approx(12.35)
+    assert Usage(1, 2, 3, 4) + Usage(1, 1, 1, 1) == Usage(2, 3, 4, 5)
+
+
+# Caches
+
+
+def test_file_cache_round_trip(tmp_path: Path) -> None:
+    path = tmp_path / "cache" / "synthetic.jsonl"
+    cache = FileCache(path)
+    cache.put(CacheKey("b", "v1", "m"), '{"text": "Grüße"}')
+    cache.put(CacheKey("a", "v1", "m"), "{}")
+    cache.save()
+    lines = path.read_text("utf-8").splitlines()
+    assert ['"a"' in lines[0], '"b"' in lines[1]] == [True, True]  # sorted by key
+    assert "Grüße" in lines[1]  # readable, not escaped
+    assert FileCache(path).get(CacheKey("b", "v1", "m")) == '{"text": "Grüße"}'
+    assert FileCache(tmp_path / "absent.jsonl").get(CacheKey("a", "v1", "m")) is None
+
+
+def test_store_cache_and_cost_log(tmp_path: Path) -> None:
+    with Store.open(tmp_path / "state.sqlite", 1) as store:
+        key = CacheKey("h", "v1", "m")
+        assert store.get(key) is None
+        store.put(key, VALID)
+        assert store.get(key) == VALID
+        assert store.cached_answers() == 1
+        now = dt.datetime(2024, 3, 1, tzinfo=dt.UTC)
+        for outcome in ("invalid", "ok"):
+            store.record(CallRecord("cards", key, Usage(10, 5, 2, 1), 0.5, outcome, now))
+        (totals,) = store.llm_totals()
+    assert (totals.stage, totals.model, totals.requests, totals.failed) == ("cards", "m", 2, 1)
+    assert totals.usage == Usage(20, 10, 4, 2)
+    assert totals.cost == pytest.approx(1.0)
+
+
+# Anthropic adapter
+
+
+class FakeAnthropicMessages:
+    def __init__(self, response: Any) -> None:
+        self.response = response
+        self.calls: list[dict[str, Any]] = []
+
+    def create(self, **kwargs: Any) -> Any:
+        self.calls.append(kwargs)
+        return self.response
+
+    def count_tokens(self, **kwargs: Any) -> Any:
+        self.calls.append(kwargs)
+        return SimpleNamespace(input_tokens=1234)
+
+
+def _anthropic(stop_reason: str = "end_turn") -> tuple[AnthropicProvider, FakeAnthropicMessages]:
+    response = SimpleNamespace(
+        stop_reason=stop_reason,
+        content=[
+            SimpleNamespace(type="thinking", thinking=""),
+            SimpleNamespace(type="text", text=VALID),
+        ],
+        usage=SimpleNamespace(
+            input_tokens=50,
+            output_tokens=20,
+            cache_read_input_tokens=900,
+            cache_creation_input_tokens=None,
+        ),
+    )
+    messages = FakeAnthropicMessages(response)
+    fake = cast(anthropic.Anthropic, SimpleNamespace(messages=messages))
+    return AnthropicProvider("claude-haiku-5-5", effort="low", client=fake), messages
+
+
+def test_anthropic_request_and_usage() -> None:
+    provider, messages = _anthropic()
+    request = Request(
+        instructions="Shared instructions",
+        turns=(Turn("user", "q"), Turn("assistant", "bad"), Turn("user", "fix")),
+        schema={"type": "object"},
+        schema_name="answer",
+        max_output_tokens=777,
+    )
+    completion = provider.complete(request)
+    assert completion == Completion(text=VALID, usage=Usage(50, 20, 900, 0))
+    call = messages.calls[0]
+    assert call["model"] == "claude-haiku-5-5"
+    assert call["max_tokens"] == 777
+    assert call["system"] == [
+        {"type": "text", "text": "Shared instructions", "cache_control": {"type": "ephemeral"}}
+    ]
+    assert [m["role"] for m in call["messages"]] == ["user", "assistant", "user"]
+    assert call["output_config"] == {
+        "format": {"type": "json_schema", "schema": {"type": "object"}},
+        "effort": "low",
+    }
+    assert provider.count_input_tokens(request) == 1234
+    assert "output_config" not in messages.calls[1]
+
+
+def test_anthropic_refusal_and_truncation() -> None:
+    with pytest.raises(RefusalError, match="declined"):
+        _anthropic("refusal")[0].complete(_request())
+    assert _anthropic("max_tokens")[0].complete(_request()).truncated
+
+
+# OpenAI adapter
+
+
+class FakeCompletions:
+    def __init__(self, response: Any) -> None:
+        self.response = response
+        self.calls: list[dict[str, Any]] = []
+
+    def create(self, **kwargs: Any) -> Any:
+        self.calls.append(kwargs)
+        return self.response
+
+
+def _openai(
+    finish: str = "stop", refusal: str | None = None, usage: Any = "default"
+) -> tuple[OpenAIProvider, FakeCompletions]:
+    if usage == "default":
+        usage = SimpleNamespace(
+            prompt_tokens=1000,
+            completion_tokens=30,
+            prompt_tokens_details=SimpleNamespace(cached_tokens=800),
+        )
+    response = SimpleNamespace(
+        choices=[
+            SimpleNamespace(
+                finish_reason=finish, message=SimpleNamespace(content=VALID, refusal=refusal)
+            )
+        ],
+        usage=usage,
+    )
+    completions = FakeCompletions(response)
+    fake = cast(openai.OpenAI, SimpleNamespace(chat=SimpleNamespace(completions=completions)))
+    return OpenAIProvider("gpt-test", client=fake), completions
+
+
+def test_openai_request_and_usage() -> None:
+    provider, completions = _openai()
+    completion = provider.complete(_request(max_output_tokens=55))
+    assert completion == Completion(text=VALID, usage=Usage(input=200, output=30, cache_read=800))
+    call = completions.calls[0]
+    assert call["messages"][0] == {"role": "system", "content": "Extract the question."}
+    assert call["max_completion_tokens"] == 55
+    assert call["response_format"]["json_schema"]["name"] == "answer"
+    # A local estimate: about 2.5 characters per token.
+    assert provider.count_input_tokens(_request()) == round((21 + 15) / 2.5)
+
+
+def test_openai_refusal_truncation_and_missing_usage() -> None:
+    with pytest.raises(RefusalError):
+        _openai(refusal="no")[0].complete(_request())
+    completion = _openai(finish="length", usage=None)[0].complete(_request())
+    assert completion.truncated
+    assert completion.usage == Usage()
+
+
+# Settings and factory
+
+
+def test_llm_settings_defaults_and_round_trip(make_export: ExportFactory) -> None:
+    export = make_export()
+    init_workspace(export)
+    config = open_workspace(export).config
+    assert config.llm == LLMSettings()
+    assert (config.llm.provider, config.llm.model) == ("anthropic", "claude-haiku-5-5")
+    assert config.llm.prices == DEFAULT_LLM_PRICES
+    path = export.parent / "sarafan.toml"
+    custom = LLMSettings(
+        provider="openai",
+        model="local-model",
+        base_url="http://localhost:8080/v1",
+        effort="medium",
+        prices=Prices(input=0, output=0, cache_read=0, cache_write=0),
+    )
+    write_config(path, config.model_copy(update={"llm": custom}))
+    assert load_config(path).llm == custom
+
+
+def test_base_url_only_for_openai() -> None:
+    with pytest.raises(ValueError, match="base_url is only for"):
+        LLMSettings(base_url="http://localhost:8080/v1")
+
+
+def test_factory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    monkeypatch.setenv("OPENAI_API_KEY", "test")
+    assert isinstance(make_provider(LLMSettings()), AnthropicProvider)
+    openai_settings = LLMSettings(provider="openai", model="gpt-test", base_url="http://x/v1")
+    assert isinstance(make_provider(openai_settings), OpenAIProvider)
+    replay = tmp_path / "replay.jsonl"
+    cache = FileCache(replay)
+    cache.put(CacheKey("h", "v1", "fake-model"), VALID)
+    cache.save()
+    with Store.open(tmp_path / "state.sqlite", 1) as store:
+        client = make_client(
+            store,
+            LLMSettings(),
+            stage="cards",
+            mode="replay",
+            replay_file=replay,
+            provider=FakeProvider(),
+        )
+        assert client.ask(_request(), Answer, client.key("h", "v1")).votes == 3
+        live = make_client(store, LLMSettings(), stage="cards", provider=FakeProvider(VALID))
+        live.ask(_request(), Answer, live.key("h2", "v1"))
+        assert store.get(live.key("h2", "v1")) is not None
+
+
+def test_stats_show_llm_totals(make_export: ExportFactory) -> None:
+    export = make_export()
+    init_workspace(export)
+    workspace = open_workspace(export)
+    with workspace.open_store() as store:
+        client = make_client(
+            store, workspace.config.llm, stage="cards", provider=FakeProvider(VALID)
+        )
+        client.ask(_request(), Answer, client.key("h", "v1"))
+    lines = CliRunner().invoke(app, ["stats", str(export)]).output.splitlines()
+    at = lines.index("llm")
+    cost = f"${Usage(input=1000, output=100).cost(DEFAULT_LLM_PRICES):.4f}"
+    assert lines[at + 1 :] == [
+        "  cached answers: 1",
+        "  cards (fake-model): 1 requests (0 failed), tokens in 1000, out 100, "
+        f"cache read 0, cache write 0, {cost}",
+        f"  total cost: {cost}",
+    ]

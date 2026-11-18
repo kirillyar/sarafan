@@ -141,6 +141,9 @@ def test_prefilter_and_stats(make_export: ExportFactory) -> None:
         "    6-10: 0",
         "    11-20: 0",
         "    21+: 0",
+        "llm",
+        "  cached answers: 0",
+        "  total cost: $0.0000",
     ]
 
 

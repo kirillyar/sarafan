@@ -1,0 +1,41 @@
+"""Build the LLM client for a stage from the chat's settings."""
+
+from pathlib import Path
+
+from sarafan.config import LLMSettings
+from sarafan.llm.client import FileCache, LLMClient, Mode, ResponseCache
+from sarafan.llm.providers import AnthropicProvider, OpenAIProvider, Provider
+from sarafan.storage import Store
+
+
+def make_provider(settings: LLMSettings) -> Provider:
+    if settings.provider == "openai":
+        return OpenAIProvider(settings.model, base_url=settings.base_url)
+    return AnthropicProvider(settings.model, effort=settings.effort)
+
+
+def make_client(  # noqa: PLR0913 - mirrors the stage's command-line options
+    store: Store,
+    settings: LLMSettings,
+    *,
+    stage: str,
+    mode: Mode = "live",
+    budget: float | None = None,
+    replay_file: Path | None = None,
+    provider: Provider | None = None,
+) -> LLMClient:
+    """A client that caches answers in the chat's database.
+
+    With `replay_file` (replay mode in CI), answers come from that committed
+    file instead, and nothing is sent to a provider.
+    """
+    cache: ResponseCache = FileCache(replay_file) if replay_file is not None else store
+    return LLMClient(
+        provider or make_provider(settings),
+        settings.prices,
+        cache,
+        store,
+        stage=stage,
+        mode=mode,
+        budget=budget,
+    )

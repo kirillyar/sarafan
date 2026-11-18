@@ -1,0 +1,84 @@
+"""Value types shared by the LLM providers and the client."""
+
+from dataclasses import dataclass
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from sarafan.errors import SarafanError
+
+
+class Prices(BaseModel):
+    """USD per million tokens. Cache writes are the 5-minute TTL price."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    input: float = Field(ge=0)
+    output: float = Field(ge=0)
+    cache_read: float = Field(ge=0)
+    cache_write: float = Field(ge=0)
+
+
+@dataclass(frozen=True)
+class Usage:
+    """Tokens of one request. `input` excludes cached tokens."""
+
+    input: int = 0
+    output: int = 0
+    cache_read: int = 0
+    cache_write: int = 0
+
+    def __add__(self, other: Usage) -> Usage:
+        return Usage(
+            self.input + other.input,
+            self.output + other.output,
+            self.cache_read + other.cache_read,
+            self.cache_write + other.cache_write,
+        )
+
+    def cost(self, prices: Prices) -> float:
+        return (
+            self.input * prices.input
+            + self.output * prices.output
+            + self.cache_read * prices.cache_read
+            + self.cache_write * prices.cache_write
+        ) / 1_000_000
+
+
+@dataclass(frozen=True)
+class Turn:
+    """One message of the conversation after the shared instructions."""
+
+    role: str  # "user" or "assistant"
+    text: str
+
+
+@dataclass(frozen=True)
+class Request:
+    """A request whose answer must match `schema` (a JSON schema).
+
+    `instructions` is the part shared by many requests (instructions, topic
+    list); providers cache it. `turns` carry the per-request content.
+    """
+
+    instructions: str
+    turns: tuple[Turn, ...]
+    schema: dict[str, object]
+    schema_name: str
+    max_output_tokens: int
+
+
+@dataclass(frozen=True)
+class Completion:
+    """Raw answer text of one request and what it used."""
+
+    text: str
+    usage: Usage
+    truncated: bool = False  # stopped at the output token limit
+
+
+class LLMError(SarafanError):
+    """A request could not produce a valid answer."""
+
+
+class RefusalError(LLMError):
+    """The model declined the request."""

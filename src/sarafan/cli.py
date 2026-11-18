@@ -26,6 +26,7 @@ from sarafan.prefilter import (
     run_prefilter,
     topic_stats,
 )
+from sarafan.storage import Store
 from sarafan.workspace import Workspace, config_path_for, init_workspace, open_workspace
 
 app = typer.Typer(
@@ -192,6 +193,21 @@ def stats(export: ExportPath) -> None:
         typer.echo("  sizes (messages: episodes)")
         for label, episodes_of_size in stats.sizes.items():
             typer.echo(f"    {label}: {episodes_of_size}")
+        _echo_llm_totals(store)
+
+
+def _echo_llm_totals(store: Store) -> None:
+    totals = store.llm_totals()
+    typer.echo("llm")
+    typer.echo(f"  cached answers: {store.cached_answers()}")
+    for row in totals:
+        u = row.usage
+        typer.echo(
+            f"  {row.stage} ({row.model}): {row.requests} requests ({row.failed} failed), "
+            f"tokens in {u.input}, out {u.output}, cache read {u.cache_read}, "
+            f"cache write {u.cache_write}, ${row.cost:.4f}"
+        )
+    typer.echo(f"  total cost: ${sum(row.cost for row in totals):.4f}")
 
 
 def _echo_evaluation(result: Evaluation) -> None:

@@ -119,6 +119,32 @@ stays local.
 
 The later stages (`topics`, `cards`, `publish`) are stubs for now.
 
+## LLM settings
+
+The LLM stages (`topics`, `cards`) use the `[llm]` table of `sarafan.toml`:
+
+```toml
+[llm]
+provider = "anthropic"        # or "openai" (also any OpenAI-compatible server)
+model = "claude-haiku-5-5"
+# base_url = "http://localhost:8080/v1"   # openai provider only
+effort = "low"                # Anthropic thinking depth
+
+[llm.prices]                  # USD per million tokens, for cost accounting
+input = 0.1
+output = 0.5
+cache_read = 0.01
+cache_write = 0.125
+```
+
+Keys come only from `ANTHROPIC_API_KEY` / `OPENAI_API_KEY`. Update the prices
+when you change the model. Every answer is validated against a schema on our
+side (an invalid one is retried twice with the error in the prompt) and cached
+in `.sarafan/` by content hash, prompt version and model, so a repeated run
+costs nothing. Network errors and rate limits are retried with backoff. The
+shared part of each prompt is sent for provider-side prompt caching. `sarafan
+stats` shows requests, tokens and cost per stage.
+
 ## Development
 
 ```sh

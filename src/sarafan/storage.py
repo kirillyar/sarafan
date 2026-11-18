@@ -3,14 +3,18 @@
 import datetime as dt
 import json
 import sqlite3
+import time
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Self
 
 from pydantic import TypeAdapter
 
 from sarafan.errors import SarafanError
+from sarafan.llm.client import CacheKey, CallRecord
+from sarafan.llm.types import Usage
 from sarafan.models import (
     Card,
     Episode,
@@ -157,9 +161,49 @@ MIGRATIONS: tuple[str, ...] = (
     ALTER TABLE episodes ADD COLUMN topic_id INTEGER;
     ALTER TABLE episodes ADD COLUMN content_hash TEXT NOT NULL DEFAULT '';
     """,
+    # Version 6: the LLM answer cache and the log of model requests for cost
+    # accounting.
+    """
+    CREATE TABLE llm_cache (
+        chat_id INTEGER NOT NULL,
+        content_hash TEXT NOT NULL,
+        prompt_version TEXT NOT NULL,
+        model TEXT NOT NULL,
+        response TEXT NOT NULL,
+        created INTEGER NOT NULL,
+        PRIMARY KEY (chat_id, content_hash, prompt_version, model)
+    );
+
+    CREATE TABLE llm_calls (
+        chat_id INTEGER NOT NULL,
+        created INTEGER NOT NULL,
+        stage TEXT NOT NULL,
+        content_hash TEXT NOT NULL,
+        prompt_version TEXT NOT NULL,
+        model TEXT NOT NULL,
+        input_tokens INTEGER NOT NULL,
+        output_tokens INTEGER NOT NULL,
+        cache_read_tokens INTEGER NOT NULL,
+        cache_write_tokens INTEGER NOT NULL,
+        cost REAL NOT NULL,
+        outcome TEXT NOT NULL CHECK (outcome IN ('ok', 'invalid', 'truncated'))
+    );
+    CREATE INDEX llm_calls_stage ON llm_calls (chat_id, stage);
+    """,
 )
 
 SCHEMA_VERSION = len(MIGRATIONS)
+
+
+@dataclass(frozen=True)
+class LLMTotals:
+    stage: str
+    model: str
+    requests: int
+    failed: int  # answers that failed validation or were cut off
+    usage: Usage
+    cost: float
+
 
 _int_list = TypeAdapter(list[int])
 _str_list = TypeAdapter(list[str])
@@ -489,6 +533,76 @@ class Store:
         rows = ((self.chat_id, episode_id) for episode_id in episode_ids)
         with self.transaction():
             self.conn.executemany("DELETE FROM episodes WHERE chat_id = ? AND episode_id = ?", rows)
+
+    # LLM cache and cost log (sarafan.llm.client's ResponseCache and CallRecorder)
+
+    def get(self, key: CacheKey) -> str | None:
+        row = self.conn.execute(
+            "SELECT response FROM llm_cache WHERE chat_id = ? AND content_hash = ?"
+            " AND prompt_version = ? AND model = ?",
+            (self.chat_id, key.content_hash, key.prompt_version, key.model),
+        ).fetchone()
+        return None if row is None else str(row[0])
+
+    def put(self, key: CacheKey, response: str) -> None:
+        with self.transaction():
+            self.conn.execute(
+                "INSERT OR REPLACE INTO llm_cache VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    self.chat_id,
+                    key.content_hash,
+                    key.prompt_version,
+                    key.model,
+                    response,
+                    int(time.time()),
+                ),
+            )
+
+    def record(self, call: CallRecord) -> None:
+        with self.transaction():
+            self.conn.execute(
+                "INSERT INTO llm_calls VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    self.chat_id,
+                    _to_unix(call.created),
+                    call.stage,
+                    call.key.content_hash,
+                    call.key.prompt_version,
+                    call.key.model,
+                    call.usage.input,
+                    call.usage.output,
+                    call.usage.cache_read,
+                    call.usage.cache_write,
+                    call.cost,
+                    call.outcome,
+                ),
+            )
+
+    def llm_totals(self) -> list[LLMTotals]:
+        """Requests, tokens and cost per stage and model."""
+        rows = self.conn.execute(
+            "SELECT stage, model, count(*), sum(outcome != 'ok'), sum(input_tokens),"
+            " sum(output_tokens), sum(cache_read_tokens), sum(cache_write_tokens), sum(cost)"
+            " FROM llm_calls WHERE chat_id = ? GROUP BY stage, model ORDER BY stage, model",
+            (self.chat_id,),
+        )
+        return [
+            LLMTotals(
+                stage=r[0],
+                model=r[1],
+                requests=r[2],
+                failed=r[3],
+                usage=Usage(r[4], r[5], r[6], r[7]),
+                cost=r[8],
+            )
+            for r in rows
+        ]
+
+    def cached_answers(self) -> int:
+        (count,) = self.conn.execute(
+            "SELECT count(*) FROM llm_cache WHERE chat_id = ?", (self.chat_id,)
+        ).fetchone()
+        return int(count)
 
     # Cards
 

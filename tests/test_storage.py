@@ -69,6 +69,8 @@ def test_fresh_database_is_migrated(store: Store) -> None:
         "pseudonyms",
         "skipped",
         "topics",
+        "llm_cache",
+        "llm_calls",
     }
 
 
