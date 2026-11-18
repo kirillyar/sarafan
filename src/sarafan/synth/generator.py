@@ -65,6 +65,7 @@ class FactTemplate(BaseModel):
     answer: list[str]
     objections: list[str] = []
     dispute: str = ""
+    confirmations: list[str] = []  # fact-specific; the generic list otherwise
 
 
 class Templates(BaseModel):
@@ -107,9 +108,19 @@ class PlantedFact(BaseModel):
 
 
 class MessageRole(BaseModel):
+    """One message: its role, its conversation and what it really answers.
+
+    `thread_id` groups the messages of one conversation (a fact, an off-topic
+    chat, an argument, or a single noise message). `reply_to` is the true
+    parent whether or not the export carries the reply link; `reply_linked`
+    says whether it does.
+    """
+
     message_id: int
     role: Role
     fact_id: str | None = None
+    thread_id: int
+    reply_to: int | None = None
     reply_linked: bool
 
 
@@ -145,6 +156,7 @@ class Planned:
     reply_linked: bool = True
     extra: dict[str, Any] = field(default_factory=dict)
     message_id: int = 0
+    thread_id: int = 0
 
 
 @dataclass
@@ -205,7 +217,9 @@ class Generator:
         for person, text in zip(reactors[confirming:], fact.objections, strict=True):
             thread.append(self._reply("objection", person, answer, fact, text))
         if question is not None and self.rng.random() < P_THANKS:
-            thread.append(Planned("thanks", asker, self._pick(self.templates.thanks), fact.id))
+            thanks = Planned("thanks", asker, self._pick(self.templates.thanks), fact.id)
+            thanks.reply_to, thanks.reply_linked = answer, False
+            thread.append(thanks)
         return thread
 
     def _reply(
@@ -219,7 +233,9 @@ class Generator:
         reply = Planned(
             role,
             person,
-            text if text is not None else self._pick(self.templates.confirmations),
+            text
+            if text is not None
+            else self._pick(fact.confirmations or self.templates.confirmations),
             fact.id,
             reply_to=target,
             reply_linked=self.rng.random() < P_REACTION_LINKED,
@@ -266,6 +282,9 @@ class Generator:
             threads += [self.chain_thread("argument", lines) for lines in self.templates.arguments]
         threads += [self.single_noise() for _ in range(len(self.templates.facts) * 5)]
         self.rng.shuffle(threads)
+        for thread_id, thread in enumerate(threads):
+            for message in thread:
+                message.thread_id = thread_id
         return self._interleave(threads)
 
     def _interleave(self, threads: list[list[Planned]]) -> list[Planned]:
@@ -283,7 +302,9 @@ class Generator:
         answers = [m for m in result if m.role == "answer"]
         admin = self.people[0]
         pinned = self.rng.choice(answers)
-        result.append(Planned("service", admin, extra={"action": "pin_message", "pin": pinned}))
+        pin = Planned("service", admin, extra={"action": "pin_message", "pin": pinned})
+        pin.thread_id = len(threads)
+        result.append(pin)
         return result
 
 
@@ -418,6 +439,8 @@ def ground_truth(seed: int, plan: list[Planned], templates: Templates) -> Ground
             message_id=m.message_id,
             role=m.role,
             fact_id=m.fact_id,
+            thread_id=m.thread_id,
+            reply_to=m.reply_to.message_id if m.reply_to else None,
             reply_linked=m.reply_to is not None and m.reply_linked,
         )
         for m in plan

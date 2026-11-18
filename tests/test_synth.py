@@ -134,7 +134,7 @@ def test_noise_and_hard_cases_are_present(demo: tuple[dict[str, Any], GroundTrut
     # Deleted accounts and mention entities occur.
     assert any(m.get("from", "") is None for m in export["messages"])
     entity_types = {e["type"] for m in export["messages"] for e in m["text_entities"]}
-    assert {"plain", "link"} <= entity_types
+    assert {"plain", "link", "mention_name"} <= entity_types
 
 
 def test_prefilter_keeps_knowledge_and_drops_noise(tmp_path: Path) -> None:
@@ -164,3 +164,37 @@ def test_command_line(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     truth = json.loads((out / "ground_truth.json").read_text("utf-8"))
     assert truth["seed"] == 42
     assert (out / "result.json").exists()
+
+
+def test_ground_truth_threads(demo: tuple[dict[str, Any], GroundTruth]) -> None:
+    _, truth = demo
+    roles = {m.message_id: m for m in truth.messages}
+    threads: dict[int, set[str | None]] = {}
+    for message in truth.messages:
+        threads.setdefault(message.thread_id, set()).add(message.fact_id)
+        if message.reply_to is not None:
+            parent = roles[message.reply_to]
+            assert parent.message_id < message.message_id
+            assert parent.thread_id == message.thread_id
+        else:
+            assert not message.reply_linked
+    # A thread holds one fact at most, and every fact has its own thread.
+    assert all(len(facts) == 1 for facts in threads.values())
+    fact_threads = [t for t, facts in threads.items() if facts != {None}]
+    assert len(fact_threads) == len(truth.facts)
+    unlinked = [m for m in truth.messages if m.reply_to is not None and not m.reply_linked]
+    assert any(m.role in {"offtopic", "argument"} for m in unlinked)
+
+
+def test_no_display_name_survives_prefilter(tmp_path: Path) -> None:
+    export_path, _ = write(42, tmp_path)
+    export = json.loads(export_path.read_text("utf-8"))
+    names = {m["from"] for m in export["messages"] if m.get("from")}
+    init_workspace(export_path)
+    workspace = open_workspace(export_path)
+    run_prefilter(workspace)
+    with workspace.open_store() as store:
+        stored = store.load_messages()
+    assert stored
+    for message in stored:
+        assert not any(name in message.text or name == message.author for name in names)
