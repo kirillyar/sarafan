@@ -152,16 +152,16 @@ itself. Episodes stay in the code as the measured baseline.
 
 ### 11a. Card prompt fix (after task 19, from the real 1% samples)
 
-- [ ] Answers in the wrong language (a tenth to a fifth of cards had a
+- [x] Answers in the wrong language (a tenth to a fifth of cards had a
   mostly Latin `answer` in a non-Latin chat): fix the prompt (no English
   phrasing examples) and add a validation check like the one for names. A
   text field whose dominant script differs from the unit's script fails
   validation and is retried; a field counts only with at least 20 letters,
   more than half of them in the other script (brand names and codes stay
   allowed). The eval uses the same function.
-- [ ] The kind of a validation failure (language, names, dispute, schema) is
+- [x] The kind of a validation failure (language, names, dispute, schema) is
   recorded with the `invalid` call: migration v10, existing rows kept.
-- [ ] `cards --sample` also prints wrong-language cards per field, cards per
+- [x] `cards --sample` also prints wrong-language cards per field, cards per
   window, and pairs of cards from one unit whose message sets overlap by
   Jaccard >= 0.5.
 - [ ] One window gave the same content as both `experience` and `qa`; volume

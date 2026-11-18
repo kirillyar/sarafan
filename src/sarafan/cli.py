@@ -11,7 +11,13 @@ from typing import Annotated
 
 import typer
 
-from sarafan.cards import CARD_TOKEN_LIMIT, extract_cards, merged_cards, request_hash
+from sarafan.cards import (
+    CARD_TOKEN_LIMIT,
+    TEXT_FIELDS,
+    extract_cards,
+    merged_cards,
+    request_hash,
+)
 from sarafan.cards import PROMPT_VERSION as CARDS_PROMPT_VERSION
 from sarafan.cards import SAMPLE_FILE_NAME as CARDS_SAMPLE_FILE
 from sarafan.cards import write_sample as write_cards_sample
@@ -404,6 +410,15 @@ def cards(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
         f"card candidates: {run.candidates}, over {CARD_TOKEN_LIMIT} tokens: {run.over_limit}, "
         f"anchored in context (dropped): {run.rejections.context_anchor}"
     )
+    per_unit = run.candidates / done if done else 0.0
+    languages = ", ".join(f"{name} {run.wrong_language[name]}" for name in TEXT_FIELDS)
+    typer.echo(
+        f"cards per {unit[:-1]}: {per_unit:.1f}; wrong language: {languages}; "
+        f"pairs relying on the same messages: {run.overlapping}"
+    )
+    if summary.invalid_kinds:
+        kinds = ", ".join(f"{k} {n}" for k, n in summary.invalid_kinds.most_common())
+        typer.echo(f"invalid answers (asked again): {kinds}")
     typer.echo(f"cards after merging overlaps: {merged}")
     if share is not None:
         _echo_projection(summary.cost, run.extracted, run.units)

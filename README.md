@@ -197,8 +197,10 @@ or model also send every window again, so after adding a topic to
 again, its old cards are left out of the merged set.
 
 `--sample 1%` takes a seeded random 1% of the windows (`--seed`), prints
-tokens, cost, the share of windows without cards, cards over 400 tokens and
-the projected cost of a full run, and writes each window with its cards or
+tokens, cost, the share of windows without cards, cards over 400 tokens,
+cards per window, card fields still in another script, pairs of cards of one
+window relying on mostly the same messages (likely duplicates), invalid
+answers by kind and the projected cost of a full run, and writes each window with its cards or
 reason to `.sarafan/cards_sample.txt` for review (real chat text, local
 only). Rerunning the same sample sends nothing new and reports and writes
 the stored results again. Windows are sent `[llm] concurrency` at a time (8 by default),

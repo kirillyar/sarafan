@@ -9,6 +9,7 @@ anchor are merged deterministically, and every candidate stays stored.
 """
 
 import hashlib
+import itertools
 import random
 import re
 import unicodedata
@@ -43,6 +44,9 @@ TEXT_FIELDS = ("question", "answer", "conditions", "dispute")
 # A text field is checked for its language only from this many letters on:
 # short fields are often a brand name or a code in Latin script.
 LANGUAGE_MIN_LETTERS = 20
+# Two cards of one unit relying on this share of the same messages are
+# reported as a likely duplicate.
+OVERLAP_SHARE = 0.5
 
 
 # What the model returns. Numeric bounds and text rules are checked here
@@ -355,6 +359,10 @@ class CardsRun:
     failed: int = 0
     candidates: int = 0
     over_limit: int = 0  # candidate cards above CARD_TOKEN_LIMIT
+    # Text fields mostly in another script than their unit (the check sends
+    # these back, so only fields that slipped through by length remain).
+    wrong_language: Counter[str] = field(default_factory=Counter)
+    overlapping: int = 0  # pairs of cards of one unit relying on mostly the same messages
     rejections: Rejections = field(default_factory=Rejections)  # this run only
     estimated_cost: float | None = None  # dry run only
     stopped: str = ""  # why the run stopped early, if it did
@@ -501,15 +509,32 @@ def _tally(
     sized: list[tuple[Card, int]],
     reason: str,
 ) -> None:
-    run.candidates += len(sized)
+    rendered = render_unit(unit, messages)
+    cards = [card for card, _ in sized]
+    run.candidates += len(cards)
     run.over_limit += sum(tokens > CARD_TOKEN_LIMIT for _, tokens in sized)
-    if sized:
+    run.wrong_language.update(
+        name
+        for card in cards
+        for name in TEXT_FIELDS
+        if foreign_script(getattr(card, name), rendered.script) is not None
+    )
+    run.overlapping += sum(
+        overlap(a.message_ids, b.message_ids) >= OVERLAP_SHARE
+        for a, b in itertools.combinations(cards, 2)
+    )
+    if cards:
         run.with_cards += 1
     else:
         run.empty += 1
     if run.sampling:
-        cards = [card for card, _ in sized]
-        run.samples.append((unit, render_unit(unit, messages), cards, reason))
+        run.samples.append((unit, rendered, cards, reason))
+
+
+def overlap(first: list[int], second: list[int]) -> float:
+    """Jaccard similarity of two sets of message ids."""
+    a, b = set(first), set(second)
+    return len(a & b) / len(a | b) if a | b else 0.0
 
 
 def merged_cards(store: Store, kind: UnitKind, fingerprint: str) -> list[CardCandidate]:

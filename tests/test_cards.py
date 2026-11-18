@@ -18,8 +18,10 @@ from sarafan.cards import (
     PROMPT_VERSION,
     SAMPLE_FILE_NAME,
     CardDraft,
+    CardsRun,
     Rejections,
     UnitAnswer,
+    _tally,
     card_request,
     card_tokens,
     dominant_script,
@@ -28,6 +30,7 @@ from sarafan.cards import (
     instructions,
     merge_candidates,
     merged_cards,
+    overlap,
     render_unit,
     request_hash,
     to_cards,
@@ -533,6 +536,39 @@ def test_an_answer_in_english_is_asked_again(make_export: ExportFactory) -> None
     assert client.summary.invalid_kinds == {"card_language": 2}  # one per window
     assert {c.card.answer for c in merged} == {RUSSIAN}
     assert run.with_cards == 2
+    assert run.wrong_language == {}
+
+
+def test_cards_command_reports_language_retries(
+    make_export: ExportFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("sarafan.llm.factory.make_provider", lambda settings: DriftingProvider())
+    chat = [said(i, RUSSIAN + ("?" if i % 10 == 1 else "")) for i in range(1, 31)]
+    workspace = _workspace(make_export, chat)
+    result = CliRunner().invoke(app, ["cards", str(workspace.export)])
+    assert result.exit_code == 0, result.output
+    assert "invalid answers (asked again): card_language 2" in result.output
+
+
+def test_tally_counts_wrong_language_and_overlapping_cards() -> None:
+    unit = ReadUnit("windows", "1-3", (1, 2, 3), (), "h")
+    messages = {i: msg(i, RUSSIAN) for i in (1, 2, 3)}
+    rendered = render_unit(unit, messages)
+    qa = to_cards(
+        UnitAnswer(cards=[draft(anchor=1, messages=[2, 3])], reason=""),
+        rendered,
+        messages,
+        _config(),
+        Rejections(),
+    )[0]
+    english = qa.model_copy(update={"answer": ENGLISH, "kind": "experience"})
+    elsewhere = qa.model_copy(update={"message_ids": [1]})
+    run = CardsRun(units=1, selected=1)
+    _tally(run, unit, messages, [(qa, 50), (english, 50), (elsewhere, 50)], "")
+    assert run.wrong_language == {"answer": 1}
+    assert run.overlapping == 1  # qa and its english copy; [1] shares a third with them
+    assert overlap([1, 2], [2, 3]) == pytest.approx(1 / 3)
+    assert overlap([], []) == 0.0
 
 
 def test_full_run_forgets_vanished_units(make_export: ExportFactory) -> None:
@@ -606,6 +642,10 @@ def test_cards_command(make_export: ExportFactory, monkeypatch: pytest.MonkeyPat
     full = runner.invoke(app, ["cards", export])
     assert full.exit_code == 0, full.output
     assert "cards after merging overlaps: 10" in full.output
+    assert (
+        "cards per window: 2.0; wrong language: question 0, answer 0, conditions 0, "
+        "dispute 0; pairs relying on the same messages: 0"
+    ) in full.output
     stats = runner.invoke(app, ["stats", export]).output
     assert "  windows done: 9, with cards: 9, without: 0, failed: 0" in stats
     assert "  out of date by content: 0" in stats
