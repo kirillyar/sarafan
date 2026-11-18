@@ -186,7 +186,7 @@ MIGRATIONS: tuple[str, ...] = (
         cache_read_tokens INTEGER NOT NULL,
         cache_write_tokens INTEGER NOT NULL,
         cost REAL NOT NULL,
-        outcome TEXT NOT NULL CHECK (outcome IN ('ok', 'invalid', 'truncated'))
+        outcome TEXT NOT NULL CHECK (outcome IN ('ok', 'invalid', 'truncated', 'refused'))
     );
     CREATE INDEX llm_calls_stage ON llm_calls (chat_id, stage);
     """,
@@ -200,7 +200,7 @@ class LLMTotals:
     stage: str
     model: str
     requests: int
-    failed: int  # answers that failed validation or were cut off
+    failed: int  # answers that failed validation, were cut off or were refused
     usage: Usage
     cost: float
 

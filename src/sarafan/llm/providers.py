@@ -13,7 +13,7 @@ from anthropic.types import MessageParam, OutputConfigParam, TextBlockParam
 from openai.types.chat import ChatCompletionMessageParam
 from openai.types.shared_params import ResponseFormatJSONSchema
 
-from sarafan.llm.types import Completion, RefusalError, Request, Usage
+from sarafan.llm.types import Completion, Request, Usage
 
 MAX_RETRIES = 6  # SDK retries with backoff for 408/409/429/5xx and network errors
 
@@ -74,20 +74,17 @@ class AnthropicProvider:
             messages=self._messages(request),
             output_config=output_config,
         )
-        if response.stop_reason == "refusal":
-            raise RefusalError(f"{self.model} declined the request")
-        text = "".join(block.text for block in response.content if block.type == "text")
-        usage = response.usage
-        return Completion(
-            text=text,
-            usage=Usage(
-                input=usage.input_tokens,
-                output=usage.output_tokens,
-                cache_read=usage.cache_read_input_tokens or 0,
-                cache_write=usage.cache_creation_input_tokens or 0,
-            ),
-            truncated=response.stop_reason == "max_tokens",
+        usage = Usage(
+            input=response.usage.input_tokens,
+            output=response.usage.output_tokens,
+            cache_read=response.usage.cache_read_input_tokens or 0,
+            cache_write=response.usage.cache_creation_input_tokens or 0,
         )
+        # Checked before the content is read: a refusal is billed but has no answer.
+        if response.stop_reason == "refusal":
+            return Completion(text="", usage=usage, refused=True)
+        text = "".join(block.text for block in response.content if block.type == "text")
+        return Completion(text=text, usage=usage, truncated=response.stop_reason == "max_tokens")
 
     def count_input_tokens(self, request: Request) -> int:
         result = self._client.messages.count_tokens(
@@ -126,18 +123,19 @@ class OpenAIProvider:
             max_completion_tokens=request.max_output_tokens,
             response_format=response_format,
         )
-        choice = response.choices[0]
-        if choice.message.refusal:
-            raise RefusalError(f"{self.model} declined the request")
         usage = response.usage
         prompt = output = cached = 0
         if usage is not None:
             prompt, output = usage.prompt_tokens, usage.completion_tokens
             if usage.prompt_tokens_details is not None:
                 cached = usage.prompt_tokens_details.cached_tokens or 0
+        tokens = Usage(input=prompt - cached, output=output, cache_read=cached)
+        choice = response.choices[0]
+        if choice.message.refusal:
+            return Completion(text="", usage=tokens, refused=True)
         return Completion(
             text=choice.message.content or "",
-            usage=Usage(input=prompt - cached, output=output, cache_read=cached),
+            usage=tokens,
             truncated=choice.finish_reason == "length",
         )
 

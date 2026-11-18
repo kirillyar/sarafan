@@ -13,6 +13,7 @@ from typer.testing import CliRunner
 
 from sarafan.cli import app
 from sarafan.config import DEFAULT_LLM_PRICES, LLMSettings, load_config, write_config
+from sarafan.llm.check import INSTRUCTIONS
 from sarafan.llm.client import (
     BudgetExceeded,
     CacheKey,
@@ -132,6 +133,17 @@ def test_gives_up_after_three_attempts() -> None:
         client.ask(_request(), Answer, client.key("h", "v1"))
     assert [c.outcome for c in recorder.calls] == ["invalid", "invalid", "truncated"]
     assert provider.requests[2].turns[3].text == "(empty)"
+    assert cache.entries == {}
+
+
+def test_refusal_is_recorded_and_not_retried() -> None:
+    refusal = Completion(text="", usage=Usage(input=1000, output=5), refused=True)
+    provider = FakeProvider(refusal, VALID)
+    client, cache, recorder = _client(provider)
+    with pytest.raises(RefusalError, match="fake-model declined"):
+        client.ask(_request(), Answer, client.key("h", "v1"))
+    assert len(provider.requests) == 1  # no validation retry
+    assert [(c.outcome, c.usage.output) for c in recorder.calls] == [("refused", 5)]
     assert cache.entries == {}
 
 
@@ -266,8 +278,9 @@ def test_anthropic_request_and_usage() -> None:
 
 
 def test_anthropic_refusal_and_truncation() -> None:
-    with pytest.raises(RefusalError, match="declined"):
-        _anthropic("refusal")[0].complete(_request())
+    refused = _anthropic("refusal")[0].complete(_request())
+    # The text block is ignored on a refusal; the billed tokens are kept.
+    assert refused == Completion(text="", usage=Usage(50, 20, 900, 0), refused=True)
     assert _anthropic("max_tokens")[0].complete(_request()).truncated
 
 
@@ -319,8 +332,8 @@ def test_openai_request_and_usage() -> None:
 
 
 def test_openai_refusal_truncation_and_missing_usage() -> None:
-    with pytest.raises(RefusalError):
-        _openai(refusal="no")[0].complete(_request())
+    refused = _openai(refusal="no")[0].complete(_request())
+    assert (refused.refused, refused.text, refused.usage.output) == (True, "", 30)
     completion = _openai(finish="length", usage=None)[0].complete(_request())
     assert completion.truncated
     assert completion.usage == Usage()
@@ -356,7 +369,9 @@ def test_base_url_only_for_openai() -> None:
 def test_factory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
     monkeypatch.setenv("OPENAI_API_KEY", "test")
-    assert isinstance(make_provider(LLMSettings()), AnthropicProvider)
+    default = make_provider(LLMSettings())
+    assert isinstance(default, AnthropicProvider)
+    assert default.effort == "low"  # explicit: the model's own default is medium
     openai_settings = LLMSettings(provider="openai", model="gpt-test", base_url="http://x/v1")
     assert isinstance(make_provider(openai_settings), OpenAIProvider)
     replay = tmp_path / "replay.jsonl"
@@ -396,3 +411,86 @@ def test_stats_show_llm_totals(make_export: ExportFactory) -> None:
         f"cache read 0, cache write 0, {cost}",
         f"  total cost: {cost}",
     ]
+
+
+# llm-check (a live command; here with a fake provider)
+
+
+class CheckProvider:
+    model = "fake-model"
+
+    def __init__(self, answer: str, cache_read: int = 600, refuse: bool = False) -> None:
+        self.answer, self.cache_read, self.refuse, self.calls = answer, cache_read, refuse, 0
+
+    def complete(self, request: Request) -> Completion:
+        self.calls += 1
+        first = self.calls == 1
+        usage = Usage(
+            input=40,
+            output=12,
+            cache_read=0 if first else self.cache_read,
+            cache_write=650 if first else 0,
+        )
+        return Completion(text=self.answer, usage=usage, refused=self.refuse)
+
+    def count_input_tokens(self, request: Request) -> int:
+        return 0
+
+
+def _run_check(
+    monkeypatch: pytest.MonkeyPatch, provider: Any, args: list[str] | None = None
+) -> Any:
+    monkeypatch.setattr("sarafan.llm.check.make_provider", lambda settings: provider)
+    return CliRunner().invoke(app, ["llm-check", *(args or [])])
+
+
+def test_llm_check_reports_both_calls(monkeypatch: pytest.MonkeyPatch) -> None:
+    result = _run_check(monkeypatch, CheckProvider('{"ok": true, "word": "sarafan"}'))
+    assert result.exit_code == 0, result.output
+    lines = result.output.splitlines()
+    assert lines[0] == "model: claude-haiku-5-5 (anthropic, effort low)"
+    assert lines[1].startswith("call 1: valid, tokens in 40, out 12, cache read 0, cache write 650")
+    assert lines[2].startswith("call 2: valid, tokens in 40, out 12, cache read 600, cache write 0")
+    assert lines[3] == "prompt caching: works"
+
+
+def test_llm_check_flags_problems(monkeypatch: pytest.MonkeyPatch) -> None:
+    no_cache = _run_check(
+        monkeypatch, CheckProvider('{"ok": true, "word": "sarafan"}', cache_read=0)
+    )
+    assert no_cache.exit_code == 0
+    assert "prompt caching: no cache read on the repeated call" in no_cache.output
+    invalid = _run_check(monkeypatch, CheckProvider('{"ok": true}'))
+    assert invalid.exit_code == 1
+    assert "call 1: invalid" in invalid.output
+    refused = _run_check(monkeypatch, CheckProvider("", refuse=True))
+    assert refused.exit_code == 1
+    assert "call 1: refused" in refused.output
+
+
+def test_llm_check_reports_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Broken(CheckProvider):
+        def complete(self, request: Request) -> Completion:
+            raise anthropic.APIConnectionError(request=None)  # type: ignore[arg-type]
+
+    result = _run_check(monkeypatch, Broken(""))
+    assert result.exit_code == 1
+    assert "error: APIConnectionError" in result.output
+
+
+def test_llm_check_uses_the_chat_settings(
+    monkeypatch: pytest.MonkeyPatch, make_export: ExportFactory
+) -> None:
+    export = make_export()
+    init_workspace(export)
+    path = export.parent / "sarafan.toml"
+    config = load_config(path)
+    write_config(path, config.model_copy(update={"llm": LLMSettings(effort="medium")}))
+    provider = CheckProvider('{"ok": true, "word": "sarafan"}')
+    result = _run_check(monkeypatch, provider, [str(export)])
+    assert "effort medium" in result.output.splitlines()[0]
+
+
+def test_check_prefix_is_long_enough_to_cache() -> None:
+    # At roughly 4 characters per English token, well above 512 tokens.
+    assert len(INSTRUCTIONS) > 4 * 512 * 1.5

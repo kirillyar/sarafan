@@ -74,6 +74,7 @@ class Completion:
     text: str
     usage: Usage
     truncated: bool = False  # stopped at the output token limit
+    refused: bool = False  # the model declined; the text must not be used
 
 
 class LLMError(SarafanError):

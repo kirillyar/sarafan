@@ -16,11 +16,12 @@ from pydantic import BaseModel, ValidationError
 
 from sarafan.errors import SarafanError
 from sarafan.llm.providers import Provider
-from sarafan.llm.types import LLMError, Prices, Request, Turn, Usage
+from sarafan.llm.types import LLMError, Prices, RefusalError, Request, Turn, Usage
 
 MAX_ATTEMPTS = 3  # the first answer plus two retries with the validation error
 
 Mode = Literal["live", "replay"]
+Outcome = Literal["ok", "invalid", "truncated", "refused"]
 
 
 @dataclass(frozen=True, order=True)
@@ -44,7 +45,7 @@ class CallRecord:
     key: CacheKey
     usage: Usage
     cost: float
-    outcome: Literal["ok", "invalid", "truncated"]
+    outcome: Outcome
     created: dt.datetime
 
 
@@ -111,6 +112,10 @@ class LLMClient:
                     "finished answers are kept"
                 )
             completion = self.provider.complete(attempt_request)
+            if completion.refused:
+                # A distinct result, never retried as a validation failure.
+                self._account(key, completion.usage, "refused")
+                raise RefusalError(f"{self.provider.model} declined the request for {key}")
             try:
                 parsed = answer.model_validate_json(completion.text)
             except ValidationError as exc:
@@ -152,9 +157,7 @@ class LLMClient:
         self.summary.estimated_cost += cost
         return cost
 
-    def _account(
-        self, key: CacheKey, usage: Usage, outcome: Literal["ok", "invalid", "truncated"]
-    ) -> None:
+    def _account(self, key: CacheKey, usage: Usage, outcome: Outcome) -> None:
         cost = usage.cost(self.prices)
         self.summary.requests += 1
         self.summary.usage = self.summary.usage + usage

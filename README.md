@@ -143,7 +143,13 @@ side (an invalid one is retried twice with the error in the prompt) and cached
 in `.sarafan/` by content hash, prompt version and model, so a repeated run
 costs nothing. Network errors and rate limits are retried with backoff. The
 shared part of each prompt is sent for provider-side prompt caching. `sarafan
-stats` shows requests, tokens and cost per stage.
+stats` shows requests, tokens (including cache reads and writes) and cost per
+stage.
+
+To check the settings and the key against the real provider, run
+`uv run sarafan llm-check [path/to/result.json]`: it sends one tiny request
+twice (a fraction of a cent) and prints the tokens, cache reads and cost of
+each call. A cache read on the second call shows prompt caching works.
 
 ## Development
 

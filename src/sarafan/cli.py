@@ -9,6 +9,7 @@ from typing import Annotated
 
 import typer
 
+from sarafan.config import LLMSettings
 from sarafan.episodes import (
     AssemblyParams,
     Evaluation,
@@ -18,6 +19,7 @@ from sarafan.episodes import (
     write_sample,
 )
 from sarafan.errors import SarafanError
+from sarafan.llm.check import run_check
 from sarafan.prefilter import (
     FEW_WORDS,
     PrefilterStats,
@@ -250,3 +252,32 @@ def _echo_prefilter_stats(stats: PrefilterStats, indent: str = "") -> None:
         typer.echo(f"{indent}bot candidates (add ids to `bots` in sarafan.toml):")
         for from_id, name, count in stats.bot_candidates:
             typer.echo(f"{indent}  {from_id}  {name}  {count} messages")
+
+
+@app.command("llm-check")
+def llm_check(
+    export: Annotated[
+        Path | None,
+        typer.Argument(help="Export whose sarafan.toml [llm] settings to use [default: defaults]."),
+    ] = None,
+) -> None:
+    """Send one tiny request twice to the real provider (costs a fraction of a cent)."""
+    settings = _open(export).config.llm if export is not None else LLMSettings()
+    try:
+        results = run_check(settings)
+    except Exception as exc:  # any SDK error: show it, not a traceback
+        raise _fail(f"{type(exc).__name__}: {exc}") from exc
+    typer.echo(f"model: {settings.model} ({settings.provider}, effort {settings.effort})")
+    for number, result in enumerate(results, start=1):
+        u = result.completion.usage
+        status = "refused" if result.completion.refused else "valid" if result.valid else "invalid"
+        typer.echo(
+            f"call {number}: {status}, tokens in {u.input}, out {u.output}, "
+            f"cache read {u.cache_read}, cache write {u.cache_write}, ${result.cost:.6f}"
+        )
+    cached = results[-1].completion.usage.cache_read > 0
+    typer.echo(
+        "prompt caching: works" if cached else "prompt caching: no cache read on the repeated call"
+    )
+    if not all(r.valid for r in results):
+        raise typer.Exit(code=1)
