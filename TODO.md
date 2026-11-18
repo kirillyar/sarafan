@@ -79,34 +79,34 @@ itself. Episodes stay in the code as the measured baseline.
 
 ### 10a. Windows
 
-- [ ] `sarafan windows` cuts kept messages into overlapping windows and stores
+- [x] `sarafan windows` cuts kept messages into overlapping windows and stores
   them; no LLM. Windows are built per stream: each forum topic is a stream,
   messages without a topic (and with an unknown one) form one more.
-- [ ] A window is 60 consecutive messages of a stream, the next one starts 40
+- [x] A window is 60 consecutive messages of a stream, the next one starts 40
   messages later (overlap 20); both values in `sarafan.toml`. Windows are
   anchored at fixed positions from the start of the stream, so a newer export
   changes only the last window of a stream and adds new ones.
-- [ ] Context is the reply thread in both directions. For a window message
+- [x] Context is the reply thread in both directions. For a window message
   whose reply target lies outside the window, the target is attached
   (following the chain up to two steps). Linked replies to window messages
   that lie outside the window are attached too, however late, so a question
   sees all its linked answers. At most 30 context messages per window,
   nearest in time first; dropped messages are skipped; context messages are
   marked as such.
-- [ ] A window over the token limit (setting, default 12,000 input tokens) is
+- [x] A window over the token limit (setting, default 12,000 input tokens) is
   split in half, recursively.
-- [ ] Stored per window: stream, first and last message id, message ids,
+- [x] Stored per window: stream, first and last message id, message ids,
   context message ids, content hash (texts, reply links, context) as the LLM
   cache key.
-- [ ] `sarafan windows --evaluate` (counts only, stores nothing): share of
+- [x] `sarafan windows --evaluate` (counts only, stores nothing): share of
   linked replies whose target is in the same window or its context; the same
   with the links of a seeded 10% of replies hidden (target must be inside the
   window itself); window count, total tokens to send, overlap factor. On the
   synthetic chat: share of facts whose question and answer share a window.
-- [ ] `sarafan topics` samples windows instead of episodes.
-- [ ] `sarafan stats` shows window counts; the episodes stage stays available
+- [x] `sarafan topics` samples windows instead of episodes.
+- [x] `sarafan stats` shows window counts; the episodes stage stays available
   but is no longer required by later stages.
-- [ ] Report the `--evaluate` numbers for both real chats next to the episode
+- [x] Report the `--evaluate` numbers for both real chats next to the episode
   numbers.
 
 ### 11. Card prompt and 1% sample
