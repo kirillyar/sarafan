@@ -185,7 +185,10 @@ another window holds it. When overlapping windows give a card for the same
 anchor, the one relying on more messages wins, ties going to the earlier
 window; all candidates stay stored. Results are kept per window and prompt
 version, so a rerun only sends new or changed windows (and retries failed
-ones); a new prompt version starts afresh.
+ones); a new prompt version starts afresh. Changed topics, chat description
+or model also send every window again, so after adding a topic to
+`sarafan.toml` a rerun sorts the cards into it; until a window is sent
+again, its old cards are left out of the merged set.
 
 `--sample 1%` takes a seeded random 1% of the windows (`--seed`), prints
 tokens, cost, the share of windows without cards, cards over 400 tokens and

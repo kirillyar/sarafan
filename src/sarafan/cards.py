@@ -8,12 +8,13 @@ an experience report); overlapping windows that produce a card for the same
 anchor are merged deterministically, and every candidate stays stored.
 """
 
+import hashlib
 import random
 import re
 import unicodedata
 from collections import Counter
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal, Self
 
@@ -24,7 +25,7 @@ from sarafan.llm.client import BudgetExceeded, LLMClient
 from sarafan.llm.providers import ProviderError
 from sarafan.llm.types import LLMError, Request, Turn
 from sarafan.models import OTHER_TOPIC, Card, StoredMessage
-from sarafan.storage import CardCandidate, Store
+from sarafan.storage import CardCandidate, Store, UnitResult
 from sarafan.units import ReadUnit, UnitKind, load_units
 from sarafan.windows import estimate_tokens
 
@@ -182,6 +183,17 @@ def card_request(config: ChatConfig, rendered: RenderedUnit) -> Request:
     )
 
 
+def request_hash(client: LLMClient, config: ChatConfig) -> str:
+    """What shapes a unit's answer besides the unit itself.
+
+    Instructions (with the topic list and chat description), schema, model
+    and provider options: a stored result is reused only while this matches.
+    """
+    template = replace(card_request(config, RenderedUnit("", {}, frozenset(), None)), turns=())
+    key = client.full_key(template, client.key("", ""))
+    return hashlib.sha256(f"{key.model}\n{key.request_hash}".encode()).hexdigest()
+
+
 # From drafts to cards
 
 
@@ -305,8 +317,9 @@ def extract_cards(  # noqa: PLR0913 - one stage run with its options
 ) -> CardsRun:
     """Extract cards from every unit (or a seeded random share of them).
 
-    A unit whose stored result matches its content hash and the prompt
-    version is not sent again; failed units are retried. A full run also
+    A unit whose stored result matches its content hash, the prompt version
+    and the request hash (topics, model) is not sent again; failed units are
+    retried. A full run also
     forgets results of units that no longer exist.
     """
     kind: UnitKind = config.unit
@@ -319,12 +332,13 @@ def extract_cards(  # noqa: PLR0913 - one stage run with its options
         )
     messages = {m.message_id: m for m in store.load_messages()}
     results = store.load_unit_results(kind, PROMPT_VERSION)
+    fingerprint = request_hash(client, config)
     run = CardsRun(units=len(units), selected=len(selected))
     if dry_run:
         run.estimated_cost = 0.0
     for unit in selected:
         stored = results.get(unit.unit_id)
-        if stored and stored.content_hash == unit.content_hash and stored.status != "failed":
+        if stored and stored.status != "failed" and _up_to_date(stored, unit, fingerprint):
             run.reused += 1
             continue
         rendered = render_unit(unit, messages)
@@ -346,6 +360,7 @@ def extract_cards(  # noqa: PLR0913 - one stage run with its options
                 unit.unit_id,
                 prompt_version=PROMPT_VERSION,
                 content_hash=unit.content_hash,
+                request_hash=fingerprint,
                 status="failed",
                 reason=str(exc),
             )
@@ -365,6 +380,7 @@ def extract_cards(  # noqa: PLR0913 - one stage run with its options
             unit.unit_id,
             prompt_version=PROMPT_VERSION,
             content_hash=unit.content_hash,
+            request_hash=fingerprint,
             status="cards" if cards else "empty",
             reason=reason,
             cards=sized,
@@ -377,9 +393,26 @@ def extract_cards(  # noqa: PLR0913 - one stage run with its options
     return run
 
 
-def merged_cards(store: Store, kind: UnitKind) -> list[CardCandidate]:
-    """The current cards: one per anchor across the current units."""
-    order = {u.unit_id: u.order for u in load_units(store, kind)}
+def _up_to_date(stored: UnitResult | None, unit: ReadUnit, fingerprint: str) -> bool:
+    return (
+        stored is not None
+        and stored.content_hash == unit.content_hash
+        and stored.request_hash == fingerprint
+    )
+
+
+def merged_cards(store: Store, kind: UnitKind, fingerprint: str) -> list[CardCandidate]:
+    """The current cards: one per anchor across the current units.
+
+    Units whose stored result is out of date (changed content, topics or
+    model, not yet extracted again) contribute nothing.
+    """
+    results = store.load_unit_results(kind, PROMPT_VERSION)
+    order = {
+        u.unit_id: u.order
+        for u in load_units(store, kind)
+        if _up_to_date(results.get(u.unit_id), u, fingerprint)
+    }
     return merge_candidates(store.load_candidates(kind, PROMPT_VERSION), order)
 
 

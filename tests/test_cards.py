@@ -24,6 +24,7 @@ from sarafan.cards import (
     merge_candidates,
     merged_cards,
     render_unit,
+    request_hash,
     to_cards,
 )
 from sarafan.cli import app
@@ -284,7 +285,7 @@ def _extract(workspace: Workspace, provider: CardProvider, **options: Any) -> An
             provider, PRICES, store, store, stage="cards", budget=options.pop("budget", None)
         )
         run = extract_cards(store, client, workspace.config, **options)
-        merged = merged_cards(store, workspace.config.unit)
+        merged = merged_cards(store, workspace.config.unit, request_hash(client, workspace.config))
         results = store.load_unit_results(workspace.config.unit, 1)
     return run, merged, results, client
 
@@ -340,6 +341,28 @@ def test_sample_dry_run_and_budget(make_export: ExportFactory) -> None:
     stopped, _, results, _ = _extract(workspace, CardProvider(), budget=0.0015)
     assert "budget" in stopped.stopped
     assert 0 < len(results) < 9  # finished units are kept
+
+
+def _set_topics(workspace: Workspace, *titles: str) -> Workspace:
+    path = workspace.export.parent / "sarafan.toml"
+    topics = [TopicSpec(title=t) for t in titles]
+    write_config(path, load_config(path).model_copy(update={"topics": topics}))
+    return open_workspace(workspace.export)
+
+
+def test_changed_topics_extract_again(make_export: ExportFactory) -> None:
+    workspace = _workspace(make_export)
+    _extract(workspace, CardProvider())
+    renamed = _set_topics(workspace, "Brakes")
+    # Until a unit is extracted again, its old cards are out of date.
+    sample, merged, _, _ = _extract(renamed, CardProvider(), sample=0.3, seed=7)
+    assert (sample.extracted, sample.reused) == (3, 0)
+    assert {c.unit_id for c in merged} <= {u.unit_id for u, *_ in sample.samples}
+    assert {(c.card.topic, c.card.suggested_topic) for c in merged} == {(OTHER_TOPIC, "engine")}
+    full, merged, _, _ = _extract(renamed, CardProvider())
+    assert (full.extracted, full.reused) == (6, 3)
+    assert len(merged) == 10
+    assert all(c.card.topic == OTHER_TOPIC for c in merged)
 
 
 def test_full_run_forgets_vanished_units(make_export: ExportFactory) -> None:

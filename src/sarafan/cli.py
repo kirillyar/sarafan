@@ -10,7 +10,7 @@ from typing import Annotated
 
 import typer
 
-from sarafan.cards import CARD_TOKEN_LIMIT, extract_cards, merged_cards
+from sarafan.cards import CARD_TOKEN_LIMIT, extract_cards, merged_cards, request_hash
 from sarafan.cards import PROMPT_VERSION as CARDS_PROMPT_VERSION
 from sarafan.cards import SAMPLE_FILE_NAME as CARDS_SAMPLE_FILE
 from sarafan.cards import write_sample as write_cards_sample
@@ -333,7 +333,7 @@ def cards(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
                 replay_file=replay,
             )
             run = extract_cards(store, client, config, sample=share, seed=seed, dry_run=dry_run)
-            merged = len(merged_cards(store, config.unit))
+            merged = len(merged_cards(store, config.unit, request_hash(client, config)))
     except SarafanError as exc:
         raise _fail(str(exc)) from exc
     unit = config.unit

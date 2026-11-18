@@ -255,7 +255,9 @@ MIGRATIONS: tuple[str, ...] = (
     # Version 9: card extraction per read unit (window or episode). Every
     # unit's result is kept with its reason when it holds no card, and every
     # card candidate is kept, so merges across overlapping units can be
-    # reviewed. The version 1 `cards` table stays unused.
+    # reviewed. `request_hash` covers what shapes the answer besides the unit
+    # (instructions with the topic list, schema, model). The version 1
+    # `cards` table stays unused.
     """
     CREATE TABLE unit_results (
         chat_id INTEGER NOT NULL,
@@ -263,6 +265,7 @@ MIGRATIONS: tuple[str, ...] = (
         unit_id TEXT NOT NULL,
         prompt_version INTEGER NOT NULL,
         content_hash TEXT NOT NULL,
+        request_hash TEXT NOT NULL,
         status TEXT NOT NULL CHECK (status IN ('cards', 'empty', 'failed')),
         reason TEXT NOT NULL,
         created INTEGER NOT NULL,
@@ -292,6 +295,7 @@ SCHEMA_VERSION = len(MIGRATIONS)
 class UnitResult:
     unit_id: str
     content_hash: str
+    request_hash: str
     status: str  # "cards", "empty" or "failed"
     reason: str
 
@@ -758,17 +762,6 @@ class Store:
 
     # Card extraction
 
-    def unit_result(
-        self, unit_kind: str, unit_id: str, prompt_version: int
-    ) -> tuple[str, str] | None:
-        """(content hash, status) of a unit's stored extraction, if any."""
-        row = self.conn.execute(
-            "SELECT content_hash, status FROM unit_results WHERE chat_id = ? AND unit_kind = ?"
-            " AND unit_id = ? AND prompt_version = ?",
-            (self.chat_id, unit_kind, unit_id, prompt_version),
-        ).fetchone()
-        return None if row is None else (row[0], row[1])
-
     def save_unit_result(  # noqa: PLR0913 - one row of the extraction log
         self,
         unit_kind: str,
@@ -776,6 +769,7 @@ class Store:
         *,
         prompt_version: int,
         content_hash: str,
+        request_hash: str,
         status: str,
         reason: str,
         cards: Iterable[tuple[Card, int]] = (),
@@ -789,8 +783,8 @@ class Store:
                 key,
             )
             self.conn.execute(
-                "INSERT OR REPLACE INTO unit_results VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (*key, content_hash, status, reason, int(time.time())),
+                "INSERT OR REPLACE INTO unit_results VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (*key, content_hash, request_hash, status, reason, int(time.time())),
             )
             self.conn.executemany(
                 "INSERT INTO card_candidates VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -802,11 +796,11 @@ class Store:
 
     def load_unit_results(self, unit_kind: str, prompt_version: int) -> dict[str, UnitResult]:
         rows = self.conn.execute(
-            "SELECT unit_id, content_hash, status, reason FROM unit_results"
+            "SELECT unit_id, content_hash, request_hash, status, reason FROM unit_results"
             " WHERE chat_id = ? AND unit_kind = ? AND prompt_version = ?",
             (self.chat_id, unit_kind, prompt_version),
         )
-        return {r[0]: UnitResult(r[0], r[1], r[2], r[3]) for r in rows}
+        return {r[0]: UnitResult(*r) for r in rows}
 
     def load_candidates(self, unit_kind: str, prompt_version: int) -> list[CardCandidate]:
         rows = self.conn.execute(

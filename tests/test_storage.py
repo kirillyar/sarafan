@@ -9,7 +9,7 @@ from pydantic import ValidationError
 
 from sarafan.errors import SarafanError
 from sarafan.models import Card, Episode, Pseudonym, PublishedSource, StoredMessage
-from sarafan.storage import MIGRATIONS, SCHEMA_VERSION, Store, migrate
+from sarafan.storage import MIGRATIONS, SCHEMA_VERSION, Store, UnitResult, migrate
 
 CHAT_ID = 1111111111
 
@@ -287,21 +287,25 @@ def test_unit_results_and_candidates(store: Store) -> None:
         "10-20",
         prompt_version=1,
         content_hash="h1",
+        request_hash="r1",
         status="cards",
         reason="",
         cards=[(_card(), 120), (other, 90)],
     )
     store.save_unit_result(
-        "windows", "21-30", prompt_version=1, content_hash="h2", status="empty", reason="chat"
+        "windows",
+        "21-30",
+        prompt_version=1,
+        content_hash="h2",
+        request_hash="r1",
+        status="empty",
+        reason="chat",
     )
-    assert store.unit_result("windows", "10-20", 1) == ("h1", "cards")
-    assert store.unit_result("windows", "10-20", 2) is None
-    assert store.unit_result("episodes", "10-20", 1) is None
     results = store.load_unit_results("windows", 1)
-    assert {k: (r.status, r.reason) for k, r in results.items()} == {
-        "10-20": ("cards", ""),
-        "21-30": ("empty", "chat"),
-    }
+    assert results["10-20"] == UnitResult("10-20", "h1", "r1", "cards", "")
+    assert results["21-30"] == UnitResult("21-30", "h2", "r1", "empty", "chat")
+    assert store.load_unit_results("windows", 2) == {}
+    assert store.load_unit_results("episodes", 1) == {}
     candidates = store.load_candidates("windows", 1)
     assert [(c.unit_id, c.position, c.card, c.tokens) for c in candidates] == [
         ("10-20", 0, _card(), 120),
@@ -309,7 +313,13 @@ def test_unit_results_and_candidates(store: Store) -> None:
     ]
     # A new result replaces the unit's candidates.
     store.save_unit_result(
-        "windows", "10-20", prompt_version=1, content_hash="h3", status="empty", reason="none"
+        "windows",
+        "10-20",
+        prompt_version=1,
+        content_hash="h3",
+        request_hash="r1",
+        status="empty",
+        reason="none",
     )
     assert store.load_candidates("windows", 1) == []
     store.delete_unit_results("windows", 1, ["10-20"])
