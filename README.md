@@ -33,12 +33,29 @@ confirmed or objected.
 
 ## Usage
 
+One chat is one folder: put the export (`result.json`) in its own folder and
+run every command with its path.
+
 ```sh
 uv sync
-uv run sarafan --help
+uv run sarafan init path/to/chat/result.json
 ```
 
-The commands are stubs for now.
+`init` writes `sarafan.toml` next to the export: chat name, id, type and the
+message link template are taken from the export; notebook, description and
+topics are for you to edit. Options:
+
+- `--notebook NAME`, `--description TEXT`: set those fields (the notebook
+  defaults to the chat name);
+- `--from other/sarafan.toml`: copy topics, notebook and description from
+  another chat;
+- `--username NAME`: required for public chats, whose message links use the
+  username.
+
+Pipeline state lives in `.sarafan/` in the same folder, so several chats can
+be processed in parallel. Every command checks that the export is the chat
+`sarafan.toml` was made for. The pipeline commands after `init` are stubs for
+now.
 
 ## Development
 

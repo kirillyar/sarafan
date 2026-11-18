@@ -1,0 +1,111 @@
+"""Per-chat configuration stored in `sarafan.toml` next to the export."""
+
+import tomllib
+from pathlib import Path
+from typing import Annotated
+
+import tomlkit
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
+
+from sarafan.errors import SarafanError
+from sarafan.export import ChatInfo
+
+CONFIG_FILE_NAME = "sarafan.toml"
+DEFAULT_MISC_TITLE = "Misc"
+MESSAGE_ID_PLACEHOLDER = "{message_id}"
+
+NonEmptyStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+
+_PRIVATE_LINK_TYPES = frozenset({"private_supergroup"})
+_PUBLIC_TYPES = frozenset({"public_supergroup", "public_channel"})
+
+
+class ChatSection(BaseModel):
+    """Identity of the chat, copied from the export by `sarafan init`."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    name: NonEmptyStr
+    id: int
+    type: NonEmptyStr
+    link_template: Annotated[str, Field(pattern=r"^https://t\.me/.+\{message_id\}$")]
+
+    def message_link(self, message_id: int) -> str:
+        return self.link_template.replace(MESSAGE_ID_PLACEHOLDER, str(message_id))
+
+
+class ChatConfig(BaseModel):
+    """Contents of `sarafan.toml`."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    chat: ChatSection
+    notebook: NonEmptyStr
+    description: str = ""
+    misc_title: NonEmptyStr = DEFAULT_MISC_TITLE
+    topics: list[NonEmptyStr] = Field(default_factory=list)
+
+
+def link_template_for(info: ChatInfo, username: str | None) -> str:
+    """Message link template with a `{message_id}` placeholder.
+
+    Private supergroups use `https://t.me/c/<id>/<message id>` with the export
+    id as is. Public chats need their username, which the export does not
+    contain.
+    """
+    if username is not None:
+        name = username.strip().removeprefix("@")
+        if not name:
+            raise SarafanError("--username must not be empty")
+        return f"https://t.me/{name}/{MESSAGE_ID_PLACEHOLDER}"
+    if info.type in _PRIVATE_LINK_TYPES:
+        return f"https://t.me/c/{info.id}/{MESSAGE_ID_PLACEHOLDER}"
+    if info.type in _PUBLIC_TYPES:
+        raise SarafanError(f"chat type {info.type} needs --username to build message links")
+    raise SarafanError(f"unsupported chat type {info.type}: message links cannot be built")
+
+
+def load_config(path: Path) -> ChatConfig:
+    try:
+        with path.open("rb") as stream:
+            data = tomllib.load(stream)
+    except FileNotFoundError as exc:
+        raise SarafanError(f"{path} not found; run `sarafan init` first") from exc
+    except tomllib.TOMLDecodeError as exc:
+        raise SarafanError(f"{path} is not valid TOML: {exc}") from exc
+    try:
+        return ChatConfig.model_validate(data)
+    except ValidationError as exc:
+        raise SarafanError(f"{path} is invalid:\n{exc}") from exc
+
+
+def dump_config(config: ChatConfig) -> str:
+    """Render the config as TOML with comments for the owner."""
+    doc = tomlkit.document()
+    doc.add(tomlkit.comment("Sarafan settings for one chat. Edit topics and texts by hand."))
+    doc.add(tomlkit.nl())
+    doc.add(tomlkit.comment("Name of the open-notebook notebook; created if missing."))
+    doc.add("notebook", config.notebook)
+    doc.add(tomlkit.comment("Short description of the chat subject, used in LLM prompts."))
+    doc.add("description", config.description)
+    doc.add(tomlkit.comment("Document title suffix for topics too small to stand alone."))
+    doc.add("misc_title", config.misc_title)
+    doc.add(tomlkit.comment("Topic list; `sarafan topics` proposes one."))
+    topics = tomlkit.array()
+    topics.extend(config.topics)
+    topics.multiline(True)
+    doc.add("topics", topics)
+    doc.add(tomlkit.nl())
+
+    chat = tomlkit.table()
+    chat.add(tomlkit.comment("Taken from the export; the id is checked on every run."))
+    chat.add("name", config.chat.name)
+    chat.add("id", config.chat.id)
+    chat.add("type", config.chat.type)
+    chat.add("link_template", config.chat.link_template)
+    doc.add("chat", chat)
+    return tomlkit.dumps(doc)
+
+
+def write_config(path: Path, config: ChatConfig) -> None:
+    path.write_text(dump_config(config), encoding="utf-8")

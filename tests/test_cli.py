@@ -1,31 +1,93 @@
 import runpy
 import sys
-from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
 from sarafan.cli import app
+from sarafan.config import load_config
+from tests.conftest import ExportFactory
 
 runner = CliRunner()
 
 USAGE_ERROR = 2
 
 COMMANDS = ["init", "prefilter", "episodes", "topics", "cards", "publish", "stats"]
+STUBS = [c for c in COMMANDS if c != "init"]
 
 
 def test_no_arguments_shows_help() -> None:
     result = runner.invoke(app, [])
+    assert result.exit_code == USAGE_ERROR
     assert "Usage" in result.output
     for command in COMMANDS:
         assert command in result.output
 
 
-@pytest.mark.parametrize("command", COMMANDS)
-def test_stub_command_reports_not_implemented(command: str, tmp_path: Path) -> None:
-    result = runner.invoke(app, [command, str(tmp_path / "result.json")])
+def test_init(make_export: ExportFactory) -> None:
+    export = make_export(chat_id=1234)
+    result = runner.invoke(
+        app, ["init", str(export), "--notebook", "Cars", "--description", "Roadster owners"]
+    )
+    assert result.exit_code == 0, result.output
+    config = load_config(export.parent / "sarafan.toml")
+    assert (config.notebook, config.description) == ("Cars", "Roadster owners")
+    assert config.chat.link_template == "https://t.me/c/1234/{message_id}"
+    assert (export.parent / ".sarafan" / "state.sqlite").exists()
+
+
+def test_init_from_and_username(make_export: ExportFactory) -> None:
+    first = make_export("first", chat_id=1)
+    assert runner.invoke(app, ["init", str(first), "--notebook", "Cars"]).exit_code == 0
+    second = make_export("second", chat_type="public_supergroup", chat_id=2)
+    result = runner.invoke(
+        app,
+        [
+            "init",
+            str(second),
+            "--from",
+            str(first.parent / "sarafan.toml"),
+            "--username",
+            "example_club",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    config = load_config(second.parent / "sarafan.toml")
+    assert config.notebook == "Cars"
+    assert config.chat.message_link(3) == "https://t.me/example_club/3"
+
+
+def test_init_error_is_reported(make_export: ExportFactory) -> None:
+    export = make_export(chat_type="public_supergroup")
+    result = runner.invoke(app, ["init", str(export)])
+    assert result.exit_code == 1
+    assert "error: chat type public_supergroup needs --username" in result.output
+    assert not (export.parent / "sarafan.toml").exists()
+
+
+@pytest.mark.parametrize("command", STUBS)
+def test_stub_command_reports_not_implemented(command: str, make_export: ExportFactory) -> None:
+    export = make_export()
+    assert runner.invoke(app, ["init", str(export)]).exit_code == 0
+    result = runner.invoke(app, [command, str(export)])
     assert result.exit_code == 1
     assert f"sarafan {command}: not implemented yet" in result.output
+
+
+@pytest.mark.parametrize("command", STUBS)
+def test_command_needs_config(command: str, make_export: ExportFactory) -> None:
+    result = runner.invoke(app, [command, str(make_export())])
+    assert result.exit_code == 1
+    assert "run `sarafan init` first" in result.output
+
+
+def test_command_rejects_other_chat(make_export: ExportFactory) -> None:
+    export = make_export(chat_id=1)
+    assert runner.invoke(app, ["init", str(export)]).exit_code == 0
+    make_export(chat_id=2)
+    result = runner.invoke(app, ["stats", str(export)])
+    assert result.exit_code == 1
+    assert "is chat 2, but sarafan.toml is for chat 1" in result.output
 
 
 @pytest.mark.parametrize("command", COMMANDS)

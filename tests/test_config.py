@@ -1,0 +1,113 @@
+from pathlib import Path
+
+import pytest
+
+from sarafan.config import (
+    ChatConfig,
+    ChatSection,
+    dump_config,
+    link_template_for,
+    load_config,
+    write_config,
+)
+from sarafan.errors import SarafanError
+from sarafan.export import ChatInfo
+
+
+def _info(chat_type: str = "private_supergroup", chat_id: int = 1234) -> ChatInfo:
+    return ChatInfo(name="Example Club", type=chat_type, id=chat_id)
+
+
+def _config(**overrides: object) -> ChatConfig:
+    data: dict[str, object] = {
+        "chat": ChatSection(
+            name="Example Club",
+            id=1234,
+            type="private_supergroup",
+            link_template="https://t.me/c/1234/{message_id}",
+        ),
+        "notebook": "Cars",
+    }
+    data.update(overrides)
+    return ChatConfig.model_validate(data)
+
+
+def test_private_supergroup_link() -> None:
+    assert link_template_for(_info(), None) == "https://t.me/c/1234/{message_id}"
+
+
+@pytest.mark.parametrize("username", ["example_club", "@example_club", " example_club "])
+def test_username_link(username: str) -> None:
+    template = link_template_for(_info("public_supergroup"), username)
+    assert template == "https://t.me/example_club/{message_id}"
+
+
+def test_public_chat_needs_username() -> None:
+    with pytest.raises(SarafanError, match="needs --username"):
+        link_template_for(_info("public_supergroup"), None)
+
+
+def test_empty_username() -> None:
+    with pytest.raises(SarafanError, match="must not be empty"):
+        link_template_for(_info("public_supergroup"), " @ ")
+
+
+def test_unsupported_chat_type() -> None:
+    with pytest.raises(SarafanError, match="unsupported chat type personal_chat"):
+        link_template_for(_info("personal_chat"), None)
+
+
+def test_message_link() -> None:
+    assert _config().chat.message_link(77) == "https://t.me/c/1234/77"
+
+
+def test_round_trip(tmp_path: Path) -> None:
+    config = _config(
+        description='Owners of the "Example Roadster"',
+        misc_title="Разное",
+        topics=["Engine oil", "Tyres \\ wheels", "Зимняя эксплуатация"],
+    )
+    path = tmp_path / "sarafan.toml"
+    write_config(path, config)
+    assert load_config(path) == config
+
+
+def test_dump_has_comments_and_defaults() -> None:
+    text = dump_config(_config())
+    assert text.startswith("# ")
+    assert 'misc_title = "Misc"' in text
+    assert "topics = []" in text
+
+
+def test_missing_config(tmp_path: Path) -> None:
+    with pytest.raises(SarafanError, match="run `sarafan init` first"):
+        load_config(tmp_path / "sarafan.toml")
+
+
+def test_invalid_toml(tmp_path: Path) -> None:
+    path = tmp_path / "sarafan.toml"
+    path.write_text("notebook = ", encoding="utf-8")
+    with pytest.raises(SarafanError, match="not valid TOML"):
+        load_config(path)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ('notebook = "Cars"', 'notebook = "Cars"\nunknwon = "x"'),  # a typo must not pass
+        ("topics = []", 'topics = [""]'),
+        ('notebook = "Cars"', 'notebook = " "'),
+    ],
+)
+def test_invalid_values(tmp_path: Path, old: str, new: str) -> None:
+    path = tmp_path / "sarafan.toml"
+    text = dump_config(_config())
+    assert old in text
+    path.write_text(text.replace(old, new), encoding="utf-8")
+    with pytest.raises(SarafanError, match="is invalid"):
+        load_config(path)
+
+
+def test_link_template_must_have_placeholder() -> None:
+    with pytest.raises(ValueError, match="link_template"):
+        ChatSection(name="x", id=1, type="private_supergroup", link_template="https://t.me/c/1/")

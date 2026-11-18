@@ -5,7 +5,9 @@ description = "Turn a Telegram chat export into searchable knowledge documents f
 readme = "README.md"
 requires-python = ">=3.15"
 dependencies = [
+    "ijson>=3.6.0",
     "pydantic>=2.14.3",
+    "tomlkit>=0.15.2",
     "typer>=0.29.2",
 ]
 
@@ -38,6 +40,11 @@ select = ["E", "W", "F", "I", "B", "UP", "SIM", "RUF", "PL", "PT", "C4", "RET", 
 strict = true
 python_version = "3.15"
 files = ["src", "tests"]
+
+[[tool.mypy.overrides]]
+# ijson ships no type information.
+module = ["ijson"]
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
