@@ -7,8 +7,8 @@ most valuable part of a discussion, and value is judged per episode later.
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from sarafan.models import StoredMessage
-from sarafan.parse import IngestResult, RawMessage, ingest
+from sarafan.models import StoredMessage, TopicStatus
+from sarafan.parse import IngestResult, RawMessage, has_text_structure, ingest
 from sarafan.storage import Store
 from sarafan.workspace import Workspace
 
@@ -20,6 +20,10 @@ BOT = "bot"
 LISTED_BOT = "listed_bot"
 MEDIA_WITHOUT_TEXT = "media_without_text"
 EMPTY = "empty"
+UNSUPPORTED = "unsupported"  # message structure not understood
+
+# Media dropped whatever the caption says.
+_DROPPED_MEDIA = {"sticker": STICKER, "gif": GIF}
 
 # Polls are kept: the question and answers are text.
 _TEXTLESS_MEDIA_KINDS = frozenset(
@@ -36,12 +40,12 @@ FEW_WORDS = 3
 
 def classify(raw: RawMessage, message: StoredMessage) -> str | None:
     """Drop reason for one new message, or None to keep it."""
+    if not has_text_structure(raw):
+        return UNSUPPORTED
     if "via_bot" in raw or "inline_bot_buttons" in raw:
         return BOT
-    if message.media == "sticker":
-        return STICKER
-    if message.media == "gif":
-        return GIF
+    if message.media in _DROPPED_MEDIA:
+        return _DROPPED_MEDIA[message.media]
     if message.media in _TEXTLESS_MEDIA_KINDS and message.text == f"[{message.media}]":
         return MEDIA_WITHOUT_TEXT
     if not message.text:
@@ -95,4 +99,24 @@ def bot_candidates(store: Store, bots: Iterable[str]) -> list[tuple[str, str, in
         (from_id, name, count)
         for from_id, name, count in store.named_senders()
         if from_id not in listed and name.rstrip().casefold().endswith(BOT_NAME_ENDINGS)
+    ]
+
+
+@dataclass(frozen=True)
+class TopicCount:
+    """Messages of one forum topic, or of "no topic" / "unknown" (title None)."""
+
+    status: TopicStatus
+    topic_id: int | None
+    title: str | None
+    messages: int
+    kept: int
+
+
+def topic_stats(store: Store) -> list[TopicCount]:
+    """Message counts per topic. Titles are for local output only."""
+    titles = {t.topic_id: t.title for t in store.load_topics()}
+    return [
+        TopicCount(status, topic_id, titles.get(topic_id) if topic_id else None, total, kept)
+        for status, topic_id, total, kept in store.count_by_topic()
     ]

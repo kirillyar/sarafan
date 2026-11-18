@@ -61,6 +61,7 @@ def test_fresh_database_is_migrated(store: Store) -> None:
         "published_sources",
         "pseudonyms",
         "skipped",
+        "topics",
     }
 
 

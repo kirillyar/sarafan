@@ -10,7 +10,14 @@ from typing import Annotated
 import typer
 
 from sarafan.errors import SarafanError
-from sarafan.prefilter import FEW_WORDS, PrefilterStats, prefilter_stats, run_prefilter
+from sarafan.prefilter import (
+    FEW_WORDS,
+    PrefilterStats,
+    TopicCount,
+    prefilter_stats,
+    run_prefilter,
+    topic_stats,
+)
 from sarafan.workspace import Workspace, config_path_for, init_workspace, open_workspace
 
 app = typer.Typer(
@@ -130,6 +137,16 @@ def stats(export: ExportPath) -> None:
     with workspace.open_store() as store:
         typer.echo("prefilter")
         _echo_prefilter_stats(prefilter_stats(store, workspace.config.bots), indent="  ")
+        typer.echo("topics (messages, kept)")
+        for count in topic_stats(store):
+            typer.echo(f"  {_topic_label(count)}: {count.messages}, {count.kept}")
+
+
+def _topic_label(count: TopicCount) -> str:
+    """Topic titles are real chat content: local output only."""
+    if count.status == "topic":
+        return f"#{count.topic_id} {count.title}"
+    return "no topic" if count.status == "none" else "unknown topic"
 
 
 def _echo_prefilter_stats(stats: PrefilterStats, indent: str = "") -> None:

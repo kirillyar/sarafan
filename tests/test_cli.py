@@ -129,6 +129,8 @@ def test_prefilter_and_stats(make_export: ExportFactory) -> None:
         "  dropped: 1",
         "    sticker: 1",
         "  would drop (rule not applied), few words without replies (<= 3 words): 0",
+        "topics (messages, kept)",
+        "  no topic: 2, 1",
     ]
 
 
@@ -138,7 +140,7 @@ def test_stats_lists_bot_candidates(make_export: ExportFactory) -> None:
     assert runner.invoke(app, ["init", str(export)]).exit_code == 0
     assert runner.invoke(app, ["prefilter", str(export)]).exit_code == 0
     result = runner.invoke(app, ["stats", str(export)])
-    assert result.output.splitlines()[-2:] == [
+    assert result.output.splitlines()[-4:-2] == [
         "  bot candidates (add ids to `bots` in sarafan.toml):",
         "    user1000000077  Example Bot  1 messages",
     ]

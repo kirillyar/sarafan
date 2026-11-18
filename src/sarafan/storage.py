@@ -11,7 +11,15 @@ from typing import Self
 from pydantic import TypeAdapter
 
 from sarafan.errors import SarafanError
-from sarafan.models import Card, Episode, Pseudonym, PublishedSource, StoredMessage
+from sarafan.models import (
+    Card,
+    Episode,
+    Pseudonym,
+    PublishedSource,
+    StoredMessage,
+    Topic,
+    TopicStatus,
+)
 
 # MIGRATIONS[n] upgrades a database from user_version n to n + 1.
 # Never edit a released migration; append a new one.
@@ -118,6 +126,28 @@ MIGRATIONS: tuple[str, ...] = (
         PRIMARY KEY (chat_id, message_id)
     );
     """,
+    # Version 4: forum topics. Topics are only recoverable by walking reply
+    # chains during ingest, so rows stored earlier cannot be fixed in place:
+    # messages and skipped elements are cleared (which resets the watermark)
+    # and the next prefilter run re-ingests the export. Pseudonyms are kept,
+    # so every author keeps their number.
+    """
+    ALTER TABLE messages ADD COLUMN topic_status TEXT NOT NULL DEFAULT 'none'
+        CHECK (topic_status IN ('topic', 'none', 'unknown'));
+    ALTER TABLE messages ADD COLUMN topic_id INTEGER;
+    CREATE INDEX messages_topic ON messages (chat_id, topic_status, topic_id);
+
+    CREATE TABLE topics (
+        chat_id INTEGER NOT NULL,
+        topic_id INTEGER NOT NULL,
+        title TEXT NOT NULL,
+        created INTEGER NOT NULL,
+        PRIMARY KEY (chat_id, topic_id)
+    );
+
+    DELETE FROM messages;
+    DELETE FROM skipped;
+    """,
 )
 
 SCHEMA_VERSION = len(MIGRATIONS)
@@ -223,6 +253,8 @@ class Store:
                 json.dumps(m.reactions, ensure_ascii=False),
                 m.link,
                 m.drop_reason,
+                m.topic_status,
+                m.topic_id,
             )
             for m in messages
         )
@@ -230,14 +262,16 @@ class Store:
             self.conn.executemany(
                 "INSERT OR REPLACE INTO messages (chat_id, message_id, date, edited, from_id,"
                 " author, reply_to_message_id, forwarded, media, text, reactions, link,"
-                " drop_reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " drop_reason, topic_status, topic_id)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 rows,
             )
 
     def load_messages(self) -> list[StoredMessage]:
         rows = self.conn.execute(
             "SELECT message_id, date, edited, from_id, author, reply_to_message_id,"
-            " forwarded, media, text, reactions, link, drop_reason FROM messages"
+            " forwarded, media, text, reactions, link, drop_reason, topic_status, topic_id"
+            " FROM messages"
             " WHERE chat_id = ? ORDER BY message_id",
             (self.chat_id,),
         )
@@ -255,9 +289,41 @@ class Store:
                 reactions=_reactions.validate_json(r[9]),
                 link=r[10],
                 drop_reason=r[11],
+                topic_status=r[12],
+                topic_id=r[13],
             )
             for r in rows
         ]
+
+    def message_topic(self, message_id: int) -> tuple[TopicStatus, int | None] | None:
+        """Topic of a stored message, or None if the id is not stored."""
+        row = self.conn.execute(
+            "SELECT topic_status, topic_id FROM messages WHERE chat_id = ? AND message_id = ?",
+            (self.chat_id, message_id),
+        ).fetchone()
+        return None if row is None else (row[0], row[1])
+
+    def save_topics(self, topics: Iterable[Topic]) -> None:
+        rows = ((self.chat_id, t.topic_id, t.title, _to_unix(t.created)) for t in topics)
+        with self.transaction():
+            self.conn.executemany("INSERT OR REPLACE INTO topics VALUES (?, ?, ?, ?)", rows)
+
+    def load_topics(self) -> list[Topic]:
+        rows = self.conn.execute(
+            "SELECT topic_id, title, created FROM topics WHERE chat_id = ? ORDER BY topic_id",
+            (self.chat_id,),
+        )
+        return [Topic(topic_id=r[0], title=r[1], created=_from_unix(r[2])) for r in rows]
+
+    def count_by_topic(self) -> list[tuple[TopicStatus, int | None, int, int]]:
+        """(status, topic id, messages, kept messages) per topic, in topic id order."""
+        rows = self.conn.execute(
+            "SELECT topic_status, topic_id, count(*), count(*) - count(drop_reason)"
+            " FROM messages WHERE chat_id = ? GROUP BY topic_status, topic_id"
+            " ORDER BY topic_status = 'topic' DESC, topic_id, topic_status",
+            (self.chat_id,),
+        )
+        return [(r[0], r[1], r[2], r[3]) for r in rows]
 
     def save_skipped(self, skipped: Iterable[tuple[int, str]]) -> None:
         """Record export elements that are not messages: (message id, reason)."""

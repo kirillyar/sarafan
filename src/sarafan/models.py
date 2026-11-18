@@ -6,6 +6,10 @@ from typing import Literal, Self
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 CardKind = Literal["qa", "experience"]
+# Forum topic of a message: in a known topic, in no topic (General, history
+# before the forum, or a chat that is not a forum), or not recoverable
+# (reply chain broken or leaving the chat).
+TopicStatus = Literal["topic", "none", "unknown"]
 Consensus = Literal["agreed", "disputed", "single"]
 
 
@@ -20,6 +24,8 @@ class StoredMessage(_Entity):
     `author` is its pseudonym. `text` already has names replaced and a media
     marker such as `[photo]` in front when the message carries media.
     `drop_reason` is set by the prefilter; None means the message is kept.
+    `reply_to_message_id` is the true reply: a forum post that only marks its
+    topic is not a reply.
     """
 
     message_id: int
@@ -34,6 +40,22 @@ class StoredMessage(_Entity):
     reactions: dict[str, int] = Field(default_factory=dict)
     link: str
     drop_reason: str | None = None
+    topic_status: TopicStatus = "none"
+    topic_id: int | None = None
+
+    @model_validator(mode="after")
+    def _check_topic(self) -> Self:
+        if (self.topic_status == "topic") != (self.topic_id is not None):
+            raise ValueError("topic_id is set exactly when topic_status is 'topic'")
+        return self
+
+
+class Topic(_Entity):
+    """A forum topic; its id is the id of its `topic_created` service message."""
+
+    topic_id: int
+    title: str
+    created: AwareDatetime
 
 
 class Pseudonym(_Entity):

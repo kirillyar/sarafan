@@ -12,7 +12,8 @@ from typing import Any
 import ijson
 
 from sarafan.errors import SarafanError
-from sarafan.models import Pseudonym, StoredMessage
+from sarafan.models import Pseudonym, StoredMessage, Topic, TopicStatus
+from sarafan.storage import Store
 from sarafan.workspace import Workspace
 
 RawMessage = dict[str, Any]
@@ -103,8 +104,11 @@ def flatten_text(raw: RawMessage, pseudonyms: Pseudonyms) -> str:
 
     `text_entities` covers the whole text in both export shapes, so it is the
     preferred source; `text` is the fallback when entities are missing or
-    empty, so text is never silently lost.
+    empty, so text is never silently lost. A `rich_message` replaces both;
+    it carries no entities, so names inside it cannot be replaced.
     """
+    if "text" not in raw and "text_entities" not in raw:
+        return (rich_text(raw) or "").replace("\r\n", "\n").strip()
     entities = raw.get("text_entities") or []
     text = raw.get("text", "")
     if not entities and text:
@@ -114,6 +118,29 @@ def flatten_text(raw: RawMessage, pseudonyms: Pseudonyms) -> str:
             entities = [{"type": "plain", "text": p} if isinstance(p, str) else p for p in text]
     parts = [_entity_text(e, pseudonyms) for e in entities]
     return "".join(parts).replace("\r\n", "\n").strip()
+
+
+def rich_text(raw: RawMessage) -> str | None:
+    """Text of a `rich_message` (paragraph blocks of plain text), or None.
+
+    Only `paragraph` blocks with `plain` text are verified; any block whose
+    `text.text` is a string is accepted, everything else is ignored.
+    """
+    rich = raw.get("rich_message")
+    blocks = rich.get("blocks") if isinstance(rich, dict) else None
+    if not isinstance(blocks, list):
+        return None
+    lines = []
+    for block in blocks:
+        text = block.get("text") if isinstance(block, dict) else None
+        if isinstance(text, dict) and isinstance(text.get("text"), str):
+            lines.append(text["text"])
+    return "\n".join(lines) if lines else None
+
+
+def has_text_structure(raw: RawMessage) -> bool:
+    """Whether the message text is in a form this parser understands."""
+    return "text" in raw or "text_entities" in raw or rich_text(raw) is not None
 
 
 def _entity_text(entity: RawMessage, pseudonyms: Pseudonyms) -> str:
@@ -210,6 +237,62 @@ def parse_message(
     )
 
 
+class TopicResolver:
+    """Forum topic and true reply of each message, in one pass over the export.
+
+    A reply to a `topic_created` message only marks the topic: the message is
+    in that topic and is not a reply. A real reply inherits the topic of its
+    parent, looked up among this run's messages and then in the database, so
+    a chain started in an earlier incremental run continues. No reply field
+    means no topic; a reply into another chat or to an id that is not stored
+    means the topic is unknown. See docs/telegram-export-format.md.
+    """
+
+    def __init__(self, store: Store) -> None:
+        self._store = store
+        self._topic_ids = {t.topic_id for t in store.load_topics()}
+        self._seen: dict[int, tuple[TopicStatus, int | None]] = {}
+        self._new_topics: list[Topic] = []
+
+    def add_service(self, raw: RawMessage) -> None:
+        if raw.get("action") != "topic_created":
+            return
+        try:
+            created = _timestamp(raw["date_unixtime"])
+        except (KeyError, ValueError) as exc:
+            raise SarafanError(f"topic {raw['id']}: missing or invalid {exc}") from exc
+        topic = Topic(topic_id=raw["id"], title=str(raw.get("title", "")), created=created)
+        self._topic_ids.add(topic.topic_id)
+        self._new_topics.append(topic)
+
+    def resolve(self, raw: RawMessage, message: StoredMessage) -> StoredMessage:
+        reply_to = message.reply_to_message_id
+        status: TopicStatus
+        topic_id: int | None = None
+        if "reply_to_peer_id" in raw:
+            status = "unknown"
+        elif reply_to is None:
+            status = "none"
+        elif reply_to in self._topic_ids:
+            status, topic_id, reply_to = "topic", reply_to, None
+        else:
+            parent = self._seen.get(reply_to) or self._store.message_topic(reply_to)
+            status, topic_id = parent if parent is not None else ("unknown", None)
+        self._seen[message.message_id] = (status, topic_id)
+        return message.model_copy(
+            update={
+                "reply_to_message_id": reply_to,
+                "topic_status": status,
+                "topic_id": topic_id,
+            }
+        )
+
+    def take_new_topics(self) -> list[Topic]:
+        topics = self._new_topics
+        self._new_topics = []
+        return topics
+
+
 Classifier = Callable[[RawMessage, StoredMessage], str | None]
 
 
@@ -235,6 +318,7 @@ def ingest(workspace: Workspace, classify: Classifier) -> IngestResult:
     with workspace.open_store() as store:
         last_id = store.last_processed_id()
         pseudonyms = Pseudonyms(store.load_pseudonyms())
+        topics = TopicResolver(store)
         batch: list[StoredMessage] = []
         skipped_batch: list[tuple[int, str]] = []
 
@@ -243,6 +327,7 @@ def ingest(workspace: Workspace, classify: Classifier) -> IngestResult:
             # partly: last_processed_id must cover only what was saved.
             with store.transaction():
                 store.save_pseudonyms(pseudonyms.take_changes())
+                store.save_topics(topics.take_new_topics())
                 store.save_messages(batch)
                 store.save_skipped(skipped_batch)
             batch.clear()
@@ -258,10 +343,13 @@ def ingest(workspace: Workspace, classify: Classifier) -> IngestResult:
             message = parse_message(raw, pseudonyms, workspace.config.chat.message_link)
             if message is None:
                 skipped += 1
-                reason = "service" if raw.get("type") == "service" else "unsupported"
-                skipped_batch.append((raw_id, reason))
+                is_service = raw.get("type") == "service"
+                if is_service:
+                    topics.add_service(raw)
+                skipped_batch.append((raw_id, "service" if is_service else "unsupported"))
             else:
                 messages += 1
+                message = topics.resolve(raw, message)
                 batch.append(message.model_copy(update={"drop_reason": classify(raw, message)}))
             if len(batch) + len(skipped_batch) >= BATCH_SIZE:
                 flush()

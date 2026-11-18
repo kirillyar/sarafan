@@ -69,10 +69,18 @@ the same chat only adds messages with new ids; edits and deletions of older
 messages are ignored. The export has no bot flag: list bot sender ids
 (`user123`) in `bots` in `sarafan.toml` and run `prefilter` again.
 
+In a forum chat every message is assigned its topic. The export only marks
+topics through replies, so a post in a topic (a "reply" to the topic itself)
+is stored as a post, not a reply, and a real reply inherits the topic of its
+parent. Messages outside any topic (General, or history from before the
+forum) are "no topic"; messages whose reply chain is broken are "unknown
+topic".
+
 `stats` shows how many messages came in, were kept and were dropped, by
 reason. It also lists bot candidates: senders whose display name ends in
-"bot" and who are not in `bots` yet, with their ids. This output is local
-and may show real names. The later stages (`episodes`, `topics`, `cards`,
+"bot" and who are not in `bots` yet, with their ids, and the message counts
+per forum topic. This output is local and may show real names and topic
+titles. The later stages (`episodes`, `topics`, `cards`,
 `publish`) are stubs for now.
 
 ## Development
