@@ -72,8 +72,8 @@ messages are ignored. The export has no bot flag: list bot sender ids
 `stats` shows how many messages came in, were kept and were dropped, by
 reason. It also lists bot candidates: senders whose display name ends in
 "bot" and who are not in `bots` yet, with their ids. This output is local
-and may show real names. The later stages (`episodes`, `topics`, `cards`, `publish`) are stubs
-for now.
+and may show real names. The later stages (`episodes`, `topics`, `cards`,
+`publish`) are stubs for now.
 
 ## Development
 

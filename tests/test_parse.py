@@ -1,4 +1,5 @@
 import datetime as dt
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,7 @@ from sarafan.parse import (
     media_marker,
     parse_message,
 )
+from sarafan.storage import Store
 from sarafan.workspace import Workspace, init_workspace, open_workspace
 from tests.conftest import ExportFactory, raw_entities, raw_message, raw_service
 
@@ -323,6 +325,34 @@ def test_ingest_is_incremental(make_export: ExportFactory, monkeypatch: pytest.M
     assert 2 in stored  # deletions too
     assert [p.number for p in pseudonyms] == [1, 2, 3, 4, 5, 6]
     assert pseudonyms[0].name == "Renamed"
+
+
+def test_interrupted_ingest_is_repaired_by_next_run(
+    make_export: ExportFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(parse, "BATCH_SIZE", 2)
+    chat = [raw_message(1), raw_message(2), raw_service(3), raw_message(4)]
+    workspace = _workspace(make_export, chat)
+
+    original = Store.save_skipped
+
+    def crash_on_service(store: Store, skipped: Iterable[tuple[int, str]]) -> None:
+        rows = list(skipped)
+        if rows:
+            raise KeyboardInterrupt  # interrupted after message 4 was written
+        original(store, rows)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Store, "save_skipped", crash_on_service)
+        with pytest.raises(KeyboardInterrupt):
+            ingest(workspace, _keep)
+    with workspace.open_store() as store:
+        # The second batch is rolled back as a whole, watermark included.
+        assert store.last_processed_id() == 2
+
+    assert ingest(workspace, _keep) == IngestResult(messages=1, skipped=1, already_processed=2)
+    with workspace.open_store() as store:
+        assert store.count_by_reason() == {None: 3, "service": 1}
 
 
 def test_ingest_rejects_element_without_id(make_export: ExportFactory) -> None:
