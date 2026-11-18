@@ -208,5 +208,5 @@ def test_chat_threads_do_not_repeat(demo: tuple[dict[str, Any], GroundTruth]) ->
         if message.role in {"offtopic", "argument"}:
             chains.setdefault(message.thread_id, []).append(texts[message.message_id])
     assert len(chains) == len(load_templates().offtopic) + len(load_templates().arguments)
-    as_tuples = [tuple(lines) for lines in chains.values()]
-    assert len(set(as_tuples)) == len(as_tuples)
+    lines = [line for chain in chains.values() for line in chain]
+    assert len(set(lines)) == len(lines)  # no line repeats anywhere
