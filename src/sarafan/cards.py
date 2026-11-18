@@ -360,7 +360,7 @@ def extract_cards(  # noqa: PLR0913 - one stage run with its options
         for unit, rendered in to_send
     ]
     if dry_run:
-        run.estimated_cost = sum(client.estimate(request, key) for request, key in jobs)
+        run.estimated_cost = client.estimate_all(jobs)
         return run
     try:
         # Answers come in completion order; every result is stored on its own

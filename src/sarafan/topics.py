@@ -251,7 +251,7 @@ def propose_topics(  # noqa: PLR0913 - settings of one stage run
         for portion in portions
     ]
     if dry_run:
-        estimated = sum(client.estimate(request, key) for request, key in jobs)
+        estimated = client.estimate_all(jobs)
         # The merge input is not known yet; price it with a generous number
         # of proposals per portion.
         filler = TopicProposal(title="x" * 20, description="x" * 80)

@@ -300,6 +300,23 @@ def test_ask_all_never_exceeds_the_budget() -> None:
     assert client.summary.cost <= budget
 
 
+class CountingProvider(ThreadedProvider):
+    def count_input_tokens(self, request: Request) -> int:
+        assert self.barrier is not None
+        self.barrier.wait(timeout=5)  # breaks unless all counts run at once
+        return 2000
+
+
+def test_dry_run_counts_tokens_concurrently() -> None:
+    client, cache, _ = _client(CountingProvider(threading.Barrier(3)), concurrency=3)
+    jobs = _jobs("known", "a", "b", "c")
+    cache.entries[client.full_key(*jobs[0])] = VALID
+    # Three uncached requests: 2000 input tokens at $1/M plus 100 output at $10/M each.
+    assert client.estimate_all(jobs) == pytest.approx(3 * 0.003)
+    assert client.summary.cache_hits == 1
+    assert client.summary.estimated_cost == pytest.approx(0.009)
+
+
 def test_ask_all_in_replay_mode_stops_at_a_miss() -> None:
     provider = ThreadedProvider()
     client, cache, _ = _client(provider, mode="replay", concurrency=2)

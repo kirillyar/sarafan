@@ -329,21 +329,35 @@ class LLMClient:
         and the output at its token limit; caching and shorter answers only
         make the real cost lower.
         """
-        if self.cache.get(self.full_key(request, key)) is not None:
-            self.summary.cache_hits += 1
-            return 0.0
-        tokens = self.provider.count_input_tokens(request)
-        if tokens > LONG_PROMPT_TOKENS:
-            self.summary.long_prompts += 1
-            logger.warning(
-                "request for %s has %d input tokens, above the %d-token price tier",
-                key,
-                tokens,
-                LONG_PROMPT_TOKENS,
-            )
-        cost = Usage(input=tokens, output=request.max_output_tokens).cost(self.prices)
-        self.summary.estimated_cost += cost
-        return cost
+        return self.estimate_all([(request, key)])
+
+    def estimate_all(self, jobs: Sequence[tuple[Request, CacheKey]]) -> float:
+        """Dry run of many requests: `estimate` summed, tokens counted concurrently.
+
+        Counting may call the provider (Anthropic's count endpoint), so it
+        runs `concurrency` at a time; the cache is read on the caller's thread.
+        """
+        to_count = []
+        for request, key in jobs:
+            if self.cache.get(self.full_key(request, key)) is not None:
+                self.summary.cache_hits += 1
+            else:
+                to_count.append((request, key))
+        with ThreadPoolExecutor(self.concurrency, thread_name_prefix="llm-count") as pool:
+            counts = list(pool.map(lambda job: self.provider.count_input_tokens(job[0]), to_count))
+        total = 0.0
+        for (request, key), tokens in zip(to_count, counts, strict=True):
+            if tokens > LONG_PROMPT_TOKENS:
+                self.summary.long_prompts += 1
+                logger.warning(
+                    "request for %s has %d input tokens, above the %d-token price tier",
+                    key,
+                    tokens,
+                    LONG_PROMPT_TOKENS,
+                )
+            total += Usage(input=tokens, output=request.max_output_tokens).cost(self.prices)
+        self.summary.estimated_cost += total
+        return total
 
     def _account(self, key: CacheKey, usage: Usage, outcome: Outcome) -> None:
         prompt = usage.input + usage.cache_read + usage.cache_write
