@@ -125,9 +125,10 @@ uv run sarafan windows path/to/chat/result.json --evaluate
 `windows` cuts the kept messages into overlapping windows, the unit the
 card model reads: 60 consecutive messages of a stream (each forum topic is a
 stream, everything else is one more), a new window every 40 messages
-(`window_size`, `window_step`). A reply whose target lies outside its window
-gets the target attached as context, following the chain up to two steps
-(at most 20 per window). A window above `window_max_tokens` (12,000,
+(`window_size`, `window_step`). The reply thread around a window is attached
+as context: the targets of its replies (up to two steps up the chain) and
+the linked replies to its messages, however late, so a question sees all its
+answers; at most 30 per window, nearest in time first. A window above `window_max_tokens` (12,000,
 estimated) is halved. Windows sit at fixed positions, so a newer export
 changes only the last window of a stream and adds new ones. Episodes stay
 available as a measured baseline, but later stages read windows.

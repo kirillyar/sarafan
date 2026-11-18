@@ -3,8 +3,9 @@
 Episodes guess conversation boundaries with rules, which works poorly on a
 busy chat. Windows make no guess: each stream (a forum topic, or all
 messages without a known topic) is cut into overlapping runs of consecutive
-kept messages, and the model sorts out who answers whom. A reply whose
-target lies outside its window gets the target attached as context.
+kept messages, and the model sorts out who answers whom. The reply thread
+around a window (targets of its replies and replies to its messages) is
+attached as context.
 
 Windows sit at fixed positions from the start of their stream, so a newer
 export changes only the last window of a stream and adds new ones. Every run
@@ -12,6 +13,7 @@ recomputes all windows from the stored messages and writes only the ones
 that changed, like episode assembly.
 """
 
+import datetime as dt
 import hashlib
 import json
 import random
@@ -28,7 +30,7 @@ from sarafan.config import (
 from sarafan.models import StoredMessage, Window
 from sarafan.storage import Store
 
-MAX_CONTEXT = 20
+MAX_CONTEXT = 30
 CONTEXT_STEPS = 2
 CHARS_PER_TOKEN = 2.5  # local estimate, the same as the OpenAI adapter's
 MAIN_STREAM = "main"  # messages without a topic or with an unknown one
@@ -60,18 +62,34 @@ def _message_tokens(message: StoredMessage) -> int:
     return estimate_tokens(message.text) + 8
 
 
+@dataclass(frozen=True)
+class _Index:
+    by_id: dict[int, StoredMessage]
+    replies: dict[int, list[int]]  # message id -> kept messages replying to it
+
+
+def _index(messages: Iterable[StoredMessage]) -> _Index:
+    by_id = {m.message_id: m for m in messages}
+    replies: dict[int, list[int]] = {}
+    for message in sorted(by_id.values(), key=lambda m: m.message_id):
+        target = message.reply_to_message_id
+        if message.drop_reason is None and target is not None:
+            replies.setdefault(target, []).append(message.message_id)
+    return _Index(by_id, replies)
+
+
 def build_windows(messages: Iterable[StoredMessage], params: WindowParams) -> list[Window]:
     """All windows of the kept messages; `messages` are all stored messages."""
-    by_id = {m.message_id: m for m in messages}
+    index = _index(messages)
     streams: dict[str, list[StoredMessage]] = {}
-    for message in sorted(by_id.values(), key=lambda m: m.message_id):
+    for message in sorted(index.by_id.values(), key=lambda m: m.message_id):
         if message.drop_reason is None:
             streams.setdefault(stream_of(message), []).append(message)
     windows: list[Window] = []
     for stream, kept in sorted(streams.items()):
         for start in _starts(len(kept), params):
             run = kept[start : start + params.size]
-            windows += _fit(stream, run, by_id, params.max_tokens)
+            windows += _fit(stream, run, index, params.max_tokens)
     return sorted(windows, key=lambda w: w.window_id)
 
 
@@ -84,50 +102,58 @@ def _starts(count: int, params: WindowParams) -> list[int]:
     return starts
 
 
-def _fit(
-    stream: str, run: list[StoredMessage], by_id: dict[int, StoredMessage], max_tokens: int
-) -> list[Window]:
+def _fit(stream: str, run: list[StoredMessage], index: _Index, max_tokens: int) -> list[Window]:
     """The window, or its halves (recursively) when it is over the token limit."""
-    window = _window(stream, run, by_id)
+    window = _window(stream, run, index)
     if window.tokens <= max_tokens or len(run) == 1:
         return [window]
     middle = len(run) // 2
-    return _fit(stream, run[:middle], by_id, max_tokens) + _fit(
-        stream, run[middle:], by_id, max_tokens
+    return _fit(stream, run[:middle], index, max_tokens) + _fit(
+        stream, run[middle:], index, max_tokens
     )
 
 
-def context_for(run: list[StoredMessage], by_id: dict[int, StoredMessage]) -> list[int]:
-    """Reply targets outside the run, up to two steps up the chain.
+def context_for(run: list[StoredMessage], index: _Index) -> list[int]:
+    """The reply thread around the run, outside it, in both directions.
 
-    Dropped messages are passed through without being attached; at most
-    MAX_CONTEXT messages are attached, in order of first need.
+    Up: the reply target of a window message, and its target in turn (two
+    steps), passing through dropped messages without attaching them. Down:
+    linked replies to window messages, however late, so a question sees all
+    its answers. At most MAX_CONTEXT messages, nearest in time to the run
+    first; returned in id order.
     """
     inside = {m.message_id for m in run}
-    attached: list[int] = []
+    found: set[int] = set()
     for message in run:
-        target = message.reply_to_message_id
-        steps = 0
-        while target is not None and steps < CONTEXT_STEPS and len(attached) < MAX_CONTEXT:
-            if target in inside:
-                break
-            parent = by_id.get(target)
+        target, steps = message.reply_to_message_id, 0
+        while target is not None and target not in inside and steps < CONTEXT_STEPS:
+            parent = index.by_id.get(target)
             if parent is None:
                 break
             if parent.drop_reason is None:
-                if target not in attached:
-                    attached.append(target)
+                found.add(target)
                 steps += 1
             target = parent.reply_to_message_id
-    return sorted(attached)
+        found.update(r for r in index.replies.get(message.message_id, []) if r not in inside)
+    start, end = run[0].date, run[-1].date
+
+    def distance(message_id: int) -> tuple[float, int]:
+        date = index.by_id[message_id].date
+        gap = (start - date) if date < start else (date - end) if date > end else dt.timedelta()
+        return gap.total_seconds(), message_id
+
+    return sorted(sorted(found, key=distance)[:MAX_CONTEXT])
 
 
-def _window(stream: str, run: list[StoredMessage], by_id: dict[int, StoredMessage]) -> Window:
-    context = context_for(run, by_id)
+def _window(stream: str, run: list[StoredMessage], index: _Index) -> Window:
+    by_id = index.by_id
+    context = context_for(run, index)
     tokens = sum(_message_tokens(m) for m in run) + sum(_message_tokens(by_id[i]) for i in context)
     payload = {
         "messages": [[m.message_id, m.author, m.reply_to_message_id, m.text] for m in run],
-        "context": [[i, by_id[i].author, by_id[i].text] for i in context],
+        "context": [
+            [i, by_id[i].author, by_id[i].reply_to_message_id, by_id[i].text] for i in context
+        ],
     }
     data = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     return Window(

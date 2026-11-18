@@ -15,6 +15,7 @@ from sarafan.windows import (
     MAX_CONTEXT,
     WindowParams,
     WindowsResult,
+    _index,
     _starts,
     build_windows,
     context_for,
@@ -86,7 +87,12 @@ def test_streams_and_dropped_messages() -> None:
     ]
 
 
-def test_context_follows_replies_out_of_the_window() -> None:
+def ctx(run: list[int], messages: list[StoredMessage]) -> list[int]:
+    index = _index(messages)
+    return context_for([index.by_id[i] for i in run], index)
+
+
+def test_context_follows_replies_up_the_chain() -> None:
     messages = [
         msg(1),
         msg(2, reply=1),
@@ -95,21 +101,29 @@ def test_context_follows_replies_out_of_the_window() -> None:
         msg(11, reply=10),  # inside the window: no context
         msg(12, reply=999),  # target not stored
     ]
-    by_id = {m.message_id: m for m in messages}
-    assert context_for([by_id[10], by_id[11], by_id[12]], by_id) == [1, 2]
+    assert ctx([10, 11, 12], messages) == [1, 2]
     # Two steps at most.
     chain = [msg(1), msg(2, reply=1), msg(3, reply=2), msg(10, reply=3)]
-    chain_by_id = {m.message_id: m for m in chain}
-    assert context_for([chain_by_id[10]], chain_by_id) == [2, 3]
+    assert ctx([10], chain) == [2, 3]
 
 
-def test_context_is_capped() -> None:
-    messages = [msg(i) for i in range(1, 31)]
-    messages += [msg(100 + i, reply=i) for i in range(1, 31)]
-    by_id = {m.message_id: m for m in messages}
-    context = context_for([by_id[100 + i] for i in range(1, 31)], by_id)
+def test_context_includes_late_replies_to_window_messages() -> None:
+    messages = [
+        msg(1),
+        msg(2),
+        msg(500, reply=1),  # a late answer, outside the window
+        msg(600, reply=2, dropped="sticker"),  # dropped: not attached
+        msg(700, reply=500),  # a reply to the answer, not to a window message
+    ]
+    assert ctx([1, 2], messages) == [500]
+
+
+def test_context_is_capped_nearest_first() -> None:
+    messages = [msg(i) for i in range(1, 41)]
+    messages += [msg(100 + i, reply=i) for i in range(1, 41)]
+    context = ctx([100 + i for i in range(1, 41)], messages)
     assert len(context) == MAX_CONTEXT
-    assert context == list(range(1, MAX_CONTEXT + 1))  # in order of first need
+    assert context == list(range(41 - MAX_CONTEXT, 41))  # the latest targets are nearest
 
 
 def test_window_over_the_token_limit_is_halved() -> None:
