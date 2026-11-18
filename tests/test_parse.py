@@ -53,7 +53,7 @@ def _parse(raw: dict[str, Any], pseudonyms: Pseudonyms | None = None) -> Any:
 
 def test_plain_string_text() -> None:
     message = _parse(_msg(text=" Hello\r\nworld ", text_entities=[]))
-    assert message.text == ""  # entities are authoritative
+    assert message.text == "Hello\nworld"  # empty entities do not lose the text
     fallback = _msg(text=" Hello\r\nworld ")
     del fallback["text_entities"]
     assert _parse(fallback).text == "Hello\nworld"
@@ -123,6 +123,11 @@ def test_names_in_text_are_pseudonymised() -> None:
     assert message.author == "user_1"
     assert message.text == "Ask user_2 or @user_3, not @user_3 or @ExampleServiceBot"
     assert "Other Person" not in message.text
+
+
+def test_mention_name_without_user_id_is_hidden() -> None:
+    raw = _msg(**_entities({"type": "mention_name", "text": "Other Person"}))
+    assert _parse(raw).text == "[name]"
 
 
 def test_mention_name_matches_author_pseudonym() -> None:
@@ -230,6 +235,17 @@ def test_deleted_account_keeps_stable_pseudonym() -> None:
 @pytest.mark.parametrize("message_type", ["service", "unexpected"])
 def test_non_messages_are_skipped(message_type: str) -> None:
     assert _parse(_msg(type=message_type, action="pin_message")) is None
+
+
+@pytest.mark.parametrize("bad_id", [None, "x", "absent"])
+def test_invalid_message_id(bad_id: str | None) -> None:
+    raw = _msg()
+    if bad_id == "absent":
+        del raw["id"]
+    else:
+        raw["id"] = bad_id
+    with pytest.raises(SarafanError, match="message without a valid id"):
+        _parse(raw)
 
 
 @pytest.mark.parametrize("missing", ["from_id", "date_unixtime"])

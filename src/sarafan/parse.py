@@ -102,11 +102,12 @@ def flatten_text(raw: RawMessage, pseudonyms: Pseudonyms) -> str:
     """Plain text of a message with names replaced by pseudonyms.
 
     `text_entities` covers the whole text in both export shapes, so it is the
-    preferred source; `text` is the fallback when entities are missing.
+    preferred source; `text` is the fallback when entities are missing or
+    empty, so text is never silently lost.
     """
-    entities = raw.get("text_entities")
-    if entities is None:
-        text = raw.get("text", "")
+    entities = raw.get("text_entities") or []
+    text = raw.get("text", "")
+    if not entities and text:
         if isinstance(text, str):
             entities = [{"type": "plain", "text": text}]
         else:
@@ -120,8 +121,10 @@ def _entity_text(entity: RawMessage, pseudonyms: Pseudonyms) -> str:
     text = str(entity.get("text", ""))
     if kind in MASKED_ENTITIES:
         return MASKED_ENTITIES[kind]
-    if kind == "mention_name" and isinstance(entity.get("user_id"), int):
-        return pseudonyms.for_user_id(entity["user_id"])
+    if kind == "mention_name":
+        user_id = entity.get("user_id")
+        # Without an id the text is a bare display name: never let it through.
+        return pseudonyms.for_user_id(user_id) if isinstance(user_id, int) else "[name]"
     if kind == "mention":
         username = text.removeprefix("@")
         if not username or username.lower().endswith("bot"):
@@ -174,7 +177,10 @@ def parse_message(
     """Normalise one export element; service messages and others yield None."""
     if raw.get("type") != "message":
         return None
-    message_id = int(raw["id"])
+    try:
+        message_id = int(raw["id"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise SarafanError(f"message without a valid id: {exc!r}") from exc
     try:
         from_id = str(raw["from_id"])
         date = _timestamp(raw["date_unixtime"])
