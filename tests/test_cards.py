@@ -429,7 +429,7 @@ def test_cards_command_reports_a_stop(
 
 
 def test_script_hint_for_non_latin_chats() -> None:
-    cyrillic = "какое масло?"  # escapes
+    cyrillic = "\u043a\u0430\u043a\u043e\u0435 \u043c\u0430\u0441\u043b\u043e?"  # "which oil?"
     assert dominant_script(cyrillic + " ok") == "CYRILLIC"
     assert dominant_script("which oil?") == "LATIN"
     assert dominant_script("123 ?!") is None
