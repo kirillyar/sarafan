@@ -15,8 +15,9 @@ message links, and confirmation/objection counts.
 
 - One chat = one folder. `sarafan init result.json` writes `sarafan.toml` next
   to the export (chat name, id and link template taken from the export;
-  `--from other/sarafan.toml` copies topics, notebook and description). State
-  lives in `.sarafan/` in the same folder, so chats run in parallel.
+  `--from other/sarafan.toml` copies topics, notebook, description and Misc
+  title). State lives in `.sarafan/` in the same folder, so chats run in
+  parallel.
 - Every other command takes the same export path and reads `sarafan.toml`.
 - `sarafan topics` proposes a topic list from a sample of episodes; the owner
   edits it into `sarafan.toml`. Topics are per chat.
