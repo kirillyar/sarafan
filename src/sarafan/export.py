@@ -13,7 +13,7 @@ _HEADER_FIELDS = ("name", "type", "id")
 class ChatInfo(BaseModel):
     """Top-level fields of `result.json` (see docs/telegram-export-format.md)."""
 
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, strict=True)
 
     name: str
     type: str

@@ -115,11 +115,17 @@ class Store:
 
     @classmethod
     def open(cls, path: Path, chat_id: int) -> Self:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(path)
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            conn = sqlite3.connect(path)
+        except (OSError, sqlite3.Error) as exc:
+            raise SarafanError(f"cannot open state database {path}: {exc}") from exc
         try:
             conn.execute("PRAGMA foreign_keys = ON")
             migrate(conn)
+        except sqlite3.DatabaseError as exc:
+            conn.close()
+            raise SarafanError(f"{path} is not a usable state database: {exc}") from exc
         except Exception:
             conn.close()
             raise

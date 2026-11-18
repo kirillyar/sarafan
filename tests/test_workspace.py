@@ -102,3 +102,38 @@ def test_workspaces_are_independent(make_export: ExportFactory) -> None:
     init_workspace(one)
     init_workspace(two)
     assert open_workspace(one).db_path != open_workspace(two).db_path
+
+
+def test_init_reports_invalid_values(make_export: ExportFactory) -> None:
+    export = make_export()
+    with pytest.raises(SarafanError, match=r"cannot create sarafan\.toml"):
+        init_workspace(export, notebook="")
+    assert not config_path_for(export).exists()
+
+
+def test_init_rejects_blank_chat_name(make_export: ExportFactory) -> None:
+    with pytest.raises(SarafanError, match=r"cannot create sarafan\.toml"):
+        init_workspace(make_export(name="   "))
+
+
+def test_init_from_missing_template(make_export: ExportFactory) -> None:
+    export = make_export()
+    with pytest.raises(SarafanError, match=r"other\.toml not found$"):
+        init_workspace(export, from_config=export.parent / "other.toml")
+
+
+def test_state_file_that_is_not_a_database(make_export: ExportFactory) -> None:
+    export = make_export()
+    workspace = init_workspace(export)
+    workspace.state_dir.mkdir()
+    workspace.db_path.write_text("not a database", encoding="utf-8")
+    with pytest.raises(SarafanError, match="is not a usable state database"):
+        workspace.open_store()
+
+
+def test_state_dir_cannot_be_created(make_export: ExportFactory) -> None:
+    export = make_export()
+    workspace = init_workspace(export)
+    workspace.state_dir.write_text("a file in the way", encoding="utf-8")
+    with pytest.raises(SarafanError, match="cannot open state database"):
+        workspace.open_store()

@@ -47,9 +47,10 @@ def test_public_chat_needs_username() -> None:
         link_template_for(_info("public_supergroup"), None)
 
 
-def test_empty_username() -> None:
-    with pytest.raises(SarafanError, match="must not be empty"):
-        link_template_for(_info("public_supergroup"), " @ ")
+@pytest.mark.parametrize("username", [" @ ", "bad name", "club/x", "clüb"])
+def test_invalid_username(username: str) -> None:
+    with pytest.raises(SarafanError, match="invalid --username"):
+        link_template_for(_info("public_supergroup"), username)
 
 
 def test_unsupported_chat_type() -> None:
@@ -80,8 +81,18 @@ def test_dump_has_comments_and_defaults() -> None:
 
 
 def test_missing_config(tmp_path: Path) -> None:
-    with pytest.raises(SarafanError, match="run `sarafan init` first"):
+    with pytest.raises(SarafanError, match=r"not found$"):
         load_config(tmp_path / "sarafan.toml")
+
+
+def test_unreadable_config(tmp_path: Path) -> None:
+    with pytest.raises(SarafanError, match="cannot read"):
+        load_config(tmp_path)  # a directory
+
+
+def test_unwritable_config(tmp_path: Path) -> None:
+    with pytest.raises(SarafanError, match="cannot write"):
+        write_config(tmp_path / "missing" / "sarafan.toml", _config())
 
 
 def test_invalid_toml(tmp_path: Path) -> None:

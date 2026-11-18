@@ -50,3 +50,13 @@ def test_invalid_json(tmp_path: Path) -> None:
 def test_missing_file(tmp_path: Path) -> None:
     with pytest.raises(SarafanError, match="cannot read export"):
         read_chat_info(tmp_path / "absent.json")
+
+
+def test_header_types_are_strict(tmp_path: Path) -> None:
+    export = tmp_path / "result.json"
+    export.write_text(
+        '{"name": "x", "type": "private_supergroup", "id": "4242", "messages": []}',
+        encoding="utf-8",
+    )
+    with pytest.raises(SarafanError, match="does not look like"):
+        read_chat_info(export)

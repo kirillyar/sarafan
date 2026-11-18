@@ -3,6 +3,8 @@
 from dataclasses import dataclass
 from pathlib import Path
 
+from pydantic import ValidationError
+
 from sarafan.config import (
     CONFIG_FILE_NAME,
     ChatConfig,
@@ -62,24 +64,28 @@ def init_workspace(
         raise SarafanError(f"{config_path} already exists; edit it or delete it first")
     info = read_chat_info(export)
     template = load_config(from_config) if from_config is not None else None
-    config = ChatConfig(
-        chat=ChatSection(
-            name=info.name,
-            id=info.id,
-            type=info.type,
-            link_template=link_template_for(info, username),
-        ),
-        notebook=_pick(notebook, template.notebook if template else None, info.name),
-        description=_pick(description, template.description if template else None, ""),
-        topics=list(template.topics) if template else [],
-    )
+    link_template = link_template_for(info, username)
+    try:
+        config = ChatConfig(
+            chat=ChatSection(
+                name=info.name, id=info.id, type=info.type, link_template=link_template
+            ),
+            notebook=_pick(notebook, template.notebook if template else None, info.name),
+            description=_pick(description, template.description if template else None, ""),
+            topics=list(template.topics) if template else [],
+        )
+    except ValidationError as exc:
+        raise SarafanError(f"cannot create {CONFIG_FILE_NAME}:\n{exc}") from exc
     write_config(config_path, config)
     return Workspace(export=export, config=config)
 
 
 def open_workspace(export: Path) -> Workspace:
     """Load the config next to the export and check it belongs to this chat."""
-    config = load_config(config_path_for(export))
+    config_path = config_path_for(export)
+    if not config_path.exists():
+        raise SarafanError(f"{config_path} not found; run `sarafan init` first")
+    config = load_config(config_path)
     info = read_chat_info(export)
     _check_same_chat(config, info, export)
     return Workspace(export=export, config=config)

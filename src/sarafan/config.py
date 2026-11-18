@@ -1,5 +1,6 @@
 """Per-chat configuration stored in `sarafan.toml` next to the export."""
 
+import re
 import tomllib
 from pathlib import Path
 from typing import Annotated
@@ -16,6 +17,7 @@ MESSAGE_ID_PLACEHOLDER = "{message_id}"
 
 NonEmptyStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
+_USERNAME = re.compile(r"[A-Za-z0-9_]+")
 _PRIVATE_LINK_TYPES = frozenset({"private_supergroup"})
 _PUBLIC_TYPES = frozenset({"public_supergroup", "public_channel"})
 
@@ -55,8 +57,10 @@ def link_template_for(info: ChatInfo, username: str | None) -> str:
     """
     if username is not None:
         name = username.strip().removeprefix("@")
-        if not name:
-            raise SarafanError("--username must not be empty")
+        if not _USERNAME.fullmatch(name):
+            raise SarafanError(
+                f"invalid --username {username!r}: use letters, digits and underscores"
+            )
         return f"https://t.me/{name}/{MESSAGE_ID_PLACEHOLDER}"
     if info.type in _PRIVATE_LINK_TYPES:
         return f"https://t.me/c/{info.id}/{MESSAGE_ID_PLACEHOLDER}"
@@ -70,7 +74,9 @@ def load_config(path: Path) -> ChatConfig:
         with path.open("rb") as stream:
             data = tomllib.load(stream)
     except FileNotFoundError as exc:
-        raise SarafanError(f"{path} not found; run `sarafan init` first") from exc
+        raise SarafanError(f"{path} not found") from exc
+    except OSError as exc:
+        raise SarafanError(f"cannot read {path}: {exc.strerror}") from exc
     except tomllib.TOMLDecodeError as exc:
         raise SarafanError(f"{path} is not valid TOML: {exc}") from exc
     try:
@@ -108,4 +114,7 @@ def dump_config(config: ChatConfig) -> str:
 
 
 def write_config(path: Path, config: ChatConfig) -> None:
-    path.write_text(dump_config(config), encoding="utf-8")
+    try:
+        path.write_text(dump_config(config), encoding="utf-8")
+    except OSError as exc:
+        raise SarafanError(f"cannot write {path}: {exc.strerror}") from exc
