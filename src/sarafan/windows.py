@@ -113,14 +113,13 @@ def _fit(stream: str, run: list[StoredMessage], index: _Index, max_tokens: int) 
     )
 
 
-def context_for(run: list[StoredMessage], index: _Index) -> list[int]:
+def context_candidates(run: list[StoredMessage], index: _Index) -> set[int]:
     """The reply thread around the run, outside it, in both directions.
 
     Up: the reply target of a window message, and its target in turn (two
     steps), passing through dropped messages without attaching them. Down:
     linked replies to window messages, however late, so a question sees all
-    its answers. At most MAX_CONTEXT messages, nearest in time to the run
-    first; returned in id order.
+    its answers. Not yet capped: see context_for.
     """
     inside = {m.message_id for m in run}
     found: set[int] = set()
@@ -135,6 +134,15 @@ def context_for(run: list[StoredMessage], index: _Index) -> list[int]:
                 steps += 1
             target = parent.reply_to_message_id
         found.update(r for r in index.replies.get(message.message_id, []) if r not in inside)
+    return found
+
+
+def context_for(run: list[StoredMessage], index: _Index) -> list[int]:
+    """The reply thread around the run, at most MAX_CONTEXT messages.
+
+    The nearest in time to the run are kept; returned in id order.
+    """
+    found = context_candidates(run, index)
     start, end = run[0].date, run[-1].date
 
     def distance(message_id: int) -> tuple[float, int]:
@@ -209,6 +217,8 @@ class WindowEvaluation:
     windows: int
     tokens: int  # total input tokens to send
     overlap: float  # window message slots per kept message
+    context_cut: int  # context messages left out by the MAX_CONTEXT cap
+    windows_capped: int  # windows that hit the cap
 
     @property
     def covered_share(self) -> float:
@@ -243,6 +253,11 @@ def evaluate_windows(
     trial_holding = _holding(build_windows(trial, params))
     hidden_inside = sum(any(replies[r] in w.message_ids for w in trial_holding[r]) for r in hidden)
     slots = sum(len(w.message_ids) for w in windows)
+    index = _index(messages)
+    cuts = [
+        len(context_candidates([index.by_id[i] for i in w.message_ids], index)) - len(w.context_ids)
+        for w in windows
+    ]
     return WindowEvaluation(
         replies=len(replies),
         covered=covered,
@@ -251,6 +266,8 @@ def evaluate_windows(
         windows=len(windows),
         tokens=sum(w.tokens for w in windows),
         overlap=slots / len(kept) if kept else 0.0,
+        context_cut=sum(cuts),
+        windows_capped=sum(cut > 0 for cut in cuts),
     )
 
 

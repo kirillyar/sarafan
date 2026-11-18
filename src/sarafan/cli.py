@@ -205,6 +205,10 @@ def _echo_window_evaluation(result: WindowEvaluation) -> None:
     )
     typer.echo(f"  windows: {result.windows}, input tokens to send: {result.tokens}")
     typer.echo(f"  overlap factor: {result.overlap:.2f}")
+    typer.echo(
+        f"  context messages cut by the cap: {result.context_cut} "
+        f"in {result.windows_capped} windows"
+    )
 
 
 DryRun = Annotated[

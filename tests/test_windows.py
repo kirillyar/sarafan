@@ -124,6 +124,10 @@ def test_context_is_capped_nearest_first() -> None:
     context = ctx([100 + i for i in range(1, 41)], messages)
     assert len(context) == MAX_CONTEXT
     assert context == list(range(41 - MAX_CONTEXT, 41))  # the latest targets are nearest
+    result = evaluate_windows(messages, WindowParams(size=40, step=40))
+    # Both windows hit the cap: the targets see 40 replies, the replies 40 targets.
+    assert result.context_cut == 2 * (40 - MAX_CONTEXT)
+    assert result.windows_capped == 2
 
 
 def test_window_over_the_token_limit_is_halved() -> None:
@@ -175,6 +179,7 @@ def test_evaluate_windows() -> None:
     assert result.hidden_share == 0.0  # the targets are never inside the reply's window
     assert result.windows == 4
     assert result.overlap == pytest.approx(1.0)
+    assert (result.context_cut, result.windows_capped) == (0, 0)
     close = [msg(1), msg(2, reply=1)] * 1
     assert evaluate_windows(close, WindowParams()).covered_share == 1.0
 
@@ -211,6 +216,7 @@ def test_windows_command_and_stats(make_export: ExportFactory) -> None:
     evaluation = runner.invoke(app, ["windows", str(export), "--evaluate"])
     assert evaluation.output.splitlines()[0] == "evaluation (nothing stored)"
     assert "  overlap factor: 1.20" in evaluation.output
+    assert "  context messages cut by the cap: 0 in 0 windows" in evaluation.output
     stats = runner.invoke(app, ["stats", str(export)]).output.splitlines()
     assert any(line.startswith("  windows: 2 in 1 streams") for line in stats)
 
