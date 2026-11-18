@@ -100,3 +100,29 @@ back from the cache with the old ones.
 Changed to: the LLM layer itself adds a hash of the instructions, the
 response schema and the provider options to the key, so no stage can forget.
 Cost: editing the topic list re-extracts every card of the chat.
+
+## 2026-11-18. The first real sample: output decides the cost, and speed the schedule
+
+Tried: `sarafan cards --sample 1%` on windows, both real chats, default
+model at low effort.
+
+| 1% of windows              | Chat A  | Chat B  |
+|----------------------------|---------|---------|
+| Windows sent               | 36      | 52      |
+| Cards                      | 307     | 275     |
+| Cards per window           | 8.5     | 5.3     |
+| Windows without cards      | 0       | 2       |
+| Cards over 400 tokens      | 3       | 4       |
+| Input / output tokens      | 333k / 137k | 354k / 98k |
+| Cost of the sample         | $0.093  | $0.070  |
+| Projected full run         | $9.22   | $7.08   |
+
+Found: the earlier estimate of $1.5 per chat counted input only. Cards are
+long structured output, output tokens cost five times more, so output is
+most of the bill. The number of cards is therefore the main cost lever, and
+8.5 cards per window with no empty window on chat A may mean the prompt is
+too generous; the owner's review of the sample decides.
+Found: requests went one at a time, about 17 seconds per window, which is
+about 17 hours for one chat.
+Changed to: requests are sent concurrently (setting `[llm] concurrency`).
+Result: not measured yet.
