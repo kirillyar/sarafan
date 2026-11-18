@@ -141,8 +141,8 @@ uv run sarafan topics path/to/chat/result.json --dry-run
 uv run sarafan topics path/to/chat/result.json
 ```
 
-`topics` asks the model to propose a topic list from 300 episodes spread
-over time (`--sample`), read in portions and then merged into 15-25 topics
+`topics` asks the model to propose a topic list from 60 windows spread over
+time (`--sample`), read in portions and then merged into 15-25 topics
 (`--min-topics`, `--max-topics`), titled in the language of the chat. Forum
 sections are given as a hint. If `sarafan.toml` already has topics, only
 additions and merges are proposed, so titles stay stable. The command never

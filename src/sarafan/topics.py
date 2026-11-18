@@ -1,6 +1,6 @@
 """`sarafan topics`: propose a topic list from a sample of episodes.
 
-The sample is spread evenly over time and processed in portions; one more
+The sample of windows is spread evenly over time and processed in portions; one more
 request merges the portions' proposals into a list without duplicates. When
 sarafan.toml already has topics, only additions and merges are proposed, so
 titles stay stable between runs. The command never edits sarafan.toml: it
@@ -19,19 +19,20 @@ from sarafan.config import TopicSpec, topics_array
 from sarafan.errors import SarafanError
 from sarafan.llm.client import LLMClient
 from sarafan.llm.types import Request, Turn
-from sarafan.models import Episode, StoredMessage
+from sarafan.models import StoredMessage, Window
 from sarafan.prefilter import FEW_WORDS
 from sarafan.storage import Store
 
-PORTION_PROMPT_VERSION = "topics-portion-v1"
-MERGE_PROMPT_VERSION = "topics-merge-v1"
+PORTION_PROMPT_VERSION = "topics-portion-v2"  # v2: windows instead of episodes
+MERGE_PROMPT_VERSION = "topics-merge-v2"
 PROPOSAL_FILE_NAME = "topics_proposal.toml"
 
-DEFAULT_SAMPLE = 300
+DEFAULT_SAMPLE = 60  # windows; about as many messages as 300 episodes
 DEFAULT_MIN_TOPICS = 15
 DEFAULT_MAX_TOPICS = 25
-PORTION_EPISODES = 30
-EPISODE_CHARS = 1200  # per episode in a prompt; long episodes are shortened
+PORTION_WINDOWS = 10
+WINDOW_CHARS = 4000  # per window in a prompt; longer ones are shortened
+DRY_RUN_PROPOSALS_PER_PORTION = 30
 PORTION_OUTPUT_TOKENS = 4000
 MERGE_OUTPUT_TOKENS = 8000
 
@@ -71,30 +72,28 @@ class MergeAnswer(BaseModel):
 # Sample
 
 
-def select_sample(
-    episodes: list[Episode], messages: dict[int, StoredMessage], size: int
-) -> list[Episode]:
-    """Up to `size` episodes spread evenly over time.
+def select_sample(windows: list[Window], size: int) -> list[Window]:
+    """Up to `size` windows spread evenly over time (message ids grow with time)."""
+    ordered = sorted(windows, key=lambda w: w.window_id)
+    if len(ordered) <= size:
+        return ordered
+    step = len(ordered) / size
+    return [ordered[int(i * step)] for i in range(size)]
 
-    Single-message episodes of a few words carry no topic and are left out.
+
+def render_window(window: Window, messages: dict[int, StoredMessage]) -> str:
+    """Window text with pseudonymous authors, shortened to WINDOW_CHARS.
+
+    Messages of a few words say little about a topic and are left out.
     """
-    usable = [
-        e
-        for e in sorted(episodes, key=lambda e: (e.date_from, e.episode_id))
-        if len(e.message_ids) > 1 or len(messages[e.message_ids[0]].text.split()) > FEW_WORDS
+    lines = [
+        f"{messages[i].author}: {messages[i].text}"
+        for i in window.message_ids
+        if len(messages[i].text.split()) > FEW_WORDS
     ]
-    if len(usable) <= size:
-        return usable
-    step = len(usable) / size
-    return [usable[int(i * step)] for i in range(size)]
-
-
-def render_episode(episode: Episode, messages: dict[int, StoredMessage]) -> str:
-    """Episode text with pseudonymous authors, shortened to EPISODE_CHARS."""
-    lines = [f"{messages[i].author}: {messages[i].text}" for i in episode.message_ids]
     text = "\n".join(lines)
-    if len(text) > EPISODE_CHARS:
-        text = text[:EPISODE_CHARS].rstrip() + " [...]"
+    if len(text) > WINDOW_CHARS:
+        text = text[:WINDOW_CHARS].rstrip() + " [...]"
     return text
 
 
@@ -127,18 +126,19 @@ def portion_request(
         part
         for part in (
             "You help organise the knowledge of a group chat into topics. Below are "
-            "discussions from the chat. Propose topics that would group the practical "
-            "questions and experiences discussed. A topic is a short title and a "
-            "one-line description. Write titles and descriptions in the language of the "
-            "messages. Do not propose a catch-all topic such as 'other': it always "
-            "exists. Prefer topics that many discussions would fall into.",
+            "excerpts of consecutive messages from the chat. Propose topics that "
+            "would group the practical questions and experiences discussed. A topic "
+            "is a short title and a one-line description. Write titles and "
+            "descriptions in the language of the messages. Do not propose a "
+            "catch-all topic such as 'other': it always exists. Prefer topics that "
+            "many discussions would fall into.",
             _chat_context(description, forum_titles),
             _existing_block(existing)
             + ("\nPropose only topics that are missing from it." if existing else ""),
         )
         if part
     )
-    body = "\n\n".join(f"Discussion {n}:\n{text}" for n, text in enumerate(portion, start=1))
+    body = "\n\n".join(f"Excerpt {n}:\n{text}" for n, text in enumerate(portion, start=1))
     return Request(
         instructions=instructions,
         turns=(Turn("user", body),),
@@ -226,30 +226,30 @@ def propose_topics(  # noqa: PLR0913 - settings of one stage run
     max_topics: int = DEFAULT_MAX_TOPICS,
     dry_run: bool = False,
 ) -> TopicsResult:
-    episodes = store.load_episodes()
-    if not episodes:
-        raise SarafanError("no episodes stored; run `sarafan episodes` first")
+    windows = store.load_windows()
+    if not windows:
+        raise SarafanError("no windows stored; run `sarafan windows` first")
     messages = {m.message_id: m for m in store.load_messages()}
     forum_titles = [t.title for t in store.load_topics()]
-    sample = select_sample(episodes, messages, sample_size)
-    portions = [sample[i : i + PORTION_EPISODES] for i in range(0, len(sample), PORTION_EPISODES)]
+    sample = select_sample(windows, sample_size)
+    portions = [sample[i : i + PORTION_WINDOWS] for i in range(0, len(sample), PORTION_WINDOWS)]
 
     proposals: list[TopicProposal] = []
     estimated = 0.0
     for portion in portions:
         request = portion_request(
-            [render_episode(e, messages) for e in portion], description, forum_titles, existing
+            [render_window(w, messages) for w in portion], description, forum_titles, existing
         )
-        key = client.key(_hash([e.content_hash for e in portion]), PORTION_PROMPT_VERSION)
+        key = client.key(_hash([w.content_hash for w in portion]), PORTION_PROMPT_VERSION)
         if dry_run:
             estimated += client.estimate(request, key)
         else:
             proposals += client.ask(request, PortionAnswer, key).topics
     if dry_run:
-        # The merge input is not known yet; price it as if every portion
-        # filled its output limit, which overstates rather than understates.
-        filler = TopicProposal(title="x", description="x" * 80)
-        guess = [filler] * (len(portions) * PORTION_OUTPUT_TOKENS // 40)
+        # The merge input is not known yet; price it with a generous number
+        # of proposals per portion.
+        filler = TopicProposal(title="x" * 20, description="x" * 80)
+        guess = [filler] * (len(portions) * DRY_RUN_PROPOSALS_PER_PORTION)
         request = merge_request(
             guess,
             description=description,
@@ -304,6 +304,10 @@ def _apply(
         names = [n for n in merge.merged_titles if n.casefold() in current]
         if len(names) < MIN_MERGED:  # fewer would be a rename, which is not allowed
             continue
+        if not merge.into.title.strip() or _reserved(merge.into.title, misc_title):
+            continue  # merging into the catch-all would drop current topics
+        if any(n.casefold() in replaced for n in names):
+            continue  # a title already merged once stays where the first merge put it
         into = TopicSpec(title=merge.into.title, description=merge.into.description)
         for name in names:
             replaced[name.casefold()] = into  # the first one keeps its place

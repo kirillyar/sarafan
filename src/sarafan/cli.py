@@ -262,7 +262,7 @@ def topics(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
             )
     except SarafanError as exc:
         raise _fail(str(exc)) from exc
-    typer.echo(f"sample: {result.sample} episodes in {result.portions} portions")
+    typer.echo(f"sample: {result.sample} windows in {result.portions} portions")
     if result.estimated_cost is not None:
         typer.echo(f"estimated cost: ${result.estimated_cost:.4f} (nothing sent)")
         return

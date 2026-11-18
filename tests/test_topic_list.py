@@ -11,15 +11,14 @@ from typer.testing import CliRunner
 
 from sarafan.cli import app
 from sarafan.config import TopicSpec, load_config
-from sarafan.episodes import run_episodes
 from sarafan.llm.client import LLMClient
 from sarafan.llm.types import Completion, Prices, Request, Usage
-from sarafan.models import Episode, StoredMessage
+from sarafan.models import StoredMessage, Window
 from sarafan.prefilter import run_prefilter
 from sarafan.synth import write
 from sarafan.topics import (
-    EPISODE_CHARS,
     PROPOSAL_FILE_NAME,
+    WINDOW_CHARS,
     MergeAnswer,
     TopicMerge,
     TopicProposal,
@@ -27,10 +26,11 @@ from sarafan.topics import (
     merge_request,
     portion_request,
     propose_topics,
-    render_episode,
+    render_window,
     select_sample,
     write_proposal,
 )
+from sarafan.windows import WindowParams, run_windows
 from sarafan.workspace import Workspace, init_workspace, open_workspace
 
 START = dt.datetime(2024, 3, 1, tzinfo=dt.UTC)
@@ -48,35 +48,35 @@ def _message(message_id: int, text: str = "a question with several words") -> St
     )
 
 
-def _episode(*ids: int) -> Episode:
-    return Episode(
-        episode_id=ids[0],
+def _window(*ids: int) -> Window:
+    return Window(
+        window_id=ids[0],
+        stream="main",
         message_ids=list(ids),
-        date_from=START + dt.timedelta(hours=ids[0]),
-        date_to=START + dt.timedelta(hours=ids[-1]),
-        participants=len(ids),
+        context_ids=[],
+        tokens=10,
         content_hash=f"h{ids[0]}",
     )
 
 
-def test_sample_is_spread_over_time_and_skips_tiny_episodes() -> None:
-    messages = {i: _message(i) for i in range(1, 101)}
-    messages[5] = _message(5, "ok thanks")  # single message, a few words
-    episodes = [_episode(i) for i in range(1, 101)]
-    episodes[9] = _episode(10, 11)  # two messages: kept even if short
-    sample = select_sample(list(reversed(episodes)), messages, 10)
-    assert [e.episode_id for e in sample] == [1, 11, 21, 31, 41, 51, 61, 71, 81, 91]
-    everything = select_sample(episodes, messages, 1000)
-    assert 5 not in [e.episode_id for e in everything]
-    assert len(everything) == 99
+def test_sample_is_spread_over_time() -> None:
+    windows = [_window(i) for i in range(1, 101)]
+    sample = select_sample(list(reversed(windows)), 10)
+    assert [w.window_id for w in sample] == [1, 11, 21, 31, 41, 51, 61, 71, 81, 91]
+    assert len(select_sample(windows, 1000)) == 100
 
 
-def test_render_episode_uses_pseudonyms_and_shortens() -> None:
-    messages = {1: _message(1, "short"), 2: _message(2, "x" * 2000)}
-    text = render_episode(_episode(1, 2), messages)
-    assert text.startswith("user_1: short\nuser_2: xxx")
+def test_render_window_uses_pseudonyms_skips_tiny_and_shortens() -> None:
+    messages = {
+        1: _message(1, "a question with several words"),
+        2: _message(2, "ok thanks"),  # a few words: left out
+        3: _message(3, "x " * 3000),
+    }
+    text = render_window(_window(1, 2, 3), messages)
+    assert text.startswith("user_1: a question with several words\nuser_3: x x")
+    assert "ok thanks" not in text
     assert text.endswith(" [...]")
-    assert len(text) <= EPISODE_CHARS + 6
+    assert len(text) <= WINDOW_CHARS + 6
 
 
 def test_prompts_carry_context() -> None:
@@ -85,7 +85,7 @@ def test_prompts_carry_context() -> None:
     assert "The chat is about: Example Roadster owners" in fresh.instructions
     assert "forum with these sections" in fresh.instructions
     assert "There is no topic list yet." in fresh.instructions
-    assert "Discussion 1:\nuser_1: hi" in fresh.turns[0].text
+    assert "Excerpt 1:\nuser_1: hi" in fresh.turns[0].text
     update = portion_request(["user_1: hi"], "", [], existing)
     assert "- Engine: Oil and filters" in update.instructions
     assert "Propose only topics that are missing" in update.instructions
@@ -191,7 +191,8 @@ def synthetic(tmp_path: Path) -> Workspace:
     init_workspace(export_path)
     workspace = open_workspace(export_path)
     run_prefilter(workspace)
-    run_episodes(workspace)
+    with workspace.open_store() as store:
+        run_windows(store, WindowParams(size=10, step=5))  # enough windows to sample
     return workspace
 
 
@@ -212,7 +213,7 @@ def _run(workspace: Workspace, provider: TopicProvider, **options: Any) -> Any:
 def test_propose_topics_in_portions_then_merge(
     synthetic: Workspace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("sarafan.topics.PORTION_EPISODES", 10)
+    monkeypatch.setattr("sarafan.topics.PORTION_WINDOWS", 10)
     provider = TopicProvider()
     result, client = _run(synthetic, provider, sample_size=25)
     assert (result.sample, result.portions) == (25, 3)
@@ -234,7 +235,7 @@ def test_existing_topics_change_the_requests(synthetic: Workspace) -> None:
     provider = TopicProvider()
     existing = [TopicSpec(title="Engine", description="Oil")]
     result, _ = _run(synthetic, provider, sample_size=30, existing=existing)
-    assert len(provider.requests) == 2  # not served from the earlier answers
+    assert len(provider.requests) == 4  # 3 portions + merge, none from the earlier answers
     assert result.topics[0] == existing[0]  # the current title and description stay
 
 
@@ -246,12 +247,12 @@ def test_dry_run_sends_nothing(synthetic: Workspace) -> None:
     assert result.estimated_cost > 0
 
 
-def test_needs_episodes(make_export: Any) -> None:
+def test_needs_windows(make_export: Any) -> None:
     export = make_export()
     init_workspace(export)
     workspace = open_workspace(export)
     run_prefilter(workspace)
-    with pytest.raises(Exception, match="run `sarafan episodes` first"):
+    with pytest.raises(Exception, match="run `sarafan windows` first"):
         _run(workspace, TopicProvider())
 
 
@@ -268,7 +269,7 @@ def test_topics_command(synthetic: Workspace, monkeypatch: pytest.MonkeyPatch) -
 
     result = runner.invoke(app, ["topics", export, "--sample", "25"])
     assert result.exit_code == 0, result.output
-    assert "sample: 25 episodes in 1 portions" in result.output
+    assert "sample: 25 windows in 3 portions" in result.output
     assert " + Engine: merged" in result.output
     proposal = synthetic.root / PROPOSAL_FILE_NAME
     assert "Copy what you accept" in proposal.read_text("utf-8")
@@ -309,3 +310,20 @@ def test_proposal_file_lists_merges(tmp_path: Path) -> None:
 
 def load_config_topics(path: Path) -> list[str]:
     return [t["title"] for t in tomllib.loads(path.read_text("utf-8"))["topics"]]
+
+
+def test_merges_that_would_drop_current_topics_are_skipped() -> None:
+    existing = [TopicSpec(title=t) for t in ("A", "B", "C", "D")]
+    answer = MergeAnswer(
+        additions=[],
+        merges=[
+            TopicMerge(merged_titles=["A", "B"], into=TopicProposal(title="Other", description="")),
+            TopicMerge(merged_titles=["A", "C"], into=TopicProposal(title=" ", description="")),
+            TopicMerge(merged_titles=["B", "C"], into=TopicProposal(title="BC", description="")),
+            TopicMerge(merged_titles=["C", "D"], into=TopicProposal(title="CD", description="")),
+        ],
+    )
+    result = _apply(answer, existing, "Misc", 1, 1)
+    # Reserved and empty targets are skipped; C is merged once, into BC.
+    assert [t.title for t in result.topics] == ["A", "BC", "D"]
+    assert result.merged == [(["B", "C"], "BC")]
