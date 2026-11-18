@@ -430,7 +430,7 @@ def test_evaluate_counts_lost_and_separated_replies() -> None:
     assert result.hidden == 1
     assert result.hidden_share == 0.0
     assert result.visible_separated > 0  # the size cut had to break links
-    assert result.largest_draft == 10  # 11 messages minus the lost one
+    assert result.largest_draft == 11  # measured without hidden links
 
 
 def test_evaluate_command_stores_nothing(make_export: ExportFactory) -> None:

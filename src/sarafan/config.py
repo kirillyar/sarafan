@@ -3,10 +3,17 @@
 import re
 import tomllib
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Self
 
 import tomlkit
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    ValidationError,
+    model_validator,
+)
 
 from sarafan.errors import SarafanError
 from sarafan.export import ChatInfo
@@ -60,6 +67,13 @@ class ChatConfig(BaseModel):
         default=DEFAULT_EPISODE_CLOSE_AFTER_MESSAGES, ge=1
     )
     episode_close_after_minutes: int | None = Field(default=None, ge=1)
+
+    @model_validator(mode="after")
+    def _check_join_window(self) -> Self:
+        join = self.episode_join_window_minutes
+        if join is not None and join > self.episode_window_minutes:
+            raise ValueError("episode_join_window_minutes must not exceed episode_window_minutes")
+        return self
 
 
 def link_template_for(info: ChatInfo, username: str | None) -> str:

@@ -147,3 +147,9 @@ def test_episode_bounds_round_trip(tmp_path: Path) -> None:
     )
     write_config(path, bounded)
     assert load_config(path) == bounded
+
+
+def test_join_window_must_not_exceed_window() -> None:
+    with pytest.raises(ValueError, match="must not exceed"):
+        _config(episode_window_minutes=30, episode_join_window_minutes=45)
+    assert _config(episode_join_window_minutes=30).episode_join_window_minutes == 30

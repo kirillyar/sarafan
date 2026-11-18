@@ -387,7 +387,8 @@ def evaluate(
         hidden_joined=sum(together[r] for r in hidden),
         visible=len(replies) - len(hidden),
         visible_separated=sum(not ok for r, ok in together.items() if r not in hidden),
-        largest_draft=max((len(d.messages) for d in drafts), default=0),
+        # Measured on the untouched messages: hidden links change the drafts.
+        largest_draft=max((len(d.messages) for d in _build_drafts(messages, params)[0]), default=0),
         summary=_summary(episodes),
     )
 
