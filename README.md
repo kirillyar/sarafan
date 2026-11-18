@@ -117,7 +117,32 @@ episode before the cut.
 `.sarafan/episodes_sample.txt` for review; the file holds real chat text and
 stays local.
 
-The later stages (`topics`, `cards`, `publish`) are stubs for now.
+```sh
+uv run sarafan topics path/to/chat/result.json --dry-run
+uv run sarafan topics path/to/chat/result.json
+```
+
+`topics` asks the model to propose a topic list from 300 episodes spread
+over time (`--sample`), read in portions and then merged into 15-25 topics
+(`--min-topics`, `--max-topics`), titled in the language of the chat. Forum
+sections are given as a hint. If `sarafan.toml` already has topics, only
+additions and merges are proposed, so titles stay stable. The command never
+edits `sarafan.toml`: it prints the list and writes it to
+`topics_proposal.toml` next to it; copy what you accept into `topics`. A
+topic is a title with a one-line description:
+
+```toml
+topics = [
+    {title = "Engine", description = "Oil, filters, noises"},
+    "Tyres",  # a bare title also works
+]
+```
+
+A catch-all topic is never proposed; it always exists (`misc_title`).
+`--dry-run` estimates the cost without calling the model, `--budget 0.50`
+stops after spending that many dollars, keeping finished answers.
+
+The later stages (`cards`, `publish`) are stubs for now.
 
 ## LLM settings
 

@@ -1,0 +1,311 @@
+"""`sarafan topics` with a fake provider on the synthetic chat."""
+
+import datetime as dt
+import json
+import tomllib
+from pathlib import Path
+from typing import Any
+
+import pytest
+from typer.testing import CliRunner
+
+from sarafan.cli import app
+from sarafan.config import TopicSpec, load_config
+from sarafan.episodes import run_episodes
+from sarafan.llm.client import LLMClient
+from sarafan.llm.types import Completion, Prices, Request, Usage
+from sarafan.models import Episode, StoredMessage
+from sarafan.prefilter import run_prefilter
+from sarafan.synth import write
+from sarafan.topics import (
+    EPISODE_CHARS,
+    PROPOSAL_FILE_NAME,
+    MergeAnswer,
+    TopicMerge,
+    TopicProposal,
+    _apply,
+    merge_request,
+    portion_request,
+    propose_topics,
+    render_episode,
+    select_sample,
+    write_proposal,
+)
+from sarafan.workspace import Workspace, init_workspace, open_workspace
+
+START = dt.datetime(2024, 3, 1, tzinfo=dt.UTC)
+PRICES = Prices(input=1.0, output=10.0, cache_read=0.1, cache_write=1.25)
+
+
+def _message(message_id: int, text: str = "a question with several words") -> StoredMessage:
+    return StoredMessage(
+        message_id=message_id,
+        date=START + dt.timedelta(hours=message_id),
+        from_id=f"user{message_id}",
+        author=f"user_{message_id}",
+        text=text,
+        link="l",
+    )
+
+
+def _episode(*ids: int) -> Episode:
+    return Episode(
+        episode_id=ids[0],
+        message_ids=list(ids),
+        date_from=START + dt.timedelta(hours=ids[0]),
+        date_to=START + dt.timedelta(hours=ids[-1]),
+        participants=len(ids),
+        content_hash=f"h{ids[0]}",
+    )
+
+
+def test_sample_is_spread_over_time_and_skips_tiny_episodes() -> None:
+    messages = {i: _message(i) for i in range(1, 101)}
+    messages[5] = _message(5, "ok thanks")  # single message, a few words
+    episodes = [_episode(i) for i in range(1, 101)]
+    episodes[9] = _episode(10, 11)  # two messages: kept even if short
+    sample = select_sample(list(reversed(episodes)), messages, 10)
+    assert [e.episode_id for e in sample] == [1, 11, 21, 31, 41, 51, 61, 71, 81, 91]
+    everything = select_sample(episodes, messages, 1000)
+    assert 5 not in [e.episode_id for e in everything]
+    assert len(everything) == 99
+
+
+def test_render_episode_uses_pseudonyms_and_shortens() -> None:
+    messages = {1: _message(1, "short"), 2: _message(2, "x" * 2000)}
+    text = render_episode(_episode(1, 2), messages)
+    assert text.startswith("user_1: short\nuser_2: xxx")
+    assert text.endswith(" [...]")
+    assert len(text) <= EPISODE_CHARS + 6
+
+
+def test_prompts_carry_context() -> None:
+    existing = [TopicSpec(title="Engine", description="Oil and filters")]
+    fresh = portion_request(["user_1: hi"], "Example Roadster owners", ["Flood", "Engine"], [])
+    assert "The chat is about: Example Roadster owners" in fresh.instructions
+    assert "forum with these sections" in fresh.instructions
+    assert "There is no topic list yet." in fresh.instructions
+    assert "Discussion 1:\nuser_1: hi" in fresh.turns[0].text
+    update = portion_request(["user_1: hi"], "", [], existing)
+    assert "- Engine: Oil and filters" in update.instructions
+    assert "Propose only topics that are missing" in update.instructions
+    assert "The chat is about" not in update.instructions
+    merge = merge_request(
+        [TopicProposal(title="Tyres", description="Sizes")],
+        description="",
+        forum_titles=[],
+        existing=existing,
+        min_topics=15,
+        max_topics=25,
+    )
+    assert "Never rename a current topic" in merge.instructions
+    assert "15 to 25 topics" in merge.instructions
+    assert json.loads(merge.turns[0].text.removeprefix("Proposed topics:\n"))[0]["title"] == "Tyres"
+
+
+def test_apply_keeps_titles_merges_and_filters() -> None:
+    existing = [
+        TopicSpec(title="Engine", description="e"),
+        TopicSpec(title="Oil", description="o"),
+        TopicSpec(title="Tyres", description="t"),
+    ]
+    answer = MergeAnswer(
+        additions=[
+            TopicProposal(title="Brakes", description="b"),
+            TopicProposal(title="brakes ", description="duplicate"),
+            TopicProposal(title="Other", description="reserved"),
+            TopicProposal(title="Misc", description="reserved, also the misc title"),
+            TopicProposal(title="Tyres", description="already there"),
+        ],
+        merges=[
+            TopicMerge(
+                merged_titles=["Engine", "oil"],
+                into=TopicProposal(title="Engine and oil", description="eo"),
+            ),
+            TopicMerge(  # a rename disguised as a merge: ignored
+                merged_titles=["Tyres"], into=TopicProposal(title="Wheels", description="w")
+            ),
+            TopicMerge(  # unknown titles: ignored
+                merged_titles=["Ghost", "Phantom"], into=TopicProposal(title="X", description="x")
+            ),
+        ],
+    )
+    result = _apply(answer, existing, "Misc", sample=10, portions=1)
+    assert [(t.title, t.description) for t in result.topics] == [
+        ("Engine and oil", "eo"),
+        ("Tyres", "t"),
+        ("Brakes", "b"),
+    ]
+    assert result.added == ["Brakes"]
+    assert result.merged == [(["Engine", "Oil"], "Engine and oil")]
+
+
+def test_merges_are_ignored_without_a_current_list() -> None:
+    answer = MergeAnswer(
+        additions=[TopicProposal(title="Engine", description="e")],
+        merges=[
+            TopicMerge(merged_titles=["A", "B"], into=TopicProposal(title="C", description=""))
+        ],
+    )
+    assert [t.title for t in _apply(answer, [], "Misc", 1, 1).topics] == ["Engine"]
+
+
+# The stage on the synthetic chat
+
+
+class TopicProvider:
+    """Answers portion requests with a few proposals and merges them by title."""
+
+    model = "fake-model"
+
+    def __init__(self) -> None:
+        self.requests: list[Request] = []
+
+    def options(self) -> dict[str, object]:
+        return {}
+
+    def complete(self, request: Request) -> Completion:
+        self.requests.append(request)
+        if request.schema_name == "topic_proposals":
+            n = len(self.requests)
+            topics = [
+                {"title": "Engine", "description": "Oil, filters"},
+                {"title": f"Topic {n}", "description": "Something"},
+                {"title": "Other", "description": "must be dropped"},
+            ]
+            text = json.dumps({"topics": topics})
+        else:
+            proposals = json.loads(request.turns[0].text.removeprefix("Proposed topics:\n"))
+            titles = sorted({p["title"] for p in proposals})
+            additions = [{"title": t, "description": "merged"} for t in titles]
+            text = json.dumps({"additions": additions, "merges": []})
+        return Completion(text=text, usage=Usage(input=1000, output=100))
+
+    def count_input_tokens(self, request: Request) -> int:
+        return 5000
+
+
+@pytest.fixture
+def synthetic(tmp_path: Path) -> Workspace:
+    export_path, _ = write(42, tmp_path)
+    init_workspace(export_path)
+    workspace = open_workspace(export_path)
+    run_prefilter(workspace)
+    run_episodes(workspace)
+    return workspace
+
+
+def _run(workspace: Workspace, provider: TopicProvider, **options: Any) -> Any:
+    with workspace.open_store() as store:
+        client = LLMClient(provider, PRICES, store, store, stage="topics")
+        result = propose_topics(
+            store,
+            client,
+            description="Example Roadster owners",
+            existing=options.pop("existing", []),
+            misc_title="Misc",
+            **options,
+        )
+    return result, client
+
+
+def test_propose_topics_in_portions_then_merge(
+    synthetic: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("sarafan.topics.PORTION_EPISODES", 10)
+    provider = TopicProvider()
+    result, client = _run(synthetic, provider, sample_size=25)
+    assert (result.sample, result.portions) == (25, 3)
+    names = [r.schema_name for r in provider.requests]
+    assert names == ["topic_proposals"] * 3 + ["topic_list"]
+    # "Other" never reaches the merge request or the result.
+    assert "Other" not in provider.requests[-1].turns[0].text
+    assert [t.title for t in result.topics] == ["Engine", "Topic 1", "Topic 2", "Topic 3"]
+    assert client.summary.requests == 4
+
+    again = TopicProvider()
+    _, cached = _run(synthetic, again, sample_size=25)
+    assert again.requests == []  # every answer comes from the cache
+    assert cached.summary.cache_hits == 4
+
+
+def test_existing_topics_change_the_requests(synthetic: Workspace) -> None:
+    _run(synthetic, TopicProvider(), sample_size=30)
+    provider = TopicProvider()
+    existing = [TopicSpec(title="Engine", description="Oil")]
+    result, _ = _run(synthetic, provider, sample_size=30, existing=existing)
+    assert len(provider.requests) == 2  # not served from the earlier answers
+    assert result.topics[0] == existing[0]  # the current title and description stay
+
+
+def test_dry_run_sends_nothing(synthetic: Workspace) -> None:
+    provider = TopicProvider()
+    result, client = _run(synthetic, provider, sample_size=25, dry_run=True)
+    assert provider.requests == []
+    assert result.estimated_cost == pytest.approx(client.summary.estimated_cost)
+    assert result.estimated_cost > 0
+
+
+def test_needs_episodes(make_export: Any) -> None:
+    export = make_export()
+    init_workspace(export)
+    workspace = open_workspace(export)
+    run_prefilter(workspace)
+    with pytest.raises(Exception, match="run `sarafan episodes` first"):
+        _run(workspace, TopicProvider())
+
+
+def test_topics_command(synthetic: Workspace, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("sarafan.llm.factory.make_provider", lambda settings: TopicProvider())
+    runner = CliRunner()
+    export = str(synthetic.export)
+    before = (synthetic.root / "sarafan.toml").read_text("utf-8")
+
+    dry = runner.invoke(app, ["topics", export, "--sample", "25", "--dry-run"])
+    assert dry.exit_code == 0, dry.output
+    assert "estimated cost: $" in dry.output
+    assert not (synthetic.root / PROPOSAL_FILE_NAME).exists()
+
+    result = runner.invoke(app, ["topics", export, "--sample", "25"])
+    assert result.exit_code == 0, result.output
+    assert "sample: 25 episodes in 1 portions" in result.output
+    assert " + Engine: merged" in result.output
+    proposal = synthetic.root / PROPOSAL_FILE_NAME
+    assert "Copy what you accept" in proposal.read_text("utf-8")
+    # The proposal file uses sarafan.toml syntax for the topics list.
+    assert '{title = "Engine", description = "merged"}' in proposal.read_text("utf-8")
+    assert (synthetic.root / "sarafan.toml").read_text("utf-8") == before
+    assert load_config(synthetic.root / "sarafan.toml").topics == []
+
+
+def test_topics_command_errors(synthetic: Workspace, tmp_path: Path) -> None:
+    runner = CliRunner()
+    export = str(synthetic.export)
+    sizes = runner.invoke(app, ["topics", export, "--min-topics", "9", "--max-topics", "3"])
+    assert sizes.exit_code == 1
+    assert "--min-topics must not exceed --max-topics" in sizes.output
+    replay = runner.invoke(app, ["topics", export, "--replay", str(tmp_path / "empty.jsonl")])
+    assert replay.exit_code == 1
+    assert "replay mode" in replay.output
+
+
+def test_proposal_file_lists_merges(tmp_path: Path) -> None:
+    existing = [TopicSpec(title="Engine"), TopicSpec(title="Oil")]
+    answer = MergeAnswer(
+        additions=[TopicProposal(title="Brakes", description="b")],
+        merges=[
+            TopicMerge(
+                merged_titles=["Engine", "Oil"], into=TopicProposal(title="Engine", description="")
+            )
+        ],
+    )
+    path = tmp_path / PROPOSAL_FILE_NAME
+    write_proposal(path, _apply(answer, existing, "Misc", 1, 1))
+    text = path.read_text("utf-8")
+    assert "# Merge: Engine, Oil -> Engine" in text
+    assert "# New: Brakes" in text
+    assert load_config_topics(path) == ["Engine", "Brakes"]
+
+
+def load_config_topics(path: Path) -> list[str]:
+    return [t["title"] for t in tomllib.loads(path.read_text("utf-8"))["topics"]]

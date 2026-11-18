@@ -13,7 +13,7 @@ runner = CliRunner()
 USAGE_ERROR = 2
 
 COMMANDS = ["init", "prefilter", "episodes", "topics", "cards", "publish", "stats"]
-STUBS = ["topics", "cards", "publish"]
+STUBS = ["cards", "publish"]
 NEED_CONFIG = [c for c in COMMANDS if c != "init"]
 
 

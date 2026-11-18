@@ -20,6 +20,7 @@ from sarafan.episodes import (
 )
 from sarafan.errors import SarafanError
 from sarafan.llm.check import run_check
+from sarafan.llm.factory import make_client
 from sarafan.prefilter import (
     FEW_WORDS,
     PrefilterStats,
@@ -29,6 +30,14 @@ from sarafan.prefilter import (
     topic_stats,
 )
 from sarafan.storage import Store
+from sarafan.topics import (
+    DEFAULT_MAX_TOPICS,
+    DEFAULT_MIN_TOPICS,
+    DEFAULT_SAMPLE,
+    PROPOSAL_FILE_NAME,
+    propose_topics,
+    write_proposal,
+)
 from sarafan.workspace import Workspace, config_path_for, init_workspace, open_workspace
 
 app = typer.Typer(
@@ -156,10 +165,78 @@ def episodes(
         typer.echo(f"wrote {write_sample(workspace, sample)}")
 
 
+DryRun = Annotated[
+    bool, typer.Option("--dry-run", help="Estimate the cost without calling the model.")
+]
+Budget = Annotated[
+    float | None,
+    typer.Option(help="Stop the run after spending this many USD; finished answers are kept."),
+]
+Replay = Annotated[
+    Path | None,
+    typer.Option(help="Answer only from this cache file and fail on a miss (for CI)."),
+]
+
+
 @app.command()
-def topics(export: ExportPath) -> None:
-    """Propose a topic list from a sample of episodes."""
-    _not_implemented("topics", export)
+def topics(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
+    export: ExportPath,
+    sample: Annotated[int, typer.Option(help="Episodes to read.", min=1)] = DEFAULT_SAMPLE,
+    min_topics: Annotated[int, typer.Option(help="Smallest list size.", min=1)] = (
+        DEFAULT_MIN_TOPICS
+    ),
+    max_topics: Annotated[int, typer.Option(help="Largest list size.", min=1)] = (
+        DEFAULT_MAX_TOPICS
+    ),
+    dry_run: DryRun = False,
+    budget: Budget = None,
+    replay: Replay = None,
+) -> None:
+    """Propose a topic list from a sample of episodes (never edits sarafan.toml)."""
+    if min_topics > max_topics:
+        raise _fail("--min-topics must not exceed --max-topics")
+    workspace = _open(export)
+    config = workspace.config
+    try:
+        with workspace.open_store() as store:
+            client = make_client(
+                store,
+                config.llm,
+                stage="topics",
+                mode="replay" if replay else "live",
+                budget=budget,
+                replay_file=replay,
+            )
+            result = propose_topics(
+                store,
+                client,
+                description=config.description,
+                existing=config.topics,
+                misc_title=config.misc_title,
+                sample_size=sample,
+                min_topics=min_topics,
+                max_topics=max_topics,
+                dry_run=dry_run,
+            )
+    except SarafanError as exc:
+        raise _fail(str(exc)) from exc
+    typer.echo(f"sample: {result.sample} episodes in {result.portions} portions")
+    if result.estimated_cost is not None:
+        typer.echo(f"estimated cost: ${result.estimated_cost:.4f} (nothing sent)")
+        return
+    summary = client.summary
+    typer.echo(
+        f"requests: {summary.requests} (cached {summary.cache_hits}), cost ${summary.cost:.4f}"
+    )
+    for titles, into in result.merged:
+        typer.echo(f"merge: {', '.join(titles)} -> {into}")
+    typer.echo(f"topics ({len(result.topics)}):")
+    for topic in result.topics:
+        mark = "+" if topic.title in result.added else " "
+        typer.echo(f" {mark} {topic.title}: {topic.description}")
+    path = workspace.root / PROPOSAL_FILE_NAME
+    write_proposal(path, result)
+    typer.echo(f"wrote {path}; copy what you accept into sarafan.toml")
 
 
 @app.command()
