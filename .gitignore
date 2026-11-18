@@ -1,0 +1,27 @@
+# Private inputs: real chat exports and the project brief never leave this machine
+/data/
+/brief.md
+/tasks.md
+
+# Secrets
+.env
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+dist/
+build/
+
+# Tooling caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Local state
+*.sqlite
+*.sqlite-*
+.claude/settings.local.json
