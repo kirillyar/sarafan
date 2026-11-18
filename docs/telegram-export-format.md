@@ -5,7 +5,8 @@ in machine-readable (JSON) mode, as Sarafan consumes it.
 
 **Scope and provenance.** Everything below was derived from a single export of
 a single chat: a private supergroup (`"type": "private_supergroup"`) with
-about 145,000 messages spanning 2022 to 2026, exported without media files.
+over a hundred thousand messages spanning several years, exported without
+media files.
 Counts are given as rough orientation for that chat only. Statements marked
 **unverified** were not observed in that export and come from general
 knowledge of the format; code must not rely on them without a fixture that
@@ -26,7 +27,7 @@ confirms them. All example values in this document are invented.
 |------------|--------|-------|
 | `name`     | string | Chat title at export time. |
 | `type`     | string | Only `private_supergroup` observed. Other values (`public_supergroup`, `private_group`, `personal_chat`, channels, ...) are **unverified**. |
-| `id`       | int    | Bare chat id, without the `-100` prefix. The same number appears in `from_id`/`actor_id` as `channel<id>` when the chat itself is the sender. For a private supergroup, message links are `https://t.me/c/<id>/<message id>`. |
+| `id`       | int    | Chat id. The same number appears in `from_id`/`actor_id` as `channel<id>` when the chat itself is the sender. **Unverified** (general knowledge, not derivable from the export): it is the bare id without the Bot API `-100` prefix, and message links for a private supergroup are `https://t.me/c/<id>/<message id>`. |
 | `messages` | array  | All messages, ordered by `id`. |
 
 The file is a single JSON object, so it must be parsed with a streaming
@@ -77,14 +78,17 @@ occur in this export.
 
 ### Sender identity
 
-- `from_id` is the stable key; `from` is a display name that may differ
-  between messages of the same sender if they renamed themselves.
+- `from_id` is the stable key; `from` is a display name. Within this export
+  every `from_id` has exactly one `from` value (the name at export time).
+  Whether the name differs between two exports of the same chat is
+  **unverified** but expected; key people by `from_id`.
 - `from_id = "user<digits>"`: an ordinary account (or a bot, see Pitfalls).
 - `from_id = "channel<chat id>"`: the message was posted as the group itself
   (anonymous admin). `from` then equals the top-level `name`, and `author` may carry
   an admin signature.
-- `from_id = "channel<other id>"`: the message was posted on behalf of a
-  channel ("send as").
+- `from_id = "channel<other id>"`: the message was posted by another
+  channel, either "send as" a channel or an automatic post from a linked
+  channel (which of the two is **unverified**).
 
 ## Text and `text_entities`
 
@@ -130,7 +134,7 @@ the text and should be preferred over `text`. A string `text` has only
 | `bank_card`      |                            | Card number auto-detected by the client. |
 | `bold`, `italic`, `underline`, `strikethrough`, `spoiler` | | Formatting. |
 | `code`           |                            | Inline code. |
-| `pre`            | `language` (string, may be empty) | Code block. |
+| `pre`            | `language` (string)        | Code block. `language` was empty in every occurrence; non-empty values are **unverified**. |
 | `blockquote`     | `collapsed` (bool)         | Quote block. |
 | `custom_emoji`   | `document_id` (string)     | Premium custom emoji; `text` is the fallback emoji. `document_id` was an empty string in this export (media not exported). |
 
@@ -234,12 +238,14 @@ empty `text_entities`. They carry no discussion content.
 | `action`              | Extra fields          | Meaning |
 |-----------------------|-----------------------|---------|
 | `join_group_by_link`  | `inviter` (string)    | User joined via an invite link. |
-| `invite_members`      | `members` (array of string or null) | Members added; `null` entries are deleted accounts. |
+| `invite_members`      | `members` (array of string or null) | Members added. |
 | `remove_members`      | `members`             | Members removed. |
-| `pin_message`         | `message_id` (int)    | Message pinned; `message_id` is the pinned message. |
+| `pin_message`         | `message_id` (int)    | Message pinned; `message_id` is the pinned message. About 11% point to an id absent from the export. |
 | `edit_group_title`    | `title`               | Chat renamed. |
 | `migrate_from_group`  | `title`               | Basic group upgraded to a supergroup (first message of the history). |
 
+- `null` entries in `members` are deleted accounts; they occur in both
+  `invite_members` and `remove_members`.
 - `actor` is `null` for deleted accounts; `actor_id` is always present
   (`user<digits>` or `channel<digits>`).
 - Other actions (`create_group`, `topic_created`, `phone_call`, ...) are
@@ -259,7 +265,7 @@ Code must not assume that `photo`, `file` or `thumbnail` is a usable path.
 | Animation (GIF) | `media_type: "animation"` | same as video |
 | Sticker | `media_type: "sticker"` | `file`, `file_name`, `file_size`, `mime_type`, `sticker_emoji`, `width`, `height`, `thumbnail`, `thumbnail_file_size` |
 | Document | `file` present, no `media_type` | `file`, `file_name`, `file_size`, `mime_type`; optionally `thumbnail`, `thumbnail_file_size`, `width`, `height` |
-| Contact | `contact_information` object | `first_name`, `last_name`, `phone_number`; optionally `contact_vcard`, `contact_vcard_file_size` |
+| Contact | `contact_information` object | object keys `first_name`, `last_name`, `phone_number`; optionally the message-level siblings `contact_vcard` (file placeholder) and `contact_vcard_file_size` |
 | Location | `location_information` object | `latitude`, `longitude` (numbers) |
 | Poll | `poll` object | `question`, `closed` (bool), `total_voters` (int), `answers[]` of `{text, voters, chosen}` |
 
@@ -273,8 +279,8 @@ Code must not assume that `photo`, `file` or `thumbnail` is a usable path.
 
 - `date` and `edited` are **local time of the machine that made the export**,
   with no offset marker. In this export `date` equals `date_unixtime`
-  converted to UTC+5 for every message, i.e. the offset is a property of the
-  exporter, not of the chat.
+  shifted by the same whole-hour offset for every message, i.e. the offset
+  is a property of the exporter, not of the chat.
 - A different export of the same chat made on another machine (or across a
   DST change on the same machine) can shift every `date` string. **Use
   `date_unixtime` / `edited_unixtime` as the source of truth** and convert
@@ -286,9 +292,13 @@ Code must not assume that `photo`, `file` or `thumbnail` is a usable path.
 
 - **Deleted accounts:** `from: null` with an ordinary `from_id`
   (`user<digits>`); the text is kept. The literal string `"Deleted Account"`
-  did not occur. Messages of one deleted account still share a `from_id`.
+  did not occur in `from`, `actor`, `members[]`, `forwarded_from` or
+  `saved_from`. Messages of one deleted account still share a `from_id`.
   The same `null` appears in `actor`, `members[]` and
-  `reactions[].recent[].from`.
+  `reactions[].recent[].from`; in `recent[].from` the string
+  `"Deleted Account"` also occurred once (cause **unverified**: a
+  client-rendered label or a user-chosen name). Do not rely on either form
+  alone to detect deleted accounts.
 - **Empty `from` is not "no sender":** every regular message has `from_id`.
 - **Group as sender:** messages with `from_id = channel<chat id>` are posted
   anonymously by admins; they are not from a channel subscriber.
@@ -302,6 +312,7 @@ Code must not assume that `photo`, `file` or `thumbnail` is a usable path.
 - **Text shape:** always read `text_entities`; `text` switches between
   string and array.
 - **Edited history is lost:** only the latest version of a message exists.
-- **Display names change:** key people by `from_id`, never by `from`.
+- **Display names are not keys:** key people by `from_id`, never by
+  `from`; a name may differ between exports (**unverified**).
 - **Personal data** appears in `from`, `mention_name`, `phone`, `email`,
   `bank_card`, contact and location fields.
