@@ -3,7 +3,8 @@
 import datetime as dt
 import json
 import sqlite3
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Self
 
@@ -103,7 +104,9 @@ MIGRATIONS: tuple[str, ...] = (
     """,
     # Version 3: prefilter results and the record of skipped export elements
     # (service messages and unknown types), so incremental runs and stats
-    # cover every message id seen.
+    # cover every message id seen. Rows written under version 2 would read as
+    # kept without being classified; no CLI command could write them, so
+    # none exist.
     """
     ALTER TABLE messages ADD COLUMN drop_reason TEXT;
     CREATE INDEX messages_reply ON messages (chat_id, reply_to_message_id);
@@ -156,6 +159,24 @@ class Store:
     def __init__(self, conn: sqlite3.Connection, chat_id: int) -> None:
         self.conn = conn
         self.chat_id = chat_id
+        self._depth = 0
+
+    @contextmanager
+    def transaction(self) -> Iterator[None]:
+        """Commit on success, roll back on error; nested calls join the outer one."""
+        if self._depth:
+            self._depth += 1
+            try:
+                yield
+            finally:
+                self._depth -= 1
+            return
+        self._depth = 1
+        try:
+            with self.conn:
+                yield
+        finally:
+            self._depth = 0
 
     @classmethod
     def open(cls, path: Path, chat_id: int) -> Self:
@@ -205,7 +226,7 @@ class Store:
             )
             for m in messages
         )
-        with self.conn:
+        with self.transaction():
             self.conn.executemany(
                 "INSERT OR REPLACE INTO messages (chat_id, message_id, date, edited, from_id,"
                 " author, reply_to_message_id, forwarded, media, text, reactions, link,"
@@ -241,7 +262,7 @@ class Store:
     def save_skipped(self, skipped: Iterable[tuple[int, str]]) -> None:
         """Record export elements that are not messages: (message id, reason)."""
         rows = ((self.chat_id, message_id, reason) for message_id, reason in skipped)
-        with self.conn:
+        with self.transaction():
             self.conn.executemany("INSERT OR REPLACE INTO skipped VALUES (?, ?, ?)", rows)
 
     def last_processed_id(self) -> int:
@@ -261,7 +282,7 @@ class Store:
         """
         ids = sorted(set(from_ids))
         placeholders = ", ".join("?" * len(ids))
-        with self.conn:
+        with self.transaction():
             self.conn.execute(
                 "UPDATE messages SET drop_reason = NULL WHERE chat_id = ? AND drop_reason = ?",
                 (self.chat_id, reason),
@@ -317,7 +338,7 @@ class Store:
 
     def save_pseudonyms(self, pseudonyms: Iterable[Pseudonym]) -> None:
         rows = ((self.chat_id, p.key, p.number, p.name) for p in pseudonyms)
-        with self.conn:
+        with self.transaction():
             self.conn.executemany(
                 "INSERT INTO pseudonyms (chat_id, key, number, name) VALUES (?, ?, ?, ?)"
                 " ON CONFLICT (chat_id, key) DO UPDATE SET name = excluded.name",
@@ -344,7 +365,7 @@ class Store:
             )
             for e in episodes
         )
-        with self.conn:
+        with self.transaction():
             self.conn.executemany(
                 "INSERT INTO episodes VALUES (?, ?, ?, ?, ?)"
                 " ON CONFLICT (chat_id, episode_id) DO UPDATE SET"
@@ -396,7 +417,7 @@ class Store:
                     c.topic,
                 )
             )
-        with self.conn:
+        with self.transaction():
             self.conn.executemany(
                 "INSERT OR REPLACE INTO cards VALUES"
                 " (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -437,7 +458,7 @@ class Store:
     def save_source(self, source: PublishedSource) -> None:
         if source.chat_id != self.chat_id:
             raise ValueError(f"source {source.document_key} belongs to another chat")
-        with self.conn:
+        with self.transaction():
             self.conn.execute(
                 "INSERT OR REPLACE INTO published_sources VALUES (?, ?, ?, ?, ?)",
                 (
@@ -466,7 +487,7 @@ class Store:
         )
 
     def delete_source(self, document_key: str) -> None:
-        with self.conn:
+        with self.transaction():
             self.conn.execute(
                 "DELETE FROM published_sources WHERE chat_id = ? AND document_key = ?",
                 (self.chat_id, document_key),

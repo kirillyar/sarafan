@@ -239,9 +239,12 @@ def ingest(workspace: Workspace, classify: Classifier) -> IngestResult:
         skipped_batch: list[tuple[int, str]] = []
 
         def flush() -> None:
-            store.save_pseudonyms(pseudonyms.take_changes())
-            store.save_messages(batch)
-            store.save_skipped(skipped_batch)
+            # One transaction, so an interrupted run never records a batch
+            # partly: last_processed_id must cover only what was saved.
+            with store.transaction():
+                store.save_pseudonyms(pseudonyms.take_changes())
+                store.save_messages(batch)
+                store.save_skipped(skipped_batch)
             batch.clear()
             skipped_batch.clear()
 

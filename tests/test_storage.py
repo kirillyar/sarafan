@@ -271,3 +271,23 @@ def test_last_processed_id(store: Store) -> None:
     assert store.last_processed_id() == 5
     store.save_skipped([(2, "service")])
     assert store.last_processed_id() == 5
+
+
+def test_transaction_is_all_or_nothing(store: Store) -> None:
+    message = StoredMessage(
+        message_id=1, date=_at(10), from_id="user1", author="user_1", text="x", link="l"
+    )
+
+    def write_batch() -> None:
+        with store.transaction():
+            store.save_messages([message])
+            store.save_pseudonyms([Pseudonym(key="user1", number=1)])
+            store.save_pseudonyms([Pseudonym(key="user2", number=1)])  # duplicate number
+
+    with pytest.raises(sqlite3.IntegrityError):
+        write_batch()
+    assert store.load_messages() == []
+    assert store.load_pseudonyms() == []
+    with store.transaction(), store.transaction():
+        store.save_messages([message])
+    assert store.load_messages() == [message]
