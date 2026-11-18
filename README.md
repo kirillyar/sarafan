@@ -105,7 +105,8 @@ Joining without a reply link can be bounded in `sarafan.toml`:
 `episode_join_window_minutes` gives rule 3 (most recently active episode) a
 shorter window than rule 2 (same author), and `episode_close_after_messages`
 / `episode_close_after_minutes` close an episode to unlinked messages once it
-is that long; linked replies still join it. All three are off by default.
+is that long; linked replies still join it. By default an episode closes
+after 20 messages; the other two are off.
 `--evaluate` measures the current settings without storing anything: it
 hides the reply link of a seeded 10% of replies and reports how many of them
 still land in their target's episode, how many visible replies a size cut

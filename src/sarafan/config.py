@@ -15,6 +15,9 @@ CONFIG_FILE_NAME = "sarafan.toml"
 DEFAULT_MISC_TITLE = "Misc"
 DEFAULT_EPISODE_WINDOW_MINUTES = 30
 DEFAULT_EPISODE_MAX_MESSAGES = 40
+# Chosen from the hold-out grid (task #13): closing busy episodes to unlinked
+# messages keeps them below the size limit, so cuts rarely break reply links.
+DEFAULT_EPISODE_CLOSE_AFTER_MESSAGES = 20
 MESSAGE_ID_PLACEHOLDER = "{message_id}"
 
 NonEmptyStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
@@ -53,7 +56,9 @@ class ChatConfig(BaseModel):
     episode_max_messages: int = Field(default=DEFAULT_EPISODE_MAX_MESSAGES, ge=2)
     # Bounds on joining without a reply link; None keeps the plain rules.
     episode_join_window_minutes: int | None = Field(default=None, ge=1)
-    episode_close_after_messages: int | None = Field(default=None, ge=1)
+    episode_close_after_messages: int | None = Field(
+        default=DEFAULT_EPISODE_CLOSE_AFTER_MESSAGES, ge=1
+    )
     episode_close_after_minutes: int | None = Field(default=None, ge=1)
 
 

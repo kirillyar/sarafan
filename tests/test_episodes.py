@@ -334,7 +334,7 @@ def test_episodes_command(make_export: ExportFactory) -> None:
 
 @pytest.mark.parametrize(
     ("forum", "min_together", "max_mixed"),
-    [(False, 0.75, 0.5), (True, 0.75, 0.2)],
+    [(False, 0.75, 0.45), (True, 0.75, 0.15)],  # seed 42: 80%, 42% and 80%, 10%,
 )
 def test_quality_on_synthetic_chat(
     tmp_path: Path, forum: bool, min_together: float, max_mixed: float
@@ -385,7 +385,15 @@ def test_episode_closes_after_a_duration() -> None:
     assert [e.message_ids for e in assemble(messages, closed)] == [[1, 2, 4], [3]]
 
 
-def test_default_settings_keep_plain_rules(tmp_path: Path) -> None:
+def test_default_settings(make_export: ExportFactory) -> None:
+    export = make_export()
+    init_workspace(export)
+    params = AssemblyParams.from_config(open_workspace(export).config)
+    # 30-minute window, size limit 40, episodes close after 20 messages.
+    assert params == AssemblyParams(WINDOW, 40, close_after_messages=20)
+
+
+def test_unset_join_window_equals_the_window(tmp_path: Path) -> None:
     export_path, _ = write(42, tmp_path)
     init_workspace(export_path)
     workspace = open_workspace(export_path)
@@ -393,7 +401,7 @@ def test_default_settings_keep_plain_rules(tmp_path: Path) -> None:
     with workspace.open_store() as store:
         messages = store.load_messages()
     params = AssemblyParams.from_config(workspace.config)
-    explicit = _bounded(join_window=WINDOW)
+    explicit = dataclasses.replace(params, join_window=WINDOW)
     assert assemble(messages, params) == assemble(messages, explicit)
 
 
