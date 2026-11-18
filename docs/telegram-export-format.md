@@ -27,7 +27,7 @@ confirms them. All example values in this document are invented.
 |------------|--------|-------|
 | `name`     | string | Chat title at export time. |
 | `type`     | string | Only `private_supergroup` observed. Other values (`public_supergroup`, `private_group`, `personal_chat`, channels, ...) are **unverified**. |
-| `id`       | int    | Chat id. The same number appears in `from_id`/`actor_id` as `channel<id>` when the chat itself is the sender. **Unverified** (general knowledge, not derivable from the export): it is the bare id without the Bot API `-100` prefix, and message links for a private supergroup are `https://t.me/c/<id>/<message id>`. |
+| `id`       | int    | Chat id. The same number appears in `from_id`/`actor_id` as `channel<id>` when the chat itself is the sender. It is the bare id without the Bot API `-100` prefix: message links for a private supergroup are `https://t.me/c/<id>/<message id>` with this `id` used as is (verified manually by the chat owner for a private supergroup). Links for public chats (`https://t.me/<username>/<message id>`) are **unverified**. |
 | `messages` | array  | All messages, ordered by `id`. |
 
 The file is a single JSON object, so it must be parsed with a streaming
