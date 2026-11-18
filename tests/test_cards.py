@@ -1,5 +1,6 @@
 """Card extraction with a fake model that reads the rendered excerpt."""
 
+import dataclasses
 import datetime as dt
 import json
 import re
@@ -14,6 +15,7 @@ from typer.testing import CliRunner
 
 from sarafan.cards import (
     CARD_TOKEN_LIMIT,
+    PROMPT_VERSION,
     SAMPLE_FILE_NAME,
     CardDraft,
     Rejections,
@@ -22,6 +24,7 @@ from sarafan.cards import (
     card_tokens,
     dominant_script,
     extract_cards,
+    foreign_script,
     instructions,
     merge_candidates,
     merged_cards,
@@ -126,18 +129,51 @@ def test_instructions_list_topics_and_rules() -> None:
 
 
 @pytest.mark.parametrize(
-    "changes",
+    ("changes", "kind"),
     [
-        {"answer": "user_3 says 5W-30"},
-        {"consensus": "disputed"},
-        {"dispute": "some say 0W-20"},
-        {"confirmations": -1},
-        {"question": " "},
+        ({"answer": "user_3 says 5W-30"}, "card_names"),
+        ({"consensus": "disputed"}, "card_dispute"),
+        ({"dispute": "some say 0W-20"}, "card_dispute"),
+        ({"confirmations": -1}, "card_counts"),
+        ({"question": " "}, "card_empty"),
     ],
 )
-def test_invalid_drafts_are_rejected(changes: dict[str, Any]) -> None:
-    with pytest.raises(ValidationError):
+def test_invalid_drafts_are_rejected(changes: dict[str, Any], kind: str) -> None:
+    with pytest.raises(ValidationError) as caught:
         draft(**changes)
+    assert caught.value.errors()[0]["type"] == kind
+
+
+# Russian sample text, spelled with escapes: "Most owners use 5W-30 Castrol oil
+# and change it every ten thousand kilometres."
+RUSSIAN = (
+    "\u0411\u043e\u043b\u044c\u0448\u0438\u043d\u0441\u0442\u0432\u043e "
+    "\u0432\u043b\u0430\u0434\u0435\u043b\u044c\u0446\u0435\u0432 "
+    "\u043b\u044c\u044e\u0442 5W-30 Castrol \u0438 "
+    "\u043c\u0435\u043d\u044f\u044e\u0442 \u0435\u0433\u043e "
+    "\u043a\u0430\u0436\u0434\u044b\u0435 \u0434\u0435\u0441\u044f\u0442\u044c "
+    "\u0442\u044b\u0441\u044f\u0447 \u043a\u0438\u043b\u043e\u043c\u0435\u0442\u0440\u043e\u0432."
+)
+ENGLISH = "Most owners use 5W-30 Castrol and change it every ten thousand kilometres."
+
+
+def test_foreign_script() -> None:
+    assert foreign_script(ENGLISH, "CYRILLIC") == "LATIN"
+    assert foreign_script(RUSSIAN, "CYRILLIC") is None  # brand names are allowed
+    assert foreign_script("Castrol Edge 5W-30", "CYRILLIC") is None  # too short to judge
+    assert foreign_script(ENGLISH, "LATIN") is None
+    assert foreign_script(RUSSIAN, "LATIN") == "CYRILLIC"
+    assert foreign_script(ENGLISH, None) is None
+
+
+def test_answer_in_another_language_is_rejected() -> None:
+    data = draft().model_dump() | {"question": RUSSIAN, "answer": ENGLISH}
+    with pytest.raises(ValidationError) as caught:
+        CardDraft.model_validate(data, context={"script": "CYRILLIC"})
+    assert caught.value.errors()[0]["type"] == "card_language"
+    assert "answer is written in Latin script" in str(caught.value)
+    assert CardDraft.model_validate(data | {"answer": RUSSIAN}, context={"script": "CYRILLIC"})
+    assert CardDraft.model_validate(data)  # no context: no check
 
 
 # From drafts to cards
@@ -298,7 +334,7 @@ def _extract(workspace: Workspace, provider: CardProvider, **options: Any) -> An
         )
         run = extract_cards(store, client, workspace.config, **options)
         merged = merged_cards(store, workspace.config.unit, request_hash(client, workspace.config))
-        results = store.load_unit_results(workspace.config.unit, 1)
+        results = store.load_unit_results(workspace.config.unit, PROMPT_VERSION)
     return run, merged, results, client
 
 
@@ -425,8 +461,8 @@ class RateLimitedProvider(CardProvider):
 
 def _stored(workspace: Workspace) -> Any:
     with workspace.open_store() as store:
-        results = store.load_unit_results("windows", 1)
-        candidates = store.load_candidates("windows", 1)
+        results = store.load_unit_results("windows", PROMPT_VERSION)
+        candidates = store.load_candidates("windows", PROMPT_VERSION)
     return results, candidates
 
 
@@ -477,6 +513,26 @@ def test_ctrl_c_pays_no_unit_twice(make_export: ExportFactory) -> None:
     assert resumed.extracted == 8  # all but the stored one, some from the cache
     assert len(results) == 9
     assert len(merged) == 10
+
+
+class DriftingProvider(CardProvider):
+    """Answers in English first and in the chat's language when told off."""
+
+    def complete(self, request: Request) -> Completion:
+        completion = super().complete(dataclasses.replace(request, turns=request.turns[:1]))
+        answer = json.loads(completion.text)
+        for card in answer["cards"]:
+            card["answer"] = ENGLISH if len(request.turns) == 1 else RUSSIAN
+        return Completion(text=json.dumps(answer), usage=completion.usage)
+
+
+def test_an_answer_in_english_is_asked_again(make_export: ExportFactory) -> None:
+    chat = [said(i, RUSSIAN + ("?" if i % 10 == 1 else "")) for i in range(1, 31)]
+    workspace = _workspace(make_export, chat)
+    run, merged, _, client = _extract(workspace, DriftingProvider())
+    assert client.summary.invalid_kinds == {"card_language": 2}  # one per window
+    assert {c.card.answer for c in merged} == {RUSSIAN}
+    assert run.with_cards == 2
 
 
 def test_full_run_forgets_vanished_units(make_export: ExportFactory) -> None:

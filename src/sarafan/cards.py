@@ -18,7 +18,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal, Self
 
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict, ValidationInfo, model_validator
+from pydantic_core import PydanticCustomError
 
 from sarafan.config import ChatConfig, TopicSpec
 from sarafan.llm.client import BudgetExceeded, LLMClient, Progress
@@ -29,12 +30,19 @@ from sarafan.storage import CardCandidate, Store, UnitResult
 from sarafan.units import ReadUnit, UnitKind, load_units
 from sarafan.windows import estimate_tokens
 
-PROMPT_VERSION = 1  # a new version never reuses answers or results of an old one
+# A new version never reuses answers or results of an old one.
+# v2: no English phrasing examples (answers drifted into English), one card
+# per piece of content (no qa and experience pair for the same report).
+PROMPT_VERSION = 2
 CARD_TOKEN_LIMIT = 400  # one card = one search chunk in open-notebook
 OUTPUT_TOKENS = 8000
 SAMPLE_FILE_NAME = "cards_sample.txt"
 
 _PSEUDONYM = re.compile(r"\buser_\d+\b")
+TEXT_FIELDS = ("question", "answer", "conditions", "dispute")
+# A text field is checked for its language only from this many letters on:
+# short fields are often a brand name or a code in Latin script.
+LANGUAGE_MIN_LETTERS = 20
 
 
 # What the model returns. Numeric bounds and text rules are checked here
@@ -58,16 +66,40 @@ class CardDraft(BaseModel):
     messages: list[int]
 
     @model_validator(mode="after")
-    def _check(self) -> Self:
-        for name in ("question", "answer", "conditions", "dispute"):
+    def _check(self, info: ValidationInfo) -> Self:
+        """Text rules; the error types are logged as the kinds of invalid answers.
+
+        The language check needs the unit's script in the validation context
+        and is skipped without it (e.g. when a cached answer is read back).
+        """
+        script = (info.context or {}).get("script")
+        for name in TEXT_FIELDS:
             if _PSEUDONYM.search(getattr(self, name)):
-                raise ValueError(f"{name} names a participant; describe them without names")
+                raise PydanticCustomError(
+                    "card_names",
+                    "{name} names a participant; describe them without names",
+                    {"name": name},
+                )
         if not self.question.strip() or not self.answer.strip():
-            raise ValueError("question and answer must not be empty")
+            raise PydanticCustomError("card_empty", "question and answer must not be empty")
         if (self.consensus == "disputed") != bool(self.dispute.strip()):
-            raise ValueError("dispute must say what is disputed, and only when disputed")
+            raise PydanticCustomError(
+                "card_dispute", "dispute must say what is disputed, and only when disputed"
+            )
         if self.confirmations < 0 or self.objections < 0:
-            raise ValueError("confirmations and objections cannot be negative")
+            raise PydanticCustomError(
+                "card_counts", "confirmations and objections cannot be negative"
+            )
+        if isinstance(script, str):
+            for name in TEXT_FIELDS:
+                other = foreign_script(getattr(self, name), script)
+                if other is not None:
+                    raise PydanticCustomError(
+                        "card_language",
+                        "{name} is written in {other} script; write it in the language of "
+                        "the messages ({script} script), not in English",
+                        {"name": name, "other": other.title(), "script": script.title()},
+                    )
         return self
 
 
@@ -126,17 +158,21 @@ A card is either:
 - "qa": a question asked in the chat together with a substantive answer, or
 - "experience": a standalone report of what someone did or found.
 Greetings, thanks, jokes, arguments without facts and unanswered questions give no card.
+Each piece of content gives exactly one card. Never return the same content twice, \
+for example as both an experience and a qa card: when a report gets a follow-up \
+question that the reporter answers, return one qa card for it.
 
 Rules:
 - Use only what is said in the excerpt. Never add your own knowledge.
 - Record disagreement, do not smooth it over: if participants disagree, set consensus \
 to "disputed" and say in "dispute" what the disagreement is about. "agreed" means \
 others confirmed the answer; "single" means one person said it and nobody reacted.
-- Never write names or user_N labels. Write "one participant reported", "two \
-confirmed".
-- Write every text field in the language the chat messages are written in, even \
-though these instructions are in English: Russian messages give Russian cards. Never \
-translate.
+- Never write names or user_N labels: say how many participants said or confirmed \
+something, without naming them.
+- Write every text field (question, answer, conditions, dispute) in the language the \
+chat messages are written in, even though these instructions are in English: Russian \
+messages give Russian cards, the answer included. Never translate and never switch to \
+English in the middle of a card.
 - question: the question in one sentence (for an experience report, what it is about).
 - answer: 1-5 sentences. conditions: when the answer applies (model, year, situation), \
 or empty. The whole card must stay well under 400 tokens.
@@ -165,6 +201,21 @@ def dominant_script(text: str) -> str | None:
     return counts.most_common(1)[0][0] if counts else None
 
 
+def foreign_script(text: str, script: str | None) -> str | None:
+    """The script of `text` when more than half its letters are not in `script`.
+
+    None when the text is short (fewer than LANGUAGE_MIN_LETTERS letters),
+    mostly in `script`, or when `script` is unknown.
+    """
+    scripts = [unicodedata.name(char, "?").split(" ")[0] for char in text if char.isalpha()]
+    if script is None or len(scripts) < LANGUAGE_MIN_LETTERS:
+        return None
+    counts = Counter(s for s in scripts if s != script)
+    if sum(counts.values()) * 2 <= len(scripts):
+        return None
+    return counts.most_common(1)[0][0]
+
+
 def card_request(config: ChatConfig, rendered: RenderedUnit) -> Request:
     body = rendered.text
     script = rendered.script
@@ -180,6 +231,7 @@ def card_request(config: ChatConfig, rendered: RenderedUnit) -> Request:
         schema=UnitAnswer.model_json_schema(),
         schema_name="cards",
         max_output_tokens=OUTPUT_TOKENS,
+        context={"script": script},
     )
 
 

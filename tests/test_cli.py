@@ -143,7 +143,7 @@ def test_prefilter_and_stats(make_export: ExportFactory) -> None:
         "    21+: 0",
         "windows",
         "  windows: 0 in 0 streams, input tokens: 0",
-        "cards (from windows, prompt v1)",
+        "cards (from windows, prompt v2)",
         "  windows done: 0, with cards: 0, without: 0, failed: 0",
         "  candidates: 0, over 400 tokens: 0",
         "  out of date by content: 0",

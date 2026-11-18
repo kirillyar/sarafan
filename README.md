@@ -177,7 +177,11 @@ a standalone experience report: question, answer of 1-5 sentences,
 conditions, consensus (`agreed`, `disputed` with what the dispute is about,
 or `single`), confirmations and objections, and a topic from the list (or
 `other` with a suggested new topic). The model may only use what the
-messages say, never names participants, and writes in the chat's language.
+messages say, never names participants, and writes in the chat's language:
+a card field of 20 letters or more that is mostly in another script than the
+messages is sent back to the model as invalid. Each piece of content gives
+one card (a report with a follow-up question answered by its author is one
+`qa` card).
 It never writes dates or links: it names the messages it relies on, and
 Sarafan fills dates and source links from them.
 
