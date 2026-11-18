@@ -186,6 +186,8 @@ class _Batch[T: BaseModel]:
         if isinstance(self.stop, KeyboardInterrupt):
             raise exc
         self.stop = exc
+        if self.running and self.client.on_interrupt is not None:
+            self.client.on_interrupt(len(self.running))
 
     def start(self) -> list[tuple[int, T]]:
         """Submit jobs up to the concurrency; the cache hits met on the way."""
@@ -286,6 +288,9 @@ class LLMClient:
         self.budget = budget
         self.concurrency = concurrency
         self.summary = RunSummary()
+        # Told how many requests are still in flight after a first Ctrl-C,
+        # so a waiting user knows the run is finishing, not stuck.
+        self.on_interrupt: Callable[[int], None] | None = None
         # Budget accounting shared with worker threads.
         self._lock = threading.Lock()
         self._spent = 0.0

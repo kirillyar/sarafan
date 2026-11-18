@@ -86,6 +86,10 @@ class ProgressLine:
             typer.echo(f"{self.label}: {done}/{total} done, ${cost:.4f} so far", err=True)
 
 
+def _finishing(in_flight: int) -> None:
+    typer.echo(f"finishing {in_flight} requests in flight; Ctrl-C again to quit", err=True)
+
+
 def _interrupted(what: str) -> typer.Exit:
     """Ctrl-C: the answers of requests in flight are already kept."""
     typer.echo(f"interrupted; finished {what} are kept, {RESUME_HINT}", err=True)
@@ -295,6 +299,7 @@ def topics(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
                 budget=budget,
                 replay_file=replay,
             )
+            client.on_interrupt = _finishing
             result = propose_topics(
                 store,
                 client,
@@ -373,6 +378,7 @@ def cards(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
                 budget=budget,
                 replay_file=replay,
             )
+            client.on_interrupt = _finishing
             run = extract_cards(
                 store,
                 client,

@@ -21,7 +21,7 @@ from pydantic import BaseModel, ConfigDict, ValidationInfo, model_validator
 from pydantic_core import PydanticCustomError
 from typer.testing import CliRunner
 
-from sarafan.cli import app
+from sarafan.cli import _finishing, app
 from sarafan.config import DEFAULT_LLM_PRICES, LLMSettings, load_config, write_config
 from sarafan.llm.check import INSTRUCTIONS
 from sarafan.llm.client import (
@@ -343,9 +343,12 @@ def test_ask_all_never_exceeds_the_budget() -> None:
 def test_ctrl_c_while_waiting_keeps_the_requests_in_flight() -> None:
     provider = ThreadedProvider()
     client, cache, _ = _client(provider, concurrency=3)
+    told: list[int] = []
+    client.on_interrupt = told.append
     seen: list[int] = []
     with pytest.raises(KeyboardInterrupt):
         _drain(client.ask_all(_jobs("ctrl-c", "slow 1", "slow 2", "never"), Answer), seen)
+    assert told == [3]  # all three were still in flight
     assert sorted(seen) == [0, 1, 2]  # handed over, so the caller stores them
     assert sorted(provider.started) == ["ctrl-c", "slow 1", "slow 2"]
     assert len(cache.entries) == 3
@@ -995,3 +998,8 @@ def test_migration_to_v7_keeps_rows_and_allows_refusals(tmp_path: Path) -> None:
         (totals,) = store.llm_totals()
     assert (totals.requests, totals.failed) == (2, 1)
     assert totals.cost == pytest.approx(0.6)
+
+
+def test_cli_says_it_is_finishing(capsys: pytest.CaptureFixture[str]) -> None:
+    _finishing(3)
+    assert "finishing 3 requests in flight; Ctrl-C again to quit" in capsys.readouterr().err
