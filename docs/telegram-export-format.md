@@ -11,7 +11,7 @@ spanning several years, and export B, a public supergroup with forum topics
 several years. Unless stated otherwise, counts and shares refer to export A;
 export B confirmed the structure except where noted.
 Counts are given as rough orientation for those chats only. Statements marked
-**unverified** were not observed in that export and come from general
+**unverified** were not observed in either export and come from general
 knowledge of the format; code must not rely on them without a fixture that
 confirms them. All example values in this document are invented.
 
@@ -49,8 +49,8 @@ Every element of `messages` has `type`, which is either `"message"`
 | `type`           | string | always   | `message` or `service`. |
 | `date`           | string | always   | `YYYY-MM-DDTHH:MM:SS`, no offset. See [Dates and time zone](#dates-and-time-zone). |
 | `date_unixtime`  | string | always   | Unix seconds as a **string** of digits, not a number. |
-| `text`           | string or array | always | See [Text](#text-and-text_entities). |
-| `text_entities`  | array  | always   | Possibly empty. |
+| `text`           | string or array | always except [`rich_message`](#text-and-text_entities) | See [Text](#text-and-text_entities). |
+| `text_entities`  | array  | always except `rich_message` | Possibly empty. |
 
 Dates are non-decreasing in `id` order in both exports.
 
@@ -78,10 +78,9 @@ Fields are **omitted** when they do not apply; they are not present with a
 `null` value. The two exceptions observed are `from` (null for deleted
 accounts) and `forwarded_from` (see [Forwards](#forwards)).
 
-
 ### Sender identity
 
-- `from_id` is the stable key; `from` is a display name. Within this export
+- `from_id` is the stable key; `from` is a display name. Within export A
   every `from_id` has exactly one `from` value (the name at export time).
   Whether the name differs between two exports of the same chat is
   **unverified** but expected; key people by `from_id`.
@@ -129,7 +128,7 @@ types are **unverified**.
 
 `text_entities` is always an array of objects that cover the whole text in
 order. Plain runs appear as `{"type": "plain", "text": ...}`. In every
-message of this export, concatenating `text_entities[].text` gives exactly
+message of export A, concatenating `text_entities[].text` gives exactly
 the flattened `text`, so **`text_entities` alone is sufficient** to rebuild
 the text and should be preferred over `text`. A string `text` has only
 `plain` entities (or none when the text is empty).
@@ -153,7 +152,7 @@ the text and should be preferred over `text`. A string `text` has only
 | `code`           |                            | Inline code. |
 | `pre`            | `language` (string)        | Code block. `language` was empty in every occurrence; non-empty values are **unverified**. |
 | `blockquote`     | `collapsed` (bool)         | Quote block. |
-| `custom_emoji`   | `document_id` (string)     | Premium custom emoji; `text` is the fallback emoji. `document_id` was an empty string in this export (media not exported). |
+| `custom_emoji`   | `document_id` (string)     | Premium custom emoji; `text` is the fallback emoji. `document_id` was an empty string in export A (media not exported). |
 
 Entities do not nest: nested formatting is flattened into consecutive runs.
 Other entity types that Telegram defines are **unverified**; unknown types
@@ -185,7 +184,7 @@ sent without a reply link.
 ### Forwards
 
 - `forwarded_from`: display name of the original author or channel. It can
-  be `null`; in this export every such forward still had a
+  be `null`; in export A every such forward still had a
   `forwarded_from_id` (likely a deleted account, **unverified**).
 - `forwarded_from_id`: present for most forwards. It is absent when the
   original sender hides their account in forwards; then `forwarded_from`
@@ -324,7 +323,7 @@ Code must not assume that `photo`, `file` or `thumbnail` is a usable path.
 | Sticker | `media_type: "sticker"` | `file`, `file_name`, `file_size`, `mime_type`, `sticker_emoji`, `width`, `height`, `thumbnail`, `thumbnail_file_size` |
 | Document | `file` present, no `media_type` | `file`, `file_name`, `file_size`, `mime_type`; optionally `thumbnail`, `thumbnail_file_size`, `width`, `height` |
 | Contact | `contact_information` object | object keys `first_name`, `last_name`, `phone_number`; optionally the message-level siblings `contact_vcard` (file placeholder) and `contact_vcard_file_size` |
-| Location | `location_information` object | `latitude`, `longitude` (numbers); live locations also have `live_location_period_seconds` |
+| Location | `location_information` object | `latitude`, `longitude` (numbers); live locations also have the message-level sibling `live_location_period_seconds` |
 | Voice message | `media_type: "voice_message"` | export B only; file fields, `duration_seconds` |
 | Round video | `media_type: "video_message"` | export B only; same as video |
 | Audio file | `media_type: "audio_file"` | export B only; file fields, `duration_seconds`, `performer`, `title` |
@@ -337,7 +336,7 @@ Code must not assume that `photo`, `file` or `thumbnail` is a usable path.
 ## Dates and time zone
 
 - `date` and `edited` are **local time of the machine that made the export**,
-  with no offset marker. In this export `date` equals `date_unixtime`
+  with no offset marker. In export A `date` equals `date_unixtime`
   shifted by the same whole-hour offset for every message, i.e. the offset
   is a property of the exporter, not of the chat.
 - A different export of the same chat made on another machine (or across a
@@ -378,4 +377,5 @@ Code must not assume that `photo`, `file` or `thumbnail` is a usable path.
 - **Display names are not keys:** key people by `from_id`, never by
   `from`; a name may differ between exports (**unverified**).
 - **Personal data** appears in `from`, `mention_name`, `phone`, `email`,
-  `bank_card`, contact and location fields.
+  `bank_card`, contact and location fields, `audio_file` `performer`, and
+  the `from`, `to` and `to_id` of `proximity_reached` service messages.
