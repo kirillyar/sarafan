@@ -56,21 +56,21 @@ the model receives chat text is being reconsidered before task 11.
 
 ### 10. `sarafan topics`
 
-- [ ] The model proposes a topic list (short title and a one-line description
+- [x] The model proposes a topic list (short title and a one-line description
   each) from a sample of episodes. The list is printed and written to a file
   next to `sarafan.toml`; the command never edits `sarafan.toml`, the owner
   copies what they accept.
-- [ ] Sample: 300 episodes by default (option), spread evenly over time;
+- [x] Sample: 300 episodes by default (option), spread evenly over time;
   single-message episodes of a few words are left out; texts carry
   pseudonyms.
-- [ ] The sample is processed in portions, then one request merges the
+- [x] The sample is processed in portions, then one request merges the
   proposals into a list without duplicates. Target count is an option,
   default 15-25. `other` is never proposed, it always exists implicitly.
-- [ ] If `sarafan.toml` already has topics, the model gets them and proposes
+- [x] If `sarafan.toml` already has topics, the model gets them and proposes
   only additions and merges, so titles stay stable between runs.
-- [ ] Forum topic titles are passed to the model as a hint about the chat's
+- [x] Forum topic titles are passed to the model as a hint about the chat's
   sections; they are not used as the list itself.
-- [ ] Topic titles are in the language of the chat.
+- [x] Topic titles are in the language of the chat.
 
 ### 11. Card prompt and 1% sample
 
