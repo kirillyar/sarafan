@@ -534,6 +534,11 @@ def test_cards_command(make_export: ExportFactory, monkeypatch: pytest.MonkeyPat
     assert "cards after merging overlaps: 10" in full.output
     stats = runner.invoke(app, ["stats", export]).output
     assert "  windows done: 9, with cards: 9, without: 0, failed: 0" in stats
+    assert "  out of date by content: 0" in stats
+    with workspace.open_store() as store:
+        run_windows(store, WindowParams(size=30, step=20))  # different windows
+    stats = runner.invoke(app, ["stats", export]).output
+    assert "  out of date by content: 8" in stats  # only the last window, 81-100, stays
 
     for bad in ("abc", "0%", "150%"):
         result = runner.invoke(app, ["cards", export, "--sample", bad])

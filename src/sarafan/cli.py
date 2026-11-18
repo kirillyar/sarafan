@@ -46,7 +46,7 @@ from sarafan.topics import (
     propose_topics,
     write_proposal,
 )
-from sarafan.units import UnitKind
+from sarafan.units import UnitKind, load_units
 from sarafan.windows import WindowEvaluation, WindowParams, evaluate_windows, run_windows
 from sarafan.workspace import Workspace, config_path_for, init_workspace, open_workspace
 
@@ -458,6 +458,12 @@ def _echo_card_totals(store: Store, unit: UnitKind) -> None:
         f"without: {statuses['empty']}, failed: {statuses['failed']}"
     )
     typer.echo(f"  candidates: {len(candidates)}, over {CARD_TOKEN_LIMIT} tokens: {over}")
+    try:
+        current = {u.unit_id: u.content_hash for u in load_units(store, unit)}
+    except SarafanError:  # no units built
+        current = {}
+    stale = sum(current.get(r.unit_id) != r.content_hash for r in results.values())
+    typer.echo(f"  out of date by content: {stale}")
 
 
 def _echo_window_totals(store: Store) -> None:

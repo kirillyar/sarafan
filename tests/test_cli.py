@@ -146,6 +146,7 @@ def test_prefilter_and_stats(make_export: ExportFactory) -> None:
         "cards (from windows, prompt v1)",
         "  windows done: 0, with cards: 0, without: 0, failed: 0",
         "  candidates: 0, over 400 tokens: 0",
+        "  out of date by content: 0",
         "llm",
         "  cached answers: 0",
         "  total cost: $0.0000",
