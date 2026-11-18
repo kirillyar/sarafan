@@ -10,7 +10,7 @@ from typing import Self
 from pydantic import TypeAdapter
 
 from sarafan.errors import SarafanError
-from sarafan.models import Card, Episode, PublishedSource, StoredMessage
+from sarafan.models import Card, Episode, Pseudonym, PublishedSource, StoredMessage
 
 # MIGRATIONS[n] upgrades a database from user_version n to n + 1.
 # Never edit a released migration; append a new one.
@@ -69,6 +69,36 @@ MIGRATIONS: tuple[str, ...] = (
         content_hash TEXT NOT NULL,
         published_at INTEGER NOT NULL,
         PRIMARY KEY (chat_id, document_key)
+    );
+    """,
+    # Version 2: messages get pseudonymous authors, a media kind and a source
+    # link instead of the real display name. No release ever wrote rows to the
+    # version 1 messages table, so it is recreated rather than altered.
+    """
+    DROP TABLE messages;
+    CREATE TABLE messages (
+        chat_id INTEGER NOT NULL,
+        message_id INTEGER NOT NULL,
+        date INTEGER NOT NULL,
+        edited INTEGER,
+        from_id TEXT NOT NULL,
+        author TEXT NOT NULL,
+        reply_to_message_id INTEGER,
+        forwarded INTEGER NOT NULL CHECK (forwarded IN (0, 1)),
+        media TEXT,
+        text TEXT NOT NULL,
+        reactions TEXT NOT NULL,
+        link TEXT NOT NULL,
+        PRIMARY KEY (chat_id, message_id)
+    );
+
+    CREATE TABLE pseudonyms (
+        chat_id INTEGER NOT NULL,
+        key TEXT NOT NULL,
+        number INTEGER NOT NULL CHECK (number >= 1),
+        name TEXT,
+        PRIMARY KEY (chat_id, key),
+        UNIQUE (chat_id, number)
     );
     """,
 )
@@ -150,23 +180,29 @@ class Store:
                 _to_unix(m.date),
                 None if m.edited is None else _to_unix(m.edited),
                 m.from_id,
-                m.from_name,
+                m.author,
                 m.reply_to_message_id,
                 int(m.forwarded),
+                m.media,
                 m.text,
                 json.dumps(m.reactions, ensure_ascii=False),
+                m.link,
             )
             for m in messages
         )
         with self.conn:
             self.conn.executemany(
-                "INSERT OR REPLACE INTO messages VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows
+                "INSERT OR REPLACE INTO messages (chat_id, message_id, date, edited, from_id,"
+                " author, reply_to_message_id, forwarded, media, text, reactions, link)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                rows,
             )
 
     def load_messages(self) -> list[StoredMessage]:
         rows = self.conn.execute(
-            "SELECT message_id, date, edited, from_id, from_name, reply_to_message_id,"
-            " forwarded, text, reactions FROM messages WHERE chat_id = ? ORDER BY message_id",
+            "SELECT message_id, date, edited, from_id, author, reply_to_message_id,"
+            " forwarded, media, text, reactions, link FROM messages"
+            " WHERE chat_id = ? ORDER BY message_id",
             (self.chat_id,),
         )
         return [
@@ -175,14 +211,34 @@ class Store:
                 date=_from_unix(r[1]),
                 edited=None if r[2] is None else _from_unix(r[2]),
                 from_id=r[3],
-                from_name=r[4],
+                author=r[4],
                 reply_to_message_id=r[5],
                 forwarded=bool(r[6]),
-                text=r[7],
-                reactions=_reactions.validate_json(r[8]),
+                media=r[7],
+                text=r[8],
+                reactions=_reactions.validate_json(r[9]),
+                link=r[10],
             )
             for r in rows
         ]
+
+    # Pseudonyms
+
+    def save_pseudonyms(self, pseudonyms: Iterable[Pseudonym]) -> None:
+        rows = ((self.chat_id, p.key, p.number, p.name) for p in pseudonyms)
+        with self.conn:
+            self.conn.executemany(
+                "INSERT INTO pseudonyms (chat_id, key, number, name) VALUES (?, ?, ?, ?)"
+                " ON CONFLICT (chat_id, key) DO UPDATE SET name = excluded.name",
+                rows,
+            )
+
+    def load_pseudonyms(self) -> list[Pseudonym]:
+        rows = self.conn.execute(
+            "SELECT key, number, name FROM pseudonyms WHERE chat_id = ? ORDER BY number",
+            (self.chat_id,),
+        )
+        return [Pseudonym(key=r[0], number=r[1], name=r[2]) for r in rows]
 
     # Episodes
 

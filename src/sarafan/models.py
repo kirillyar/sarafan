@@ -14,17 +14,41 @@ class _Entity(BaseModel):
 
 
 class StoredMessage(_Entity):
-    """One regular message of the export, normalised for later stages."""
+    """One regular message of the export, normalised for later stages.
+
+    `from_id` is the local key of the sender and never leaves the machine;
+    `author` is its pseudonym. `text` already has names replaced and a media
+    marker such as `[photo]` in front when the message carries media.
+    """
 
     message_id: int
     date: AwareDatetime
     edited: AwareDatetime | None = None
     from_id: str
-    from_name: str | None = None
+    author: str
     reply_to_message_id: int | None = None
     forwarded: bool = False
+    media: str | None = None
     text: str
     reactions: dict[str, int] = Field(default_factory=dict)
+    link: str
+
+
+class Pseudonym(_Entity):
+    """Local mapping from a person key to its per-chat pseudonym number.
+
+    `key` is a sender id (`user123`, `channel456`) or a mentioned username
+    (`@name`, lowercased). `name` is the last seen display name; it stays in
+    the local database only.
+    """
+
+    key: str
+    number: int = Field(ge=1)
+    name: str | None = None
+
+    @property
+    def pseudonym(self) -> str:
+        return f"user_{self.number}"
 
 
 class Episode(_Entity):

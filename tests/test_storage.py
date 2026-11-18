@@ -8,7 +8,7 @@ import pytest
 from pydantic import ValidationError
 
 from sarafan.errors import SarafanError
-from sarafan.models import Card, Episode, PublishedSource, StoredMessage
+from sarafan.models import Card, Episode, Pseudonym, PublishedSource, StoredMessage
 from sarafan.storage import MIGRATIONS, SCHEMA_VERSION, Store, migrate
 
 CHAT_ID = 1111111111
@@ -54,7 +54,7 @@ def store(tmp_path: Path) -> Iterator[Store]:
 def test_fresh_database_is_migrated(store: Store) -> None:
     assert store.conn.execute("PRAGMA user_version").fetchone() == (SCHEMA_VERSION,)
     tables = {r[0] for r in store.conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    assert tables == {"messages", "episodes", "cards", "published_sources"}
+    assert tables == {"messages", "episodes", "cards", "published_sources", "pseudonyms"}
 
 
 def test_reopen_keeps_data(tmp_path: Path) -> None:
@@ -95,24 +95,28 @@ def test_messages_round_trip(store: Store) -> None:
             message_id=1,
             date=_at(10),
             from_id="user1000000001",
-            from_name="Test Driver",
+            author="user_1",
             text="Which oil?",
+            link="https://t.me/c/1111111111/1",
         ),
         StoredMessage(
             message_id=2,
             date=_at(11),
             edited=_at(12),
             from_id="user1000000002",
+            author="user_2",
             reply_to_message_id=1,
             forwarded=True,
-            text="5W-30 👍",
+            media="photo",
+            text="[photo] 5W-30 👍",
             reactions={"👍": 2, "🔥": 1},
+            link="https://t.me/c/1111111111/2",
         ),
     ]
     store.save_messages(reversed(messages))
     assert store.load_messages() == messages
     store.save_messages([messages[0].model_copy(update={"text": "edited"})])
-    assert [m.text for m in store.load_messages()] == ["edited", "5W-30 👍"]
+    assert [m.text for m in store.load_messages()] == ["edited", "[photo] 5W-30 👍"]
 
 
 def test_episode_update_keeps_cards(store: Store) -> None:
@@ -216,3 +220,31 @@ def test_invalid_episode(overrides: dict[str, Any]) -> None:
     data = _episode().model_dump() | overrides
     with pytest.raises(ValidationError):
         Episode.model_validate(data)
+
+
+def test_pseudonyms_round_trip(store: Store) -> None:
+    first = Pseudonym(key="user1000000001", number=1, name="Test Driver")
+    second = Pseudonym(key="@example_owner", number=2)
+    store.save_pseudonyms([second, first])
+    assert store.load_pseudonyms() == [first, second]
+    renamed = first.model_copy(update={"name": "Renamed Driver"})
+    store.save_pseudonyms([renamed])
+    assert store.load_pseudonyms() == [renamed, second]
+
+
+def test_pseudonym_numbers_are_unique(store: Store) -> None:
+    store.save_pseudonyms([Pseudonym(key="user1", number=1)])
+    with pytest.raises(sqlite3.IntegrityError):
+        store.save_pseudonyms([Pseudonym(key="user2", number=1)])
+
+
+def test_upgrade_from_version_1(tmp_path: Path) -> None:
+    path = tmp_path / "state.sqlite"
+    conn = sqlite3.connect(path)
+    conn.executescript(MIGRATIONS[0] + "PRAGMA user_version = 1;")
+    conn.close()
+    with Store.open(path, CHAT_ID) as s:
+        assert s.conn.execute("PRAGMA user_version").fetchone() == (SCHEMA_VERSION,)
+        columns = {r[1] for r in s.conn.execute("PRAGMA table_info(messages)")}
+        assert {"author", "media", "link"} <= columns
+        assert "from_name" not in columns
