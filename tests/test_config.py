@@ -64,8 +64,8 @@ def test_message_link() -> None:
 def test_round_trip(tmp_path: Path) -> None:
     config = _config(
         description='Owners of the "Example Roadster"',
-        misc_title="Разное",
-        topics=["Engine oil", "Tyres \\ wheels", "Зимняя эксплуатация"],
+        misc_title="Divers ☕",
+        topics=["Engine oil", "Tyres \\ wheels", "Größe und Gewicht"],
     )
     path = tmp_path / "sarafan.toml"
     write_config(path, config)
