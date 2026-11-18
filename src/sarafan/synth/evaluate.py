@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from sarafan.models import Episode
+from sarafan.models import Episode, Window
 from sarafan.synth.generator import GroundTruth
 
 
@@ -36,3 +36,23 @@ def episode_quality(truth: GroundTruth, episodes: list[Episode]) -> EpisodeQuali
     return EpisodeQuality(
         qa_facts=len(qa), qa_together=together, episodes=len(episodes), mixed=mixed
     )
+
+
+def window_together_share(truth: GroundTruth, windows: list[Window]) -> float:
+    """Share of question-answer facts whose question and answer share a window.
+
+    The answer must be a window message; the question may be a window message
+    or attached as context.
+    """
+    qa = [f for f in truth.facts if f.question_message_id is not None]
+    if not qa:
+        return 1.0
+    together = sum(
+        any(
+            f.answer_message_id in w.message_ids
+            and (f.question_message_id in w.message_ids or f.question_message_id in w.context_ids)
+            for w in windows
+        )
+        for f in qa
+    )
+    return together / len(qa)

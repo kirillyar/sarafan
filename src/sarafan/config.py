@@ -26,6 +26,9 @@ DEFAULT_EPISODE_MAX_MESSAGES = 40
 # Chosen from the hold-out grid (task #13): closing busy episodes to unlinked
 # messages keeps them below the size limit, so cuts rarely break reply links.
 DEFAULT_EPISODE_CLOSE_AFTER_MESSAGES = 20
+DEFAULT_WINDOW_SIZE = 60
+DEFAULT_WINDOW_STEP = 40  # overlap of 20 messages
+DEFAULT_WINDOW_TOKENS = 12_000
 # The current Claude Haiku and its prices (USD per million tokens, prompts up
 # to 100K tokens; cache writes at the 5-minute TTL), checked on the Anthropic
 # pricing page in November 2026.
@@ -109,6 +112,9 @@ class ChatConfig(BaseModel):
     # TOML has no null: set a large value to effectively disable closing.
     episode_close_after_messages: int = Field(default=DEFAULT_EPISODE_CLOSE_AFTER_MESSAGES, ge=1)
     episode_close_after_minutes: int | None = Field(default=None, ge=1)
+    window_size: int = Field(default=DEFAULT_WINDOW_SIZE, ge=2)
+    window_step: int = Field(default=DEFAULT_WINDOW_STEP, ge=1)
+    window_max_tokens: int = Field(default=DEFAULT_WINDOW_TOKENS, ge=1000)
     llm: LLMSettings = Field(default_factory=LLMSettings)
 
     @model_validator(mode="after")
@@ -116,6 +122,8 @@ class ChatConfig(BaseModel):
         join = self.episode_join_window_minutes
         if join is not None and join > self.episode_window_minutes:
             raise ValueError("episode_join_window_minutes must not exceed episode_window_minutes")
+        if self.window_step > self.window_size:
+            raise ValueError("window_step must not exceed window_size, or messages are skipped")
         return self
 
 
@@ -187,6 +195,11 @@ def dump_config(config: ChatConfig) -> str:
         value = getattr(config, key)
         if value is not None:
             doc.add(key, value)
+    doc.add(tomlkit.comment("Windows: runs of window_size messages, a new one every"))
+    doc.add(tomlkit.comment("window_step messages; a window above window_max_tokens is halved."))
+    doc.add("window_size", config.window_size)
+    doc.add("window_step", config.window_step)
+    doc.add("window_max_tokens", config.window_max_tokens)
     doc.add(tomlkit.nl())
 
     chat = tomlkit.table()

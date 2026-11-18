@@ -118,6 +118,25 @@ episode before the cut.
 stays local.
 
 ```sh
+uv run sarafan windows path/to/chat/result.json
+uv run sarafan windows path/to/chat/result.json --evaluate
+```
+
+`windows` cuts the kept messages into overlapping windows, the unit the
+card model reads: 60 consecutive messages of a stream (each forum topic is a
+stream, everything else is one more), a new window every 40 messages
+(`window_size`, `window_step`). A reply whose target lies outside its window
+gets the target attached as context, following the chain up to two steps
+(at most 20 per window). A window above `window_max_tokens` (12,000,
+estimated) is halved. Windows sit at fixed positions, so a newer export
+changes only the last window of a stream and adds new ones. Episodes stay
+available as a measured baseline, but later stages read windows.
+`--evaluate` stores nothing and reports how many replies find their target
+in the window or its context, how many still have it inside the window when
+their reply link is hidden, the window count, the tokens to send and the
+overlap factor.
+
+```sh
 uv run sarafan topics path/to/chat/result.json --dry-run
 uv run sarafan topics path/to/chat/result.json
 ```

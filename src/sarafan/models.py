@@ -149,3 +149,22 @@ class PublishedSource(_Entity):
 
 def card_id(chat_id: int, episode_id: int) -> str:
     return f"{chat_id}:{episode_id}"
+
+
+class Window(_Entity):
+    """A run of consecutive kept messages of one stream, plus context."""
+
+    window_id: int  # id of its first message
+    stream: str
+    message_ids: list[int] = Field(min_length=1)
+    context_ids: list[int]
+    tokens: int  # estimated input tokens of messages and context
+    content_hash: str = Field(min_length=1)
+
+    @property
+    def first_id(self) -> int:
+        return self.message_ids[0]
+
+    @property
+    def last_id(self) -> int:
+        return self.message_ids[-1]

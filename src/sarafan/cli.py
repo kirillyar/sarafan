@@ -38,6 +38,7 @@ from sarafan.topics import (
     propose_topics,
     write_proposal,
 )
+from sarafan.windows import WindowEvaluation, WindowParams, evaluate_windows, run_windows
 from sarafan.workspace import Workspace, config_path_for, init_workspace, open_workspace
 
 app = typer.Typer(
@@ -165,6 +166,47 @@ def episodes(
         typer.echo(f"wrote {write_sample(workspace, sample)}")
 
 
+@app.command()
+def windows(
+    export: ExportPath,
+    evaluate_only: Annotated[
+        bool,
+        typer.Option(
+            "--evaluate",
+            help="Measure the current settings with hidden reply links; store nothing.",
+        ),
+    ] = False,
+) -> None:
+    """Cut kept messages into overlapping windows for the card model."""
+    workspace = _open(export)
+    params = WindowParams.from_config(workspace.config)
+    with workspace.open_store() as store:
+        if not store.load_pseudonyms():
+            raise _fail("no messages stored; run `sarafan prefilter` first")
+        if evaluate_only:
+            _echo_window_evaluation(evaluate_windows(store.load_messages(), params))
+            return
+        result = run_windows(store, params)
+    typer.echo(
+        f"windows: {result.total} (new {result.new}, changed {result.changed}, "
+        f"unchanged {result.unchanged}, removed {result.removed})"
+    )
+
+
+def _echo_window_evaluation(result: WindowEvaluation) -> None:
+    typer.echo("evaluation (nothing stored)")
+    typer.echo(
+        f"  replies whose target is in the window or its context: {result.covered_share:.1%} "
+        f"({result.covered} of {result.replies})"
+    )
+    typer.echo(
+        f"  hidden-link replies whose target is inside the window: {result.hidden_share:.1%} "
+        f"({result.hidden_inside} of {result.hidden})"
+    )
+    typer.echo(f"  windows: {result.windows}, input tokens to send: {result.tokens}")
+    typer.echo(f"  overlap factor: {result.overlap:.2f}")
+
+
 DryRun = Annotated[
     bool, typer.Option("--dry-run", help="Estimate the cost without calling the model.")
 ]
@@ -272,7 +314,18 @@ def stats(export: ExportPath) -> None:
         typer.echo("  sizes (messages: episodes)")
         for label, episodes_of_size in stats.sizes.items():
             typer.echo(f"    {label}: {episodes_of_size}")
+        _echo_window_totals(store)
         _echo_llm_totals(store)
+
+
+def _echo_window_totals(store: Store) -> None:
+    stored = store.load_windows()
+    streams = {w.stream for w in stored}
+    typer.echo("windows")
+    typer.echo(
+        f"  windows: {len(stored)} in {len(streams)} streams, "
+        f"input tokens: {sum(w.tokens for w in stored)}"
+    )
 
 
 def _echo_llm_totals(store: Store) -> None:

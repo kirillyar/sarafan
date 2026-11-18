@@ -23,6 +23,7 @@ from sarafan.models import (
     StoredMessage,
     Topic,
     TopicStatus,
+    Window,
 )
 
 # MIGRATIONS[n] upgrades a database from user_version n to n + 1.
@@ -235,6 +236,19 @@ MIGRATIONS: tuple[str, ...] = (
     DROP TABLE llm_calls;
     ALTER TABLE llm_calls_v7 RENAME TO llm_calls;
     CREATE INDEX llm_calls_stage ON llm_calls (chat_id, stage);
+    """,
+    # Version 8: windows, the overlapping runs of messages the card model reads.
+    """
+    CREATE TABLE windows (
+        chat_id INTEGER NOT NULL,
+        window_id INTEGER NOT NULL,
+        stream TEXT NOT NULL,
+        message_ids TEXT NOT NULL,
+        context_ids TEXT NOT NULL,
+        tokens INTEGER NOT NULL,
+        content_hash TEXT NOT NULL,
+        PRIMARY KEY (chat_id, window_id)
+    );
     """,
 )
 
@@ -651,6 +665,49 @@ class Store:
             "SELECT count(*) FROM llm_cache WHERE chat_id = ?", (self.chat_id,)
         ).fetchone()
         return int(count)
+
+    # Windows
+
+    def save_windows(self, windows: Iterable[Window]) -> None:
+        rows = (
+            (
+                self.chat_id,
+                w.window_id,
+                w.stream,
+                json.dumps(w.message_ids),
+                json.dumps(w.context_ids),
+                w.tokens,
+                w.content_hash,
+            )
+            for w in windows
+        )
+        with self.transaction():
+            self.conn.executemany(
+                "INSERT OR REPLACE INTO windows VALUES (?, ?, ?, ?, ?, ?, ?)", rows
+            )
+
+    def load_windows(self) -> list[Window]:
+        rows = self.conn.execute(
+            "SELECT window_id, stream, message_ids, context_ids, tokens, content_hash"
+            " FROM windows WHERE chat_id = ? ORDER BY window_id",
+            (self.chat_id,),
+        )
+        return [
+            Window(
+                window_id=r[0],
+                stream=r[1],
+                message_ids=_int_list.validate_json(r[2]),
+                context_ids=_int_list.validate_json(r[3]),
+                tokens=r[4],
+                content_hash=r[5],
+            )
+            for r in rows
+        ]
+
+    def delete_windows(self, window_ids: Iterable[int]) -> None:
+        rows = ((self.chat_id, window_id) for window_id in window_ids)
+        with self.transaction():
+            self.conn.executemany("DELETE FROM windows WHERE chat_id = ? AND window_id = ?", rows)
 
     # Cards
 
