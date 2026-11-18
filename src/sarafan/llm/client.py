@@ -303,14 +303,14 @@ class LLMClient:
     def worst_cost(self, request: Request) -> float:
         """An upper bound on the cost of one call, without calling anything.
 
-        Every character counted as a token (more than any text needs), all
-        input priced at the dearer of the input and cache write prices, and
-        the full output limit.
+        Every UTF-8 byte counted as a token (a byte-level tokenizer never
+        needs more, emoji included), all input priced at the dearer of the
+        input and cache write prices, and the full output limit.
         """
-        chars = len(request.instructions) + sum(len(t.text) for t in request.turns)
-        chars += len(json.dumps(request.schema)) + PROMPT_OVERHEAD_TOKENS
+        texts = [request.instructions, *(t.text for t in request.turns), json.dumps(request.schema)]
+        tokens = sum(len(text.encode("utf-8")) for text in texts) + PROMPT_OVERHEAD_TOKENS
         input_price = max(self.prices.input, self.prices.cache_write)
-        return (chars * input_price + request.max_output_tokens * self.prices.output) / 1_000_000
+        return (tokens * input_price + request.max_output_tokens * self.prices.output) / 1_000_000
 
     def full_key(self, request: Request, key: CacheKey) -> CacheKey:
         """The cache key of `request`: `key` plus a hash of the request itself."""

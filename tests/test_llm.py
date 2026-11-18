@@ -165,8 +165,8 @@ def test_budget_stops_the_run_and_keeps_finished_work() -> None:
     # Each call costs $0.002; its worst case (every character a token, the
     # whole output limit) is a little above $0.0026.
     worst = (
-        len(request.instructions)
-        + len(request.turns[0].text)
+        len(request.instructions.encode())
+        + len(request.turns[0].text.encode())
         + len(json.dumps(request.schema))
         + 1000
     ) * 1.25 / 1e6 + 100 * 10 / 1e6
@@ -327,6 +327,14 @@ def test_ask_all_in_replay_mode_stops_at_a_miss() -> None:
         _drain(client.ask_all(jobs, Answer), seen)
     assert seen == [0]
     assert provider.started == []
+
+
+def test_worst_cost_counts_bytes() -> None:
+    client, _, _ = _client(FakeProvider())
+    plain = dataclasses.replace(_request(), turns=(Turn("user", "ab"),))
+    emoji = dataclasses.replace(_request(), turns=(Turn("user", "\U0001f697\U0001f697"),))
+    # Two four-byte characters count as eight tokens, two letters as two.
+    assert client.worst_cost(emoji) - client.worst_cost(plain) == pytest.approx(6 * 1.25 / 1e6)
 
 
 def test_replay_reads_only_from_the_cache() -> None:
