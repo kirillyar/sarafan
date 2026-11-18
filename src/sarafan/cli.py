@@ -96,7 +96,7 @@ def prefilter(export: ExportPath) -> None:
         f"already processed: {result.already_processed}"
     )
     with workspace.open_store() as store:
-        _echo_prefilter_stats(prefilter_stats(store))
+        _echo_prefilter_stats(prefilter_stats(store, workspace.config.bots))
 
 
 @app.command()
@@ -129,16 +129,21 @@ def stats(export: ExportPath) -> None:
     workspace = _open(export)
     with workspace.open_store() as store:
         typer.echo("prefilter")
-        _echo_prefilter_stats(prefilter_stats(store), indent="  ")
+        _echo_prefilter_stats(prefilter_stats(store, workspace.config.bots), indent="  ")
 
 
 def _echo_prefilter_stats(stats: PrefilterStats, indent: str = "") -> None:
+    """Print stage counts; bot candidates show real names (local output only)."""
     typer.echo(f"{indent}messages in: {stats.total}")
     typer.echo(f"{indent}kept: {stats.kept}")
     typer.echo(f"{indent}dropped: {sum(stats.dropped.values())}")
     for reason, count in stats.dropped.items():
         typer.echo(f"{indent}  {reason}: {count}")
     typer.echo(
-        f"{indent}not dropped, few words without replies (<= {FEW_WORDS} words): "
-        f"{stats.few_words_unanswered}"
+        f"{indent}would drop (rule not applied), few words without replies "
+        f"(<= {FEW_WORDS} words): {stats.few_words_unanswered}"
     )
+    if stats.bot_candidates:
+        typer.echo(f"{indent}bot candidates (add ids to `bots` in sarafan.toml):")
+        for from_id, name, count in stats.bot_candidates:
+            typer.echo(f"{indent}  {from_id}  {name}  {count} messages")

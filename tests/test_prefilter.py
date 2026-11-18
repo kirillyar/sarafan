@@ -75,7 +75,7 @@ CHAT = [
     raw_message(3, **_word(4)),  # four words: not counted
     raw_message(4, **_word(1)),  # answered by 5: not counted
     raw_message(5, reply_to_message_id=4, **_word(1)),  # a reply: not counted
-    raw_message(6, from_id="user1000000077", **_word(10)),  # a bot by sender id
+    raw_message(6, from_id="user1000000077", **{"from": "Example Helper Bot"}, **_word(10)),
     raw_message(7, media_type="sticker", **NO_TEXT),
     raw_message(8, photo="x", **NO_TEXT),
 ]
@@ -91,6 +91,7 @@ def test_run_prefilter_and_stats(make_export: ExportFactory) -> None:
         kept=5,
         dropped={MEDIA_WITHOUT_TEXT: 1, "service": 1, STICKER: 1},
         few_words_unanswered=1,
+        bot_candidates=[("user1000000077", "Example Helper Bot", 1)],
     )
 
 
@@ -98,7 +99,9 @@ def test_bots_list_is_applied_and_withdrawn(make_export: ExportFactory) -> None:
     workspace = _set_bots(_workspace(make_export, CHAT), ["user1000000077"])
     run_prefilter(workspace)
     with workspace.open_store() as store:
-        assert prefilter_stats(store).dropped[LISTED_BOT] == 1
+        stats = prefilter_stats(store, workspace.config.bots)
+    assert stats.dropped[LISTED_BOT] == 1
+    assert stats.bot_candidates == []  # already listed
 
     # Removing the id keeps the messages again without re-reading the export.
     workspace = _set_bots(workspace, [])
@@ -126,3 +129,18 @@ def test_repeated_run_does_no_work(make_export: ExportFactory) -> None:
     assert run_prefilter(workspace) == IngestResult(0, 0, len(CHAT))
     with workspace.open_store() as store:
         assert store.load_messages() == before
+
+
+def test_bot_candidates_by_name(make_export: ExportFactory) -> None:
+    chat = [
+        raw_message(1, from_id="user1", **{"from": "Parts Notifier bot "}),
+        raw_message(2, from_id="user1", **{"from": "Parts Notifier bot "}),
+        raw_message(3, from_id="user2", **{"from": "Robot Fan"}),  # "bot" not at the end
+        raw_message(4, from_id="user3", **{"from": None}),
+        raw_message(5, from_id="user4", **{"from": "PARTSBOT"}),
+    ]
+    workspace = _workspace(make_export, chat)
+    run_prefilter(workspace)
+    with workspace.open_store() as store:
+        candidates = prefilter_stats(store, ["user4"]).bot_candidates
+    assert candidates == [("user1", "Parts Notifier bot ", 2)]

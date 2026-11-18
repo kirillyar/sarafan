@@ -4,6 +4,7 @@ Short messages are never dropped: a reply like "yes, they fit" can be the
 most valuable part of a discussion, and value is judged per episode later.
 """
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from sarafan.models import StoredMessage
@@ -62,9 +63,11 @@ class PrefilterStats:
     kept: int
     dropped: dict[str, int]
     few_words_unanswered: int
+    bot_candidates: list[tuple[str, str, int]]
 
 
-def prefilter_stats(store: Store) -> PrefilterStats:
+def prefilter_stats(store: Store, bots: Iterable[str] = ()) -> PrefilterStats:
+    """Stage counts, plus senders named like bots that `bots` does not list."""
     counts = store.count_by_reason()
     kept = counts.pop(None, 0)
     dropped = {reason: n for reason, n in sorted(counts.items()) if reason is not None}
@@ -74,4 +77,5 @@ def prefilter_stats(store: Store) -> PrefilterStats:
         kept=kept,
         dropped=dropped,
         few_words_unanswered=few_words,
+        bot_candidates=store.bot_candidates(bots),
     )
