@@ -85,8 +85,8 @@ Result, placement only (no model involved yet):
 | Units to send to the model              | 10,344 / 24,236 | 3,573 / 5,236 |
 | Synthetic: question and answer together | 80%           | 100%            |
 
-Text to send: 14.2M and 12.0M tokens (overlap factor 1.5), about $1.4 and
-$1.2 of input on the default model.
+Text to send: 15.4M and 12.6M tokens with reply threads attached, about $1.5 and
+$1.3 of input on the default model.
 Caveat: for windows this is an upper bound. A window puts the answer next
 to the question; whether the model pairs them correctly is measured by the
 1% sample and the evals, not by this table.
