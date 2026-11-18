@@ -150,6 +150,24 @@ itself. Episodes stay in the code as the measured baseline.
   reason" pairs to a file in `.sarafan/` for the owner; real text,
   local only.
 
+### 11a. Card prompt fix (after task 19, from the real 1% samples)
+
+- [ ] Answers in the wrong language (a tenth to a fifth of cards had a
+  mostly Latin `answer` in a non-Latin chat): fix the prompt (no English
+  phrasing examples) and add a validation check like the one for names. A
+  text field whose dominant script differs from the unit's script fails
+  validation and is retried; a field counts only with at least 20 letters,
+  more than half of them in the other script (brand names and codes stay
+  allowed). The eval uses the same function.
+- [ ] The kind of a validation failure (language, names, dispute, schema) is
+  recorded with the `invalid` call: migration v10, existing rows kept.
+- [ ] `cards --sample` also prints wrong-language cards per field, cards per
+  window, and pairs of cards from one unit whose message sets overlap by
+  Jaccard >= 0.5.
+- [ ] One window gave the same content as both `experience` and `qa`; volume
+  was 8.5 cards per window with no empty window. A tighter card definition
+  comes from the owner through the lead; wait for it.
+
 ### 12. Evals
 
 Part A, after card extraction:
@@ -165,6 +183,18 @@ Part A, after card extraction:
   miss and when metrics drop below the values recorded in the repo.
 - [ ] Results table in README. Results are stored per prompt version and a
   command prints the difference between two versions.
+- [ ] Card metrics, stored per prompt version, in `synth/evaluate.py`:
+  wrong-language cards (per field); duplicates within a unit (extra cards
+  matching an already matched fact, qa/experience pairs counted apart) and
+  merged cards per matched fact; cards per window, empty share, empty share
+  on windows without any fact message, noise cards by the role of the
+  messages they rely on.
+- [ ] Evals run with a smaller window size in their config, so the synthetic
+  chat has enough windows for per-window numbers.
+- [ ] Generator hard cases: an experience report with a follow-up question
+  answered by the reporter (expected: exactly one `qa` card); "no card
+  expected" threads per category of the owner's card definition (wait for
+  it), each labelled with its category so leaks are reported per category.
 - [ ] Manual samples: 50 cards (faithfulness, noise), 50 windows without cards
   (losses), 50 merged duplicates (wrong merges). A command writes each
   sample to `.sarafan/`, the owner marks it, the command prints the totals.
