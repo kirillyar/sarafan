@@ -11,13 +11,14 @@ import time
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any, Self, cast
 
 import anthropic
 import httpx2
 import openai
 import pytest
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, ValidationInfo, model_validator
+from pydantic_core import PydanticCustomError
 from typer.testing import CliRunner
 
 from sarafan.cli import app
@@ -135,7 +136,34 @@ def test_invalid_answer_is_retried_with_the_error() -> None:
     assert retry.turns[1].text == '{"question": "x"}'
     assert "votes: Field required" in retry.turns[2].text
     assert [c.outcome for c in recorder.calls] == ["invalid", "ok"]
+    assert [c.error_kind for c in recorder.calls] == ["missing", ""]
     assert client.summary.invalid == 1
+    assert client.summary.invalid_kinds == {"missing": 1}
+
+
+class Checked(BaseModel):
+    """An answer whose check depends on the request (its validation context)."""
+
+    question: str
+    votes: int
+
+    @model_validator(mode="after")
+    def _within_limit(self, info: ValidationInfo) -> Self:
+        limit = (info.context or {}).get("max_votes")
+        if isinstance(limit, int) and self.votes > limit:
+            raise PydanticCustomError("too_many_votes", "votes above {limit}", {"limit": limit})
+        return self
+
+
+def test_the_request_context_reaches_the_validators() -> None:
+    provider = FakeProvider(VALID, '{"question": "Which oil fits?", "votes": 1}')
+    client, _, recorder = _client(provider)
+    request = dataclasses.replace(_request(), context={"max_votes": 2})
+    assert client.ask(request, Checked, client.key("h", "v1")).votes == 1
+    assert [c.error_kind for c in recorder.calls] == ["too_many_votes", ""]
+    assert "votes above 2" in provider.requests[1].turns[2].text
+    # Without a context the check does not apply (e.g. a cached answer).
+    assert Checked.model_validate_json(VALID).votes == 3
 
 
 def test_gives_up_after_three_attempts() -> None:
@@ -653,6 +681,16 @@ def test_stats_show_llm_totals(make_export: ExportFactory) -> None:
         f"cache read 0, cache write 0, {cost}",
         f"  total cost: {cost}",
     ]
+    with workspace.open_store() as store:
+        client = make_client(
+            store,
+            workspace.config.llm,
+            stage="cards",
+            provider=FakeProvider("{}", '{"question": "x"}', VALID),
+        )
+        client.ask(_request(), Answer, client.key("h2", "v1"))
+    lines = CliRunner().invoke(app, ["stats", str(export)]).output.splitlines()
+    assert lines[-1] == "  invalid answers (cards): missing 2"
 
 
 # llm-check (a live command; here with a fake provider)
@@ -841,6 +879,25 @@ def test_long_prompts_are_flagged(caplog: pytest.LogCaptureFixture) -> None:
     assert client.summary.long_prompts == 2
     assert "above the 100000-token price tier" in caplog.text
     assert "under-counted" in caplog.text
+
+
+def test_migration_to_v10_keeps_calls(tmp_path: Path) -> None:
+    path = tmp_path / "state.sqlite"
+    conn = sqlite3.connect(path)
+    conn.executescript("".join(MIGRATIONS[:9]) + "PRAGMA user_version = 9;")
+    conn.execute(
+        "INSERT INTO llm_calls VALUES"
+        " (1, 0, 'cards', 'h', 'v1', 'm', 'r', 10, 5, 2, 1, 0.5, 'invalid')"
+    )
+    conn.commit()
+    conn.close()
+    with Store.open(path, 1) as store:
+        now = dt.datetime(2024, 3, 1, tzinfo=dt.UTC)
+        key = CacheKey("h", "v1", "m", "r")
+        store.record(CallRecord("cards", key, Usage(1, 1), 0.1, "invalid", now, "card_language"))
+        assert store.invalid_kinds() == {"cards": {"card_language": 1, "unknown": 1}}
+        (totals,) = store.llm_totals()
+    assert (totals.requests, totals.failed) == (2, 2)
 
 
 def test_migration_to_v7_keeps_rows_and_allows_refusals(tmp_path: Path) -> None:

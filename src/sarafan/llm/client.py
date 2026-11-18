@@ -12,7 +12,7 @@ import json
 import logging
 import queue
 import threading
-from collections import deque
+from collections import Counter, deque
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, as_completed, wait
 from dataclasses import dataclass, field, replace
@@ -68,6 +68,9 @@ class CallRecord:
     cost: float
     outcome: Outcome
     created: dt.datetime
+    # For an invalid answer: the type of its first validation error, e.g.
+    # "json_invalid", "missing" or a check's own type such as "card_language".
+    error_kind: str = ""
 
 
 class CallRecorder(Protocol):
@@ -91,7 +94,7 @@ class _Resolution[T: BaseModel]:
     """What one request came to, before it is accounted on the caller's thread."""
 
     key: CacheKey
-    calls: list[tuple[Usage, Outcome]] = field(default_factory=list)
+    calls: list[tuple[Usage, Outcome, str]] = field(default_factory=list)  # with error kind
     answer: T | None = None
     error: SarafanError | None = None
 
@@ -199,6 +202,7 @@ class RunSummary:
     requests: int = 0  # requests sent to the provider, retries included
     cache_hits: int = 0
     invalid: int = 0  # answers that failed validation
+    invalid_kinds: Counter[str] = field(default_factory=Counter)  # by error kind
     usage: Usage = field(default_factory=Usage)
     cost: float = 0.0
     estimated_cost: float = 0.0  # dry run
@@ -313,12 +317,12 @@ class LLMClient:
                 completion = self._complete(attempt_request)
                 if completion.refused:
                     # A distinct result, never retried as a validation failure.
-                    resolution.calls.append((completion.usage, "refused"))
+                    resolution.calls.append((completion.usage, "refused", ""))
                     raise RefusalError(f"{self.provider.model} declined the request for {key}")
                 if completion.truncated:
                     # The same limit would cut the retry off again: retry the same
                     # request once with twice the limit, then give up on the item.
-                    resolution.calls.append((completion.usage, "truncated"))
+                    resolution.calls.append((completion.usage, "truncated", ""))
                     if enlarged:
                         raise TruncatedError(
                             f"answer for {key} cut off at "
@@ -330,10 +334,11 @@ class LLMClient:
                     )
                     continue
                 try:
-                    parsed = answer.model_validate_json(completion.text)
+                    parsed = answer.model_validate_json(completion.text, context=request.context)
                 except ValidationError as exc:
                     error = _short(exc)
-                    resolution.calls.append((completion.usage, "invalid"))
+                    kind = exc.errors()[0]["type"] if exc.errors() else "invalid"
+                    resolution.calls.append((completion.usage, "invalid", kind))
                     attempt_request = replace(
                         attempt_request,
                         turns=(
@@ -347,7 +352,7 @@ class LLMClient:
                         ),
                     )
                     continue
-                resolution.calls.append((completion.usage, "ok"))
+                resolution.calls.append((completion.usage, "ok", ""))
                 resolution.answer = parsed
                 return resolution
             raise LLMError(f"no valid answer for {key} after {MAX_ATTEMPTS} attempts: {error}")
@@ -357,10 +362,11 @@ class LLMClient:
 
     def _finish[T: BaseModel](self, resolution: _Resolution[T]) -> T:
         """Account the calls of a resolved request, cache its answer or raise its error."""
-        for usage, outcome in resolution.calls:
-            self._account(resolution.key, usage, outcome)
+        for usage, outcome, kind in resolution.calls:
+            self._account(resolution.key, usage, outcome, kind)
             if outcome == "invalid":
                 self.summary.invalid += 1
+                self.summary.invalid_kinds[kind] += 1
         if resolution.answer is None:
             assert resolution.error is not None
             raise resolution.error
@@ -450,7 +456,7 @@ class LLMClient:
         self.summary.estimated_cost += total
         return total
 
-    def _account(self, key: CacheKey, usage: Usage, outcome: Outcome) -> None:
+    def _account(self, key: CacheKey, usage: Usage, outcome: Outcome, kind: str = "") -> None:
         prompt = usage.input + usage.cache_read + usage.cache_write
         if prompt > LONG_PROMPT_TOKENS:
             # Priced higher than configured: our prompts should never get here.
@@ -474,6 +480,7 @@ class LLMClient:
                 cost=cost,
                 outcome=outcome,
                 created=dt.datetime.now(dt.UTC),
+                error_kind=kind,
             )
         )
 

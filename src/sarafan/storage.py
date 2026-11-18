@@ -286,6 +286,11 @@ MIGRATIONS: tuple[str, ...] = (
     CREATE INDEX card_candidates_anchor
         ON card_candidates (chat_id, unit_kind, prompt_version, anchor_id);
     """,
+    # Version 10: the kind of a validation failure (the type of the first
+    # error) is logged with each invalid answer; earlier rows get "".
+    """
+    ALTER TABLE llm_calls ADD COLUMN error_kind TEXT NOT NULL DEFAULT '';
+    """,
 )
 
 SCHEMA_VERSION = len(MIGRATIONS)
@@ -672,7 +677,7 @@ class Store:
     def record(self, call: CallRecord) -> None:
         with self.transaction():
             self.conn.execute(
-                "INSERT INTO llm_calls VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO llm_calls VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     self.chat_id,
                     _to_unix(call.created),
@@ -687,6 +692,7 @@ class Store:
                     call.usage.cache_write,
                     call.cost,
                     call.outcome,
+                    call.error_kind,
                 ),
             )
 
@@ -709,6 +715,19 @@ class Store:
             )
             for r in rows
         ]
+
+    def invalid_kinds(self) -> dict[str, dict[str, int]]:
+        """Invalid answers per stage and error kind."""
+        rows = self.conn.execute(
+            "SELECT stage, error_kind, count(*) FROM llm_calls"
+            " WHERE chat_id = ? AND outcome = 'invalid'"
+            " GROUP BY stage, error_kind ORDER BY stage, count(*) DESC, error_kind",
+            (self.chat_id,),
+        )
+        kinds: dict[str, dict[str, int]] = {}
+        for stage, kind, count in rows:
+            kinds.setdefault(stage, {})[kind or "unknown"] = count
+        return kinds
 
     def cached_answers(self) -> int:
         (count,) = self.conn.execute(

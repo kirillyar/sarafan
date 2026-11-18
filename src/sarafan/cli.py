@@ -498,6 +498,9 @@ def _echo_llm_totals(store: Store) -> None:
             f"cache write {u.cache_write}, ${row.cost:.4f}"
         )
     typer.echo(f"  total cost: ${sum(row.cost for row in totals):.4f}")
+    for stage, kinds in store.invalid_kinds().items():
+        listed = ", ".join(f"{kind} {count}" for kind, count in kinds.items())
+        typer.echo(f"  invalid answers ({stage}): {listed}")
 
 
 def _echo_evaluation(result: Evaluation) -> None:

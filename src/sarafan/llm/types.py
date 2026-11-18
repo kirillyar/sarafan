@@ -1,5 +1,6 @@
 """Value types shared by the LLM providers and the client."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -65,6 +66,10 @@ class Request:
     schema: dict[str, object]
     schema_name: str
     max_output_tokens: int
+    # Passed to the answer's validators (pydantic validation context), for
+    # checks that depend on the request, such as the language of its text.
+    # Derived from the turns, so it is not part of the cache key.
+    context: Mapping[str, object] | None = None
 
 
 @dataclass(frozen=True)

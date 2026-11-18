@@ -232,7 +232,7 @@ in `.sarafan/` by content hash, prompt version and model, so a repeated run
 costs nothing. Network errors and rate limits are retried with backoff. The
 shared part of each prompt is sent for provider-side prompt caching. `sarafan
 stats` shows requests, tokens (including cache reads and writes) and cost per
-stage.
+stage, and the invalid answers per stage by the kind of the validation error.
 
 To check the settings and the key against the real provider, run
 `uv run sarafan llm-check [path/to/result.json]`: it sends one tiny request
