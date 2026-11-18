@@ -145,8 +145,14 @@ def render_unit(unit: ReadUnit, messages: dict[int, StoredMessage]) -> RenderedU
         text="\n".join(lines),
         numbers={n: message_id for message_id, n in number_of.items()},
         window_numbers=frozenset(number_of[i] for i in unit.message_ids),
-        script=dominant_script(" ".join(messages[i].text for i in ids)),
+        script=unit_script(unit, messages),
     )
+
+
+def unit_script(unit: ReadUnit, messages: dict[int, StoredMessage]) -> str | None:
+    """The dominant script of the unit's message texts (context included), markup left out."""
+    ids = sorted({*unit.message_ids, *unit.context_ids})
+    return dominant_script(" ".join(messages[i].text for i in ids))
 
 
 def instructions(config: ChatConfig) -> str:
@@ -509,7 +515,7 @@ def _tally(
     sized: list[tuple[Card, int]],
     reason: str,
 ) -> None:
-    rendered = render_unit(unit, messages)
+    script = unit_script(unit, messages)
     cards = [card for card, _ in sized]
     run.candidates += len(cards)
     run.over_limit += sum(tokens > CARD_TOKEN_LIMIT for _, tokens in sized)
@@ -517,7 +523,7 @@ def _tally(
         name
         for card in cards
         for name in TEXT_FIELDS
-        if foreign_script(getattr(card, name), rendered.script) is not None
+        if foreign_script(getattr(card, name), script) is not None
     )
     run.overlapping += sum(
         overlap(a.message_ids, b.message_ids) >= OVERLAP_SHARE
@@ -528,7 +534,7 @@ def _tally(
     else:
         run.empty += 1
     if run.sampling:
-        run.samples.append((unit, rendered, cards, reason))
+        run.samples.append((unit, render_unit(unit, messages), cards, reason))
 
 
 def overlap(first: list[int], second: list[int]) -> float:
