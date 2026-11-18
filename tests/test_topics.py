@@ -147,7 +147,7 @@ def test_topic_stats(make_export: ExportFactory) -> None:
     assert result.exit_code == 0, result.output
     lines = result.output.splitlines()
     topics_at = lines.index("topics (messages, kept)")
-    assert lines[topics_at + 1 :] == [
+    assert lines[topics_at + 1 : topics_at + 5] == [
         "  #1 Engine: 4, 3",
         "  #2 Tyres: 1, 1",
         "  no topic: 2, 2",

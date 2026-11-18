@@ -13,7 +13,7 @@ runner = CliRunner()
 USAGE_ERROR = 2
 
 COMMANDS = ["init", "prefilter", "episodes", "topics", "cards", "publish", "stats"]
-STUBS = ["episodes", "topics", "cards", "publish"]
+STUBS = ["topics", "cards", "publish"]
 NEED_CONFIG = [c for c in COMMANDS if c != "init"]
 
 
@@ -131,6 +131,16 @@ def test_prefilter_and_stats(make_export: ExportFactory) -> None:
         "  would drop (rule not applied), few words without replies (<= 3 words): 0",
         "topics (messages, kept)",
         "  no topic: 2, 1",
+        "episodes",
+        "  episodes: 0, messages in them: 0",
+        "  single-message share: 0.0%",
+        "  sizes (messages: episodes)",
+        "    1: 0",
+        "    2: 0",
+        "    3-5: 0",
+        "    6-10: 0",
+        "    11-20: 0",
+        "    21+: 0",
     ]
 
 
@@ -140,7 +150,9 @@ def test_stats_lists_bot_candidates(make_export: ExportFactory) -> None:
     assert runner.invoke(app, ["init", str(export)]).exit_code == 0
     assert runner.invoke(app, ["prefilter", str(export)]).exit_code == 0
     result = runner.invoke(app, ["stats", str(export)])
-    assert result.output.splitlines()[-4:-2] == [
+    lines = result.output.splitlines()
+    at = lines.index("topics (messages, kept)")
+    assert lines[at - 2 : at] == [
         "  bot candidates (add ids to `bots` in sarafan.toml):",
         "    user1000000077  Example Bot  1 messages",
     ]

@@ -13,6 +13,8 @@ from sarafan.export import ChatInfo
 
 CONFIG_FILE_NAME = "sarafan.toml"
 DEFAULT_MISC_TITLE = "Misc"
+DEFAULT_EPISODE_WINDOW_MINUTES = 30
+DEFAULT_EPISODE_MAX_MESSAGES = 40
 MESSAGE_ID_PLACEHOLDER = "{message_id}"
 
 NonEmptyStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
@@ -47,6 +49,8 @@ class ChatConfig(BaseModel):
     misc_title: NonEmptyStr = DEFAULT_MISC_TITLE
     topics: list[NonEmptyStr] = Field(default_factory=list)
     bots: list[Annotated[str, Field(pattern=r"^(user|channel)\d+$")]] = Field(default_factory=list)
+    episode_window_minutes: int = Field(default=DEFAULT_EPISODE_WINDOW_MINUTES, ge=1)
+    episode_max_messages: int = Field(default=DEFAULT_EPISODE_MAX_MESSAGES, ge=2)
 
 
 def link_template_for(info: ChatInfo, username: str | None) -> str:
@@ -106,6 +110,10 @@ def dump_config(config: ChatConfig) -> str:
     bots = tomlkit.array()
     bots.extend(config.bots)
     doc.add("bots", bots)
+    doc.add(tomlkit.comment("Episodes: a message without a reply link joins a conversation"))
+    doc.add(tomlkit.comment("active within this many minutes; longer episodes are cut."))
+    doc.add("episode_window_minutes", config.episode_window_minutes)
+    doc.add("episode_max_messages", config.episode_max_messages)
     doc.add(tomlkit.nl())
 
     chat = tomlkit.table()

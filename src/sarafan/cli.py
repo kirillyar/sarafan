@@ -9,6 +9,7 @@ from typing import Annotated
 
 import typer
 
+from sarafan.episodes import episode_stats, run_episodes, write_sample
 from sarafan.errors import SarafanError
 from sarafan.prefilter import (
     FEW_WORDS,
@@ -107,9 +108,29 @@ def prefilter(export: ExportPath) -> None:
 
 
 @app.command()
-def episodes(export: ExportPath) -> None:
+def episodes(
+    export: ExportPath,
+    sample: Annotated[
+        int | None,
+        typer.Option(
+            help="Also write this many random episodes with their text to .sarafan/ "
+            "for review (real text, local only).",
+            min=1,
+        ),
+    ] = None,
+) -> None:
     """Assemble discussion episodes from the kept messages."""
-    _not_implemented("episodes", export)
+    workspace = _open(export)
+    with workspace.open_store() as store:
+        if not store.load_pseudonyms():
+            raise _fail("no messages stored; run `sarafan prefilter` first")
+    result = run_episodes(workspace)
+    typer.echo(
+        f"episodes: {result.total} (new {result.new}, changed {result.changed}, "
+        f"unchanged {result.unchanged}, removed {result.removed})"
+    )
+    if sample is not None:
+        typer.echo(f"wrote {write_sample(workspace, sample)}")
 
 
 @app.command()
@@ -140,6 +161,13 @@ def stats(export: ExportPath) -> None:
         typer.echo("topics (messages, kept)")
         for count in topic_stats(store):
             typer.echo(f"  {_topic_label(count)}: {count.messages}, {count.kept}")
+        stats = episode_stats(store)
+        typer.echo("episodes")
+        typer.echo(f"  episodes: {stats.episodes}, messages in them: {stats.messages}")
+        typer.echo(f"  single-message share: {stats.single_share:.1%}")
+        typer.echo("  sizes (messages: episodes)")
+        for label, episodes_of_size in stats.sizes.items():
+            typer.echo(f"    {label}: {episodes_of_size}")
 
 
 def _topic_label(count: TopicCount) -> str:

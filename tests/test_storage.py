@@ -20,7 +20,14 @@ def _at(hour: int) -> dt.datetime:
 
 def _episode(first: int = 10) -> Episode:
     return Episode(
-        episode_id=first, message_ids=[first, first + 1], date_from=_at(10), date_to=_at(12)
+        episode_id=first,
+        message_ids=[first, first + 1],
+        date_from=_at(10),
+        date_to=_at(12),
+        participants=2,
+        topic_status="topic",
+        topic_id=3,
+        content_hash="ab" * 32,
     )
 
 
@@ -220,7 +227,11 @@ def test_invalid_card(overrides: dict[str, Any]) -> None:
     "overrides",
     [
         {"message_ids": [11, 10]},
+        {"message_ids": [10, 12, 11]},
         {"date_to": _at(9)},
+        {"participants": 0},
+        {"topic_status": "none"},  # topic_id still set
+        {"content_hash": ""},
         {"date_from": dt.datetime(2024, 3, 1, 10)},
     ],
 )
@@ -292,3 +303,20 @@ def test_transaction_is_all_or_nothing(store: Store) -> None:
     with store.transaction(), store.transaction():
         store.save_messages([message])
     assert store.load_messages() == [message]
+
+
+def test_delete_episodes_removes_their_cards(store: Store) -> None:
+    store.save_episodes([_episode(10), _episode(20)])
+    store.save_cards([_card()])
+    store.delete_episodes([10])
+    assert [e.episode_id for e in store.load_episodes()] == [20]
+    assert store.load_cards() == []
+
+
+def test_episode_update_keeps_all_fields(store: Store) -> None:
+    store.save_episodes([_episode()])
+    changed = _episode().model_copy(
+        update={"participants": 5, "topic_status": "none", "topic_id": None, "content_hash": "c"}
+    )
+    store.save_episodes([changed])
+    assert store.load_episodes() == [changed]

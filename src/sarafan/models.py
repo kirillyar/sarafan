@@ -76,19 +76,31 @@ class Pseudonym(_Entity):
 
 
 class Episode(_Entity):
-    """A discussion: a question and its replies, keyed by its first message."""
+    """A discussion: a question and its replies, keyed by its first message.
+
+    `message_ids` are the kept messages only, in id order. `content_hash`
+    changes whenever the text the LLM would see changes; it keys the cache.
+    """
 
     episode_id: int
     message_ids: list[int] = Field(min_length=1)
     date_from: AwareDatetime
     date_to: AwareDatetime
+    participants: int = Field(ge=1)
+    topic_status: TopicStatus = "none"
+    topic_id: int | None = None
+    content_hash: str = Field(min_length=1)
 
     @model_validator(mode="after")
     def _check(self) -> Self:
         if self.message_ids[0] != self.episode_id:
             raise ValueError("episode_id must be the first message id")
+        if self.message_ids != sorted(set(self.message_ids)):
+            raise ValueError("message_ids must be increasing")
         if self.date_to < self.date_from:
             raise ValueError("date_to is before date_from")
+        if (self.topic_status == "topic") != (self.topic_id is not None):
+            raise ValueError("topic_id is set exactly when topic_status is 'topic'")
         return self
 
 

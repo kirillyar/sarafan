@@ -80,8 +80,29 @@ chain is broken are "unknown topic".
 reason. It also lists bot candidates: senders whose display name ends in
 "bot" and who are not in `bots` yet, with their ids, and the message counts
 per forum topic. This output is local and may show real names and topic
-titles. The later stages (`episodes`, `topics`, `cards`,
-`publish`) are stubs for now.
+titles. It also reports episodes: their count, size distribution and the
+share of single-message episodes.
+
+```sh
+uv run sarafan episodes path/to/chat/result.json
+uv run sarafan episodes path/to/chat/result.json --sample 50
+```
+
+`episodes` groups the kept messages into discussions without an LLM. A reply
+joins the episode of the message it answers, however late (also through
+dropped messages such as a sticker reply). A message without a reply link
+joins the episode where its author wrote within the last
+`episode_window_minutes` (30 by default), otherwise the most recently active
+episode within that window, otherwise it starts a new one. Forum topics are
+never mixed; messages with an unknown topic only follow their reply chain.
+Episodes longer than `episode_max_messages` (40) are cut at their largest
+pause. Each run recomputes all episodes but writes only those that changed;
+a changed episode gets a new content hash and loses its cards, so they are
+extracted again. `--sample 50` writes 50 random episodes with their text to
+`.sarafan/episodes_sample.txt` for review; the file holds real chat text and
+stays local.
+
+The later stages (`topics`, `cards`, `publish`) are stubs for now.
 
 ## Development
 
@@ -109,7 +130,10 @@ uv run sarafan prefilter demo/result.json
 
 `demo/ground_truth.json` lists every planted fact (topic, kind, consensus)
 with the ids of its question, answer, confirmation and objection messages,
-and the role of every message. With `--forum` the chat is a forum: topics
+and the role of every message (its conversation and the message it really
+answers, linked or not). The tests measure episode assembly on this chat:
+how often a question and its answer share an episode, and how many episodes
+mix conversations. With `--forum` the chat is a forum: topics
 are created first, posts in a topic carry the topic marker, real replies
 keep their parent, some messages stay in General, and the ground truth adds
 the topic of every message. The chat text is Russian, like the target

@@ -1,0 +1,261 @@
+"""Second pipeline stage: group kept messages into discussion episodes.
+
+No LLM is involved. Messages are taken in id order and placed by these
+rules, first match wins:
+
+1. A reply with a link joins the episode of its target, however late.
+   Dropped messages take part in resolving the chain but not in the text.
+2. A message without a usable link joins the episode where its author
+   wrote within the time window.
+3. Otherwise it joins the most recently active episode within the window.
+4. Otherwise it starts a new episode.
+
+A forum topic is a hard boundary: rules 2 and 3 only look at episodes of the
+message's own topic, and messages without a topic form their own group.
+Messages with an unknown topic follow their reply chain only. Episodes over
+the size limit are cut at their largest pause.
+
+Assignment of a message depends only on earlier messages, so every run
+recomputes all episodes from the stored messages and writes only those that
+changed: an episode that received no new message keeps its content and hash.
+"""
+
+import datetime as dt
+import hashlib
+import json
+import random
+from collections import Counter
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from sarafan.models import Episode, StoredMessage, TopicStatus
+from sarafan.storage import Store
+from sarafan.workspace import Workspace
+
+GroupKey = tuple[TopicStatus, int | None]
+
+SAMPLE_FILE_NAME = "episodes_sample.txt"
+
+# Size buckets for stats: (label, smallest, largest).
+SIZE_BUCKETS = (
+    ("1", 1, 1),
+    ("2", 2, 2),
+    ("3-5", 3, 5),
+    ("6-10", 6, 10),
+    ("11-20", 11, 20),
+    ("21+", 21, None),
+)
+
+
+@dataclass
+class _Draft:
+    """An episode while it is being assembled."""
+
+    group: GroupKey
+    messages: list[StoredMessage] = field(default_factory=list)
+    last_active: dt.datetime | None = None
+    author_last: dict[str, dt.datetime] = field(default_factory=dict)
+
+    def add(self, message: StoredMessage) -> None:
+        self.messages.append(message)
+        self.last_active = message.date
+        self.author_last[message.from_id] = message.date
+
+
+def _group(message: StoredMessage) -> GroupKey:
+    return message.topic_status, message.topic_id
+
+
+def assemble(
+    messages: list[StoredMessage], window: dt.timedelta, max_messages: int
+) -> list[Episode]:
+    """Episodes of the kept messages; `messages` are all stored messages."""
+    episode_of: dict[int, _Draft] = {}  # message id -> draft, dropped ones too
+    drafts: list[_Draft] = []
+    recent: dict[GroupKey, list[_Draft]] = {}  # drafts that rules 2 and 3 may join
+
+    for message in sorted(messages, key=lambda m: m.message_id):
+        target = message.reply_to_message_id
+        linked = episode_of.get(target) if target is not None else None
+        if message.drop_reason is not None:
+            # Dropped messages carry the chain but add no text.
+            if linked is not None:
+                episode_of[message.message_id] = linked
+            continue
+        draft = linked or _by_time(message, recent, window)
+        if draft is None:
+            draft = _Draft(group=_group(message))
+            drafts.append(draft)
+        draft.add(message)
+        episode_of[message.message_id] = draft
+        # A late reply makes a quiet episode active again for rules 2 and 3.
+        if draft.group[0] != "unknown":
+            active = recent.setdefault(draft.group, [])
+            if draft not in active:
+                active.append(draft)
+
+    episodes: list[Episode] = []
+    for draft in drafts:
+        for part in _cut(draft.messages, max_messages):
+            episodes.append(_episode(part, draft.group))
+    return sorted(episodes, key=lambda e: e.episode_id)
+
+
+def _by_time(
+    message: StoredMessage, recent: dict[GroupKey, list[_Draft]], window: dt.timedelta
+) -> _Draft | None:
+    """Rules 2 and 3: an episode of the same group active within the window."""
+    if message.topic_status == "unknown":
+        return None
+    candidates = recent.get(_group(message), [])
+    since = message.date - window
+    # Forget episodes that went quiet; message dates do not go backwards.
+    candidates[:] = [d for d in candidates if d.last_active and d.last_active >= since]
+    same_author = [d for d in candidates if _wrote_since(d, message.from_id, since)]
+    pool = same_author or candidates
+    return max(pool, key=_activity_key, default=None)
+
+
+def _wrote_since(draft: _Draft, from_id: str, since: dt.datetime) -> bool:
+    last = draft.author_last.get(from_id)
+    return last is not None and last >= since
+
+
+def _activity_key(draft: _Draft) -> tuple[dt.datetime, int]:
+    assert draft.last_active is not None
+    return draft.last_active, draft.messages[-1].message_id
+
+
+def _cut(messages: list[StoredMessage], max_messages: int) -> list[list[StoredMessage]]:
+    """Split at the largest pause until every part fits the size limit."""
+    ordered = sorted(messages, key=lambda m: m.message_id)
+    if len(ordered) <= max_messages:
+        return [ordered]
+    pauses = [(ordered[i + 1].date - ordered[i].date, -i) for i in range(len(ordered) - 1)]
+    # The largest pause; among equal pauses the earliest one.
+    _, negative_index = max(pauses)
+    cut_after = -negative_index
+    return _cut(ordered[: cut_after + 1], max_messages) + _cut(
+        ordered[cut_after + 1 :], max_messages
+    )
+
+
+def content_hash(messages: list[StoredMessage]) -> str:
+    """Hash of what an LLM would see: ids, authors, text, topic."""
+    payload = [[m.message_id, m.author, m.text, m.topic_status, m.topic_id] for m in messages]
+    data = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(data.encode("utf-8")).hexdigest()
+
+
+def _episode(messages: list[StoredMessage], group: GroupKey) -> Episode:
+    status, topic_id = group
+    return Episode(
+        episode_id=messages[0].message_id,
+        message_ids=[m.message_id for m in messages],
+        date_from=min(m.date for m in messages),
+        date_to=max(m.date for m in messages),
+        participants=len({m.from_id for m in messages}),
+        topic_status=status,
+        topic_id=topic_id,
+        content_hash=content_hash(messages),
+    )
+
+
+@dataclass(frozen=True)
+class AssemblyResult:
+    total: int
+    new: int
+    changed: int
+    unchanged: int
+    removed: int
+
+
+def run_episodes(workspace: Workspace) -> AssemblyResult:
+    """Rebuild episodes from stored messages and write only the differences.
+
+    A removed or changed episode loses its cards (through the foreign key or
+    the changed hash), so they are extracted again.
+    """
+    config = workspace.config
+    with workspace.open_store() as store:
+        episodes = assemble(
+            store.load_messages(),
+            dt.timedelta(minutes=config.episode_window_minutes),
+            config.episode_max_messages,
+        )
+        old = {e.episode_id: e for e in store.load_episodes()}
+        new_ids = {e.episode_id for e in episodes}
+        removed = [episode_id for episode_id in old if episode_id not in new_ids]
+        changed = [e for e in episodes if e.episode_id in old and old[e.episode_id] != e]
+        added = [e for e in episodes if e.episode_id not in old]
+        with store.transaction():
+            store.delete_episodes(removed)
+            # A changed episode's cards describe old content.
+            store.delete_cards_of([e.episode_id for e in changed])
+            store.save_episodes(changed + added)
+    return AssemblyResult(
+        total=len(episodes),
+        new=len(added),
+        changed=len(changed),
+        unchanged=len(episodes) - len(added) - len(changed),
+        removed=len(removed),
+    )
+
+
+@dataclass(frozen=True)
+class EpisodeStats:
+    episodes: int
+    messages: int
+    sizes: dict[str, int]
+    single_share: float
+
+
+def episode_stats(store: Store) -> EpisodeStats:
+    episodes = store.load_episodes()
+    sizes = Counter(len(e.message_ids) for e in episodes)
+    buckets = {
+        label: sum(n for size, n in sizes.items() if low <= size and (high is None or size <= high))
+        for label, low, high in SIZE_BUCKETS
+    }
+    return EpisodeStats(
+        episodes=len(episodes),
+        messages=sum(size * n for size, n in sizes.items()),
+        sizes=buckets,
+        single_share=sizes[1] / len(episodes) if episodes else 0.0,
+    )
+
+
+def write_sample(workspace: Workspace, count: int, seed: int = 0) -> Path:
+    """Write `count` random episodes with their text for the owner to review.
+
+    The file holds real chat text and stays in `.sarafan/`; authors appear as
+    pseudonyms.
+    """
+    with workspace.open_store() as store:
+        episodes = store.load_episodes()
+        messages = {m.message_id: m for m in store.load_messages()}
+        titles = {t.topic_id: t.title for t in store.load_topics()}
+    chosen = sorted(
+        random.Random(seed).sample(episodes, min(count, len(episodes))),
+        key=lambda e: e.episode_id,
+    )
+    lines: list[str] = []
+    for episode in chosen:
+        topic = (
+            f"topic #{episode.topic_id} {titles.get(episode.topic_id or 0, '')}".rstrip()
+            if episode.topic_status == "topic"
+            else f"{episode.topic_status} topic"
+        )
+        lines.append(
+            f"=== episode {episode.episode_id}: {len(episode.message_ids)} messages, "
+            f"{episode.participants} participants, {topic}, "
+            f"{episode.date_from:%Y-%m-%d %H:%M} - {episode.date_to:%Y-%m-%d %H:%M} UTC"
+        )
+        for message_id in episode.message_ids:
+            m = messages[message_id]
+            reply = f" -> {m.reply_to_message_id}" if m.reply_to_message_id else ""
+            lines.append(f"[{m.message_id}{reply}] {m.date:%H:%M} {m.author}: {m.text}")
+        lines.append("")
+    path = workspace.state_dir / SAMPLE_FILE_NAME
+    path.write_text("\n".join(lines), encoding="utf-8")
+    return path

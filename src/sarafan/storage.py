@@ -148,6 +148,15 @@ MIGRATIONS: tuple[str, ...] = (
     DELETE FROM messages;
     DELETE FROM skipped;
     """,
+    # Version 5: what episode assembly records about each episode. No release
+    # wrote episodes before, so the defaults are never read.
+    """
+    ALTER TABLE episodes ADD COLUMN participants INTEGER NOT NULL DEFAULT 1;
+    ALTER TABLE episodes ADD COLUMN topic_status TEXT NOT NULL DEFAULT 'none'
+        CHECK (topic_status IN ('topic', 'none', 'unknown'));
+    ALTER TABLE episodes ADD COLUMN topic_id INTEGER;
+    ALTER TABLE episodes ADD COLUMN content_hash TEXT NOT NULL DEFAULT '';
+    """,
 )
 
 SCHEMA_VERSION = len(MIGRATIONS)
@@ -420,6 +429,7 @@ class Store:
     # Episodes
 
     def save_episodes(self, episodes: Iterable[Episode]) -> None:
+        """Insert or update episodes; cards of an updated episode are kept."""
         rows = (
             (
                 self.chat_id,
@@ -427,21 +437,31 @@ class Store:
                 json.dumps(e.message_ids),
                 _to_unix(e.date_from),
                 _to_unix(e.date_to),
+                e.participants,
+                e.topic_status,
+                e.topic_id,
+                e.content_hash,
             )
             for e in episodes
         )
         with self.transaction():
             self.conn.executemany(
-                "INSERT INTO episodes VALUES (?, ?, ?, ?, ?)"
+                "INSERT INTO episodes (chat_id, episode_id, message_ids, date_from, date_to,"
+                " participants, topic_status, topic_id, content_hash)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
                 " ON CONFLICT (chat_id, episode_id) DO UPDATE SET"
                 " message_ids = excluded.message_ids,"
-                " date_from = excluded.date_from, date_to = excluded.date_to",
+                " date_from = excluded.date_from, date_to = excluded.date_to,"
+                " participants = excluded.participants,"
+                " topic_status = excluded.topic_status, topic_id = excluded.topic_id,"
+                " content_hash = excluded.content_hash",
                 rows,
             )
 
     def load_episodes(self) -> list[Episode]:
         rows = self.conn.execute(
-            "SELECT episode_id, message_ids, date_from, date_to FROM episodes"
+            "SELECT episode_id, message_ids, date_from, date_to, participants,"
+            " topic_status, topic_id, content_hash FROM episodes"
             " WHERE chat_id = ? ORDER BY episode_id",
             (self.chat_id,),
         )
@@ -451,9 +471,24 @@ class Store:
                 message_ids=_int_list.validate_json(r[1]),
                 date_from=_from_unix(r[2]),
                 date_to=_from_unix(r[3]),
+                participants=r[4],
+                topic_status=r[5],
+                topic_id=r[6],
+                content_hash=r[7],
             )
             for r in rows
         ]
+
+    def delete_cards_of(self, episode_ids: Iterable[int]) -> None:
+        rows = ((self.chat_id, episode_id) for episode_id in episode_ids)
+        with self.transaction():
+            self.conn.executemany("DELETE FROM cards WHERE chat_id = ? AND episode_id = ?", rows)
+
+    def delete_episodes(self, episode_ids: Iterable[int]) -> None:
+        """Delete episodes and, through the foreign key, their cards."""
+        rows = ((self.chat_id, episode_id) for episode_id in episode_ids)
+        with self.transaction():
+            self.conn.executemany("DELETE FROM episodes WHERE chat_id = ? AND episode_id = ?", rows)
 
     # Cards
 
