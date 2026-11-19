@@ -277,7 +277,8 @@ Part B, after publishing:
   quick start on the synthetic chat (replay mode, documents on disk, no API
   key, no open-notebook); requirements; public evals table; final numbers of
   private evals; processing cost (messages, episodes, cards, price per chat
-  and per thousand messages); limitations.
+  and per thousand messages); limitations. Written; the private eval and
+  cost tables hold marked placeholders until the full runs.
 - [x] MIT license file.
 - [ ] Optional, last: a short terminal recording of the demo.
 
