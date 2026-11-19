@@ -79,7 +79,7 @@ truth. Publishing to a folder instead of open-notebook then gives the
 documents on disk.
 
 ```sh
-git clone <this repository> sarafan && cd sarafan
+git clone https://github.com/kirillyar/sarafan.git && cd sarafan
 uv sync
 uv run sarafan eval run --keep demo
 uv run sarafan publish demo/result.json --to-dir demo/documents
