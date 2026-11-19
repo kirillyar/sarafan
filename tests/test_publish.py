@@ -308,25 +308,29 @@ def test_timeout_keeps_the_source_pending_until_open_notebook_is_done(store: Sto
     assert list(fake.sources) == [live.source_id]
 
 
-def test_pending_source_with_an_unknown_job_is_kept(store: Store) -> None:
-    store.save_source(
-        PublishedSource(
-            chat_id=CHAT_ID,
-            source_id="source:left",
-            document_key="Engine",
-            notebook_id="notebook:x",
-            content_hash="h",
-            state="pending",
-            published_at=dt.datetime(2025, 1, 1, tzinfo=dt.UTC),
-            embed_command="command:forgotten",
-        )
-    )
+def test_pending_source_whose_job_open_notebook_forgot_is_cleaned_up(store: Store) -> None:
     fake = FakeOpenNotebook()
+    notebook_id = fake.add_notebook(NOTEBOOK)
+    left = fake.add_source(notebook_id, "Example Club — Engine")
+    for source_id in (left, "source:already-gone"):
+        store.save_source(
+            PublishedSource(
+                chat_id=CHAT_ID,
+                source_id=source_id,
+                document_key="Engine",
+                notebook_id=notebook_id,
+                content_hash="h",
+                state="pending",
+                published_at=dt.datetime(2025, 1, 1, tzinfo=dt.UTC),
+                embed_command="command:forgotten",  # open-notebook answers 500 for it
+            )
+        )
     with serve(fake), OpenNotebookClient(URL) as client:
         report = _publisher(client, store).publish([_doc("Engine")])
-    assert "job status unknown" in report.warnings[0]
-    assert "source:left" in {s.source_id for s in store.load_sources()}
-    assert fake.deleted == []
+    assert report.warnings == []
+    assert report.removed == 2
+    assert left in fake.deleted
+    assert [s.state for s in store.load_sources()] == ["live"]
 
 
 def test_no_embedded_chunks_after_the_job_is_a_failure(store: Store) -> None:

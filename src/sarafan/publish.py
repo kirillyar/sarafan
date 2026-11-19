@@ -255,8 +255,11 @@ class OpenNotebookPublisher:
             return ""  # embedding never started
         try:
             job = self.client.job(source.embed_command)
-        except OpenNotebookError as exc:
-            return f"job status unknown: {exc}"
+        except OpenNotebookError:
+            # open-notebook no longer knows the job (it answers 500 for an
+            # unknown id): its record is gone, so the job is long over. Kept
+            # pending, the source would be warned about on every run.
+            return ""
         return "" if job.status in _JOB_OVER else f"job {job.status}"
 
     def _remove(self, source: PublishedSource) -> None:
