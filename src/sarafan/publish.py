@@ -45,6 +45,9 @@ class PublishReport:
     replaced: list[str] = field(default_factory=list)  # titles of changed documents
     unchanged: list[str] = field(default_factory=list)
     removed: int = 0  # documents (or leftovers of interrupted runs) removed
+    # Documents that no longer exist and were removed: file names, or the
+    # topic part of their titles in open-notebook.
+    removed_documents: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
 
 
@@ -102,6 +105,7 @@ class FilePublisher:
             for name in sorted(set(written) - set(current)):
                 (self.directory / name).unlink(missing_ok=True)
                 report.removed += 1
+                report.removed_documents.append(name.removesuffix(".md"))
             manifest_path.write_text(
                 json.dumps(current, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
                 encoding="utf-8",
@@ -215,10 +219,11 @@ class OpenNotebookPublisher:
             for source in existing:
                 if source is not kept:
                     self._remove(source)
-        for sources in live.values():  # documents that no longer exist
+        for key, sources in live.items():  # documents that no longer exist
             for source in sources:
                 self._remove(source)
             report.removed += 1
+            report.removed_documents.append(key)
         return report
 
     def _is_current(self, source: PublishedSource, document: Document, notebook: Notebook) -> bool:

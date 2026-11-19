@@ -65,6 +65,7 @@ def test_file_publisher(tmp_path: Path) -> None:
     changed = publisher.publish([_doc("Engine", "0W-30")])
     assert changed.replaced == ["Example Club — Engine"]
     assert changed.removed == 1
+    assert changed.removed_documents == ["Example Club — Tyres _ wheels"]
     assert "0W-30" in engine.read_text("utf-8")
     assert not (out / "Example Club — Tyres _ wheels.md").exists()
     assert (out / "notes.md").exists()  # not in the manifest, never touched
@@ -199,6 +200,7 @@ def test_republish_changes_only_what_changed_and_deletes_only_its_own(store: Sto
     assert report.unchanged == ["Example Club — Engine"]
     assert report.replaced == ["Example Club — Tyres"]
     assert report.removed == 1  # the Paint document is gone
+    assert report.removed_documents == ["Paint"]
     assert sorted(fake.deleted) == sorted([before["Tyres"], before["Paint"]])
     after = {s.document_key: s.source_id for s in store.load_sources()}
     assert after["Engine"] == before["Engine"]
@@ -455,6 +457,19 @@ def test_publish_command_to_files(
         assert f"\ncards: {blocks}\n" in content  # one `##` block per card
     again = CliRunner().invoke(app, ["publish", str(export), "--to-dir", str(out)])
     assert "0 new, 0 changed, 5 unchanged, 0 removed" in again.output
+
+    # Topics below the new minimum move into Misc: their files are removed, by name.
+    config = export.parent / "sarafan.toml"
+    config.write_text(
+        config.read_text("utf-8").replace("topic_min_cards = 10", "topic_min_cards = 12"),
+        "utf-8",
+    )
+    merged = CliRunner().invoke(app, ["publish", str(export), "--to-dir", str(out)])
+    assert merged.exit_code == 0, merged.output
+    removed = [line for line in merged.output.splitlines() if line.startswith("  removed: ")]
+    assert removed
+    assert f"{len(removed)} removed" in merged.output
+    assert all(not (out / (line.removeprefix("  removed: ") + ".md")).exists() for line in removed)
 
 
 def test_publish_command_to_open_notebook(

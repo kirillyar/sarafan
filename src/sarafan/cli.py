@@ -547,6 +547,8 @@ def publish(
     )
     for title in [*report.created, *report.replaced]:
         typer.echo(f"  {title}")
+    for name in report.removed_documents:
+        typer.echo(f"  removed: {name}")
 
 
 def _current_cards(store: Store, config: ChatConfig) -> tuple[list[Card], int, int, int]:
