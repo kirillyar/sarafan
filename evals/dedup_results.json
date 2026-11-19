@@ -1,0 +1,41 @@
+{
+  "1": {
+    "model": "claude-haiku-5-5",
+    "metrics": {
+      "repeats_merged": 0.9091,
+      "wrong_merges": 0.0,
+      "near_merged": 0.0,
+      "contradictions_disputed": 1.0,
+      "over_limit": 0.0,
+      "wrong_language": 0.0
+    },
+    "runs": 3,
+    "mean": {
+      "repeats_merged": 0.8788,
+      "wrong_merges": 0.0,
+      "near_merged": 0.0,
+      "contradictions_disputed": 1.0,
+      "over_limit": 0.0,
+      "wrong_language": 0.0
+    },
+    "spread": {
+      "repeats_merged": 0.0909,
+      "wrong_merges": 0.0,
+      "near_merged": 0.0,
+      "contradictions_disputed": 0.0,
+      "over_limit": 0.0,
+      "wrong_language": 0.0
+    },
+    "counts": {
+      "cards_before": 88,
+      "cards_after": 74,
+      "merged": 13,
+      "replaced": 27,
+      "repeat_pairs": 11,
+      "near_pairs": 5,
+      "noise_merged": 0,
+      "grouping_requests": 21,
+      "merge_requests": 18
+    }
+  }
+}

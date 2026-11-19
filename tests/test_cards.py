@@ -262,18 +262,29 @@ def test_merge_prefers_more_messages_then_the_earlier_unit() -> None:
 
 
 class CardProvider:
-    """One card per window message with a question mark; the next message answers."""
+    """One card per window message with a question mark; the next message answers.
+
+    Dedup requests (of the eval, which runs dedup after cards) find no
+    repeats; they are kept apart in `dedup_requests`.
+    """
 
     model = "fake-model"
 
     def __init__(self, invalid_text: str | None = None) -> None:
         self.requests: list[Request] = []
+        self.dedup_requests: list[Request] = []
         self.invalid_text = invalid_text
 
     def options(self) -> dict[str, object]:
         return {}
 
     def complete(self, request: Request) -> Completion:
+        if request.schema_name in {"groups", "merges"}:
+            self.dedup_requests.append(request)
+            answer = (
+                {"groups": []} if request.schema_name == "groups" else {"merges": [], "reason": "-"}
+            )
+            return Completion(text=json.dumps(answer), usage=Usage(input=100, output=5))
         self.requests.append(request)
         lines = [LINE.match(line) for line in request.turns[0].text.splitlines()]
         parsed = [(int(m[1]), m[2], m[3]) for m in lines if m]

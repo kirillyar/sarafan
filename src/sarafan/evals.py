@@ -1,5 +1,8 @@
 """The public eval: the card pipeline on the synthetic chat, scored by its ground truth.
 
+Card extraction and card deduplication run one after the other; each is
+scored and recorded per its own prompt version, in its own results file.
+
 The chat is generated with a fixed seed, so a run is reproducible. Model
 answers come from a committed cache file (replay), so CI needs no key and
 fails on a cache miss; `live` asks the model for what the cache lacks and
@@ -11,15 +14,33 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
-from sarafan.cards import PROMPT_VERSION, CardsRun, extract_cards, merged_cards, request_hash
-from sarafan.config import ChatConfig, TopicSpec, load_config, write_config
+from sarafan.cards import (
+    CARD_TOKEN_LIMIT,
+    PROMPT_VERSION,
+    CardsRun,
+    extract_cards,
+    merged_cards,
+    request_hash,
+)
+from sarafan.config import ChatConfig, DedupSettings, TopicSpec, load_config, write_config
+from sarafan.dedup import DedupRun, apply_dedup, run_dedup
+from sarafan.dedup import request_hash as dedup_request_hash
 from sarafan.errors import SarafanError
 from sarafan.llm.client import FileCache, LLMClient, Progress, RunSummary
 from sarafan.llm.factory import make_provider
 from sarafan.llm.providers import Provider
+from sarafan.models import Card, StoredMessage
 from sarafan.prefilter import run_prefilter
+from sarafan.storage import DedupTopic
 from sarafan.synth import GroundTruth, write
-from sarafan.synth.evaluate import HIGHER_IS_BETTER, CardQuality, card_quality
+from sarafan.synth.evaluate import (
+    DEDUP_HIGHER_IS_BETTER,
+    HIGHER_IS_BETTER,
+    CardQuality,
+    DedupQuality,
+    card_quality,
+    dedup_quality,
+)
 from sarafan.synth.generator import load_templates
 from sarafan.units import load_units
 from sarafan.windows import WindowParams, run_windows
@@ -31,8 +52,12 @@ EVAL_SEED = 42
 EVAL_WINDOW_SIZE = 24
 EVAL_WINDOW_STEP = 16
 EVAL_DESCRIPTION = "Owners of one car model sharing advice on running and repairing it."
+# Small portions, so the synthetic chat's topics (up to about 20 cards) are
+# grouped in pairs of portions as large topics of a real chat are.
+EVAL_DEDUP_PORTION = 6
 CACHE_FILE = "public_cache.jsonl"
 RESULTS_FILE = "public_results.json"
+DEDUP_RESULTS_FILE = "dedup_results.json"
 # Live runs per recorded prompt version; the model answers differ each time.
 RECORD_RUNS = 3
 # Replay is deterministic; this only absorbs float noise.
@@ -45,6 +70,17 @@ class EvalRun:
     model: str
     cards: CardsRun
     summary: RunSummary
+    dedup_quality: DedupQuality
+    dedup: DedupRun
+    dedup_summary: RunSummary
+
+    @property
+    def cost(self) -> float:
+        return self.summary.cost + self.dedup_summary.cost
+
+    @property
+    def requests(self) -> int:
+        return self.summary.requests + self.dedup_summary.requests
 
 
 def eval_config(config: ChatConfig) -> ChatConfig:
@@ -58,6 +94,7 @@ def eval_config(config: ChatConfig) -> ChatConfig:
             "window_size": EVAL_WINDOW_SIZE,
             "window_step": EVAL_WINDOW_STEP,
             "unit": "windows",
+            "dedup": DedupSettings(portion_size=EVAL_DEDUP_PORTION),
         }
     )
 
@@ -71,7 +108,7 @@ def run_public_eval(  # noqa: PLR0913 - the options of one eval run
     provider: Provider | None = None,
     progress: Progress | None = None,
 ) -> EvalRun:
-    """Build the synthetic chat in `workdir` (empty), extract cards, score them.
+    """Build the synthetic chat in `workdir` (empty), extract and merge cards, score them.
 
     With `live`, answers missing from `cache_file` are asked for and the file
     is rewritten with exactly the answers this run used, also when the run
@@ -88,26 +125,42 @@ def run_public_eval(  # noqa: PLR0913 - the options of one eval run
     cache = FileCache(cache_file)
     with workspace.open_store() as store:
         run_windows(store, WindowParams.from_config(config))
-        client = LLMClient(
-            provider or make_provider(config.llm),
-            config.llm.prices,
-            cache,
-            store,
-            stage="cards",
-            mode="live" if live else "replay",
-            budget=budget,
-            concurrency=config.llm.concurrency,
-        )
+        model = provider or make_provider(config.llm)
+
+        def client_for(stage: str, budget: float | None) -> LLMClient:
+            return LLMClient(
+                model,
+                config.llm.prices,
+                cache,
+                store,
+                stage=stage,
+                mode="live" if live else "replay",
+                budget=budget,
+                concurrency=config.llm.concurrency,
+            )
+
+        client = client_for("cards", budget)
+        dedup_client = client
         try:
             cards = extract_cards(store, client, config, progress=progress)
+            if cards.stopped:
+                raise SarafanError(f"the eval stopped early: {cards.stopped}")
+            merged = merged_cards(store, config.unit, request_hash(client, config))
+            before = [c.card for c in merged]
+            left = None if budget is None else budget - client.summary.cost
+            dedup_client = client_for("dedup", left)
+            dedup = run_dedup(store, dedup_client, config, before)
         finally:
             if live:
                 cache.save(only_used=True)
-        if cards.stopped:
-            raise SarafanError(f"the eval stopped early: {cards.stopped}")
+        if dedup.stopped or dedup.failed_topics or dedup.failed_groups:
+            raise SarafanError(
+                f"the eval's dedup did not finish: {dedup.stopped or 'failed requests'}"
+            )
         units = load_units(store, config.unit)
         candidates = store.load_candidates(config.unit, PROMPT_VERSION)
-        merged = merged_cards(store, config.unit, request_hash(client, config))
+        stored = store.load_dedup()
+        applied = apply_dedup(before, stored, dedup_request_hash(dedup_client, config))
         messages = {m.message_id: m for m in store.load_messages()}
     templates = load_templates()
     quality = card_quality(
@@ -118,7 +171,34 @@ def run_public_eval(  # noqa: PLR0913 - the options of one eval run
         messages=messages,
         topic_titles=dict(templates.forum_topics),
     )
-    return EvalRun(quality, client.provider.model, cards, client.summary)
+    merges = quality_of_merges(truth, before, stored, len(applied.cards), messages)
+    return EvalRun(
+        quality,
+        client.provider.model,
+        cards,
+        client.summary,
+        merges,
+        dedup,
+        dedup_client.summary,
+    )
+
+
+def quality_of_merges(
+    truth: GroundTruth,
+    before: list[Card],
+    stored: dict[str, DedupTopic],
+    cards_after: int,
+    messages: dict[int, StoredMessage],
+) -> DedupQuality:
+    merged = [pair for topic in stored.values() for group in topic.groups for pair in group.cards]
+    return dedup_quality(
+        truth,
+        before,
+        merged,
+        cards_after=cards_after,
+        messages=messages,
+        token_limit=CARD_TOKEN_LIMIT,
+    )
 
 
 # Results per prompt version
@@ -159,7 +239,7 @@ def record_runs(  # noqa: PLR0913 - the options of one recording
             provider=provider,
             progress=progress,
         )
-        spent += run.summary.cost
+        spent += run.cost
         done.append(run)
     return done
 
@@ -178,10 +258,11 @@ class RunsSummary:
     incomplete: dict[str, int]
 
 
-def mean_and_spread(runs: list[EvalRun]) -> RunsSummary:
+def mean_and_spread(runs: list[dict[str, float]]) -> RunsSummary:
+    """Over the metrics of several runs."""
     values: dict[str, list[float]] = {}
-    for run in runs:
-        for name, value in run.quality.metrics().items():
+    for metrics in runs:
+        for name, value in metrics.items():
             values.setdefault(name, []).append(value)
     complete = {name: v for name, v in values.items() if len(v) == len(runs)}
     return RunsSummary(
@@ -197,16 +278,7 @@ def result_record(runs: list[EvalRun]) -> dict[str, object]:
     """
     run = runs[0]
     quality = run.quality
-    summary = mean_and_spread(runs)
-    record: dict[str, object] = {
-        "model": run.model,
-        "metrics": quality.metrics(),
-        "runs": len(runs),
-        "mean": summary.mean,
-        "spread": summary.spread,
-    }
-    if summary.incomplete:
-        record["incomplete"] = summary.incomplete
+    record = _summary_record(run.model, [r.quality.metrics() for r in runs])
     record |= {
         "found_by_case": {case: list(pair) for case, pair in quality.found_by_case.items()},
         "noise_by_role": quality.noise_by_role,
@@ -220,6 +292,39 @@ def result_record(runs: list[EvalRun]) -> dict[str, object]:
             "candidates": quality.candidates,
         },
     }
+    return record
+
+
+def dedup_record(runs: list[EvalRun]) -> dict[str, object]:
+    """As `result_record`, for the dedup stage of the same runs."""
+    run = runs[0]
+    quality = run.dedup_quality
+    record = _summary_record(run.model, [r.dedup_quality.metrics() for r in runs])
+    record["counts"] = {
+        "cards_before": quality.cards_before,
+        "cards_after": quality.cards_after,
+        "merged": quality.merged,
+        "replaced": quality.replaced,
+        "repeat_pairs": quality.repeat_pairs,
+        "near_pairs": quality.near_pairs,
+        "noise_merged": quality.noise_merged,
+        "grouping_requests": run.dedup.grouping_requests,
+        "merge_requests": run.dedup.merges_sent,
+    }
+    return record
+
+
+def _summary_record(model: str, metrics: list[dict[str, float]]) -> dict[str, object]:
+    summary = mean_and_spread(metrics)
+    record: dict[str, object] = {
+        "model": model,
+        "metrics": metrics[0],
+        "runs": len(metrics),
+        "mean": summary.mean,
+        "spread": summary.spread,
+    }
+    if summary.incomplete:
+        record["incomplete"] = summary.incomplete
     return record
 
 
@@ -269,11 +374,14 @@ def regressions(
         if now is None:
             worse.append((name, before, None))  # a share of nothing
             continue
-        drop = before - now if name in HIGHER_IS_BETTER else now - before
+        drop = before - now if name in _HIGHER else now - before
         if drop > TOLERANCE:
             worse.append((name, before, now))
     return worse
 
 
 def better_direction(name: str) -> str:
-    return "higher" if name in HIGHER_IS_BETTER else "lower"
+    return "higher" if name in _HIGHER else "lower"
+
+
+_HIGHER = HIGHER_IS_BETTER | DEDUP_HIGHER_IS_BETTER

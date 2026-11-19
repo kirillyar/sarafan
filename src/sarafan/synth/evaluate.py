@@ -1,6 +1,7 @@
 """Quality on a synthetic chat, measured against its ground truth: episode
-assembly, windows, and the cards a run extracted."""
+assembly, windows, the cards a run extracted and the cards dedup merged."""
 
+import itertools
 from collections import Counter
 from dataclasses import dataclass
 
@@ -214,4 +215,119 @@ def card_quality(  # noqa: PLR0913 - one run's outputs and what they are judged 
         duplicates_in_unit=duplicates,
         kind_pairs=pairs,
         wrong_language=dict(sorted(wrong.items())),
+    )
+
+
+# Card deduplication
+
+# Dedup metrics where a higher value is better; for the rest, lower is better.
+DEDUP_HIGHER_IS_BETTER = frozenset({"repeats_merged", "contradictions_disputed"})
+
+
+@dataclass(frozen=True)
+class DedupQuality:
+    """Merged cards of a dedup run against the planted repeats and near misses.
+
+    Cards are matched to facts as in `card_quality`. A family is a fact with
+    its repeats. A pair of facts is merged when one merged card was made
+    from a card of each; pairs count only when both facts have a card.
+    """
+
+    cards_before: int
+    cards_after: int
+    merged: int  # merged cards
+    replaced: int  # cards merged into them
+    repeat_pairs: int  # pairs of facts of one family, both with a card
+    repeats_merged: int  # of those: merged
+    wrong_merges: int  # merged cards joining cards of different families
+    noise_merged: int  # merged cards holding a card that matches no fact
+    near_pairs: int  # (fact, its near miss), both with a card
+    near_merged: int  # of those: merged, which they must not be
+    contradicting: int  # merged repeat pairs whose repeat contradicts the original
+    contradicting_disputed: int  # of those: in a disputed merged card
+    over_limit: int  # merged cards over the token limit as published
+    wrong_language: int  # merged card fields mostly in another script than the chat's
+
+    def metrics(self) -> dict[str, float]:
+        """Stored per dedup prompt version; a share of nothing is left out."""
+
+        def share(part: int, whole: int) -> float | None:
+            return round(part / whole, 4) if whole else None
+
+        values = {
+            "repeats_merged": share(self.repeats_merged, self.repeat_pairs),
+            "wrong_merges": float(self.wrong_merges),
+            "near_merged": share(self.near_merged, self.near_pairs),
+            "contradictions_disputed": share(self.contradicting_disputed, self.contradicting),
+            "over_limit": float(self.over_limit),
+            "wrong_language": float(self.wrong_language),
+        }
+        return {name: value for name, value in values.items() if value is not None}
+
+
+def dedup_quality(  # noqa: PLR0913 - one run's merges and what they are judged by
+    truth: GroundTruth,
+    before: list[Card],
+    merged: list[tuple[Card, int]],
+    *,
+    cards_after: int,
+    messages: dict[int, StoredMessage],
+    token_limit: int,
+) -> DedupQuality:
+    """`before`: the cards dedup read; `merged`: the merged cards with their tokens."""
+    facts = truth.facts
+    planted = {f.fact_id: f for f in facts}
+    script = chat_script(messages.values())
+    fact_of = {card.anchor_id: match_fact(card, facts) for card in before}
+    carded = {f.fact_id for f in fact_of.values() if f is not None}
+
+    def family(fact_id: str) -> str:
+        return planted[fact_id].repeat_of or fact_id
+
+    joined: list[set[str]] = []  # the facts of each merged card
+    wrong = noise = 0
+    for card, _ in merged:
+        members = [fact_of.get(anchor) for anchor in card.merged_from]
+        found = {f.fact_id for f in members if f is not None}
+        joined.append(found)
+        wrong += len({family(f) for f in found}) > 1
+        noise += any(f is None for f in members)
+
+    def merged_pair(a: str, b: str) -> list[int]:
+        return [n for n, found in enumerate(joined) if {a, b} <= found]
+
+    families: dict[str, list[str]] = {}
+    for fact in facts:
+        families.setdefault(family(fact.fact_id), []).append(fact.fact_id)
+    repeat_pairs = merged_repeats = contradicting = disputed = 0
+    for related in families.values():
+        for a, b in itertools.combinations(related, 2):
+            if a in carded and b in carded:
+                repeat_pairs += 1
+                holding = merged_pair(a, b)
+                merged_repeats += bool(holding)
+                if holding and (planted[a].contradicts or planted[b].contradicts):
+                    contradicting += 1
+                    disputed += any(merged[n][0].consensus == "disputed" for n in holding)
+    near = [(f.near_of, f.fact_id) for f in facts if f.near_of]
+    near_pairs = [(a, b) for a, b in near if a in carded and b in carded]
+    return DedupQuality(
+        cards_before=len(before),
+        cards_after=cards_after,
+        merged=len(merged),
+        replaced=len({a for card, _ in merged for a in card.merged_from}),
+        repeat_pairs=repeat_pairs,
+        repeats_merged=merged_repeats,
+        wrong_merges=wrong,
+        noise_merged=noise,
+        near_pairs=len(near_pairs),
+        near_merged=sum(bool(merged_pair(a, b)) for a, b in near_pairs),
+        contradicting=contradicting,
+        contradicting_disputed=disputed,
+        over_limit=sum(tokens > token_limit for _, tokens in merged),
+        wrong_language=sum(
+            foreign_script(getattr(card, n), script) is not None
+            for card, _ in merged
+            for n in TEXT_FIELDS
+        ),
     )

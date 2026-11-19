@@ -12,9 +12,11 @@ from typer.testing import CliRunner
 import sarafan.cards as cards_module
 from sarafan.cards import PROMPT_VERSION
 from sarafan.cli import app
+from sarafan.dedup import PROMPT_VERSION as DEDUP_PROMPT_VERSION
 from sarafan.errors import SarafanError
 from sarafan.evals import (
     CACHE_FILE,
+    DEDUP_RESULTS_FILE,
     EVAL_SEED,
     EVAL_WINDOW_SIZE,
     RESULTS_FILE,
@@ -30,7 +32,7 @@ from sarafan.evals import (
 from sarafan.models import Card, StoredMessage
 from sarafan.storage import CardCandidate
 from sarafan.synth import write
-from sarafan.synth.evaluate import card_quality, match_fact
+from sarafan.synth.evaluate import card_quality, dedup_quality, match_fact
 from sarafan.synth.generator import GroundTruth, MessageRole, PlantedFact, load_templates
 from sarafan.units import ReadUnit
 from sarafan.workspace import init_workspace, open_workspace
@@ -205,6 +207,69 @@ def test_card_quality() -> None:
     assert metrics["wrong_language"] == 1.0
 
 
+REPEATS = GroundTruth(
+    seed=1,
+    chat_id=1,
+    facts=[
+        _fact("oil", [1, 2]),
+        _fact("oil-again", [50, 51], repeat_of="oil", contradicts=True),
+        _fact("oil-third", [60, 61], repeat_of="oil"),
+        _fact("oil-brand", [70, 71], near_of="oil"),
+        _fact("pads", [9, 10]),
+        _fact("lamp", [90, 91]),  # no card: in no pair
+        _fact("lamp-again", [95, 96], repeat_of="lamp"),
+    ],
+    messages=[],
+)
+
+
+def _merged(anchors: list[int], ids: list[int], **fields: Any) -> Card:
+    return _card(anchors[0], ids, merged_from=anchors, **fields)
+
+
+def test_dedup_quality() -> None:
+    before = [
+        _card(1, [1, 2]),
+        _card(50, [50, 51]),
+        _card(60, [60, 61]),
+        _card(70, [70, 71]),
+        _card(9, [9, 10]),
+        _card(80, [80]),  # noise
+        _card(95, [95, 96]),
+    ]
+    oil = _merged([1, 50], [1, 2, 50, 51], consensus="disputed", dispute="Newer answers differ.")
+    mixed = _merged([60, 70], [60, 61, 70, 71])  # a repeat with a near miss of its original
+    noisy = _merged([9, 80], [9, 10, 80], answer=RUSSIAN)
+    quality = dedup_quality(
+        REPEATS,
+        before,
+        [(oil, 120), (mixed, 90), (noisy, 500)],
+        cards_after=4,
+        messages=_messages([1, 2, 9, 10]),
+        token_limit=400,
+    )
+    assert (quality.cards_before, quality.cards_after) == (7, 4)
+    assert (quality.merged, quality.replaced) == (3, 6)
+    assert (quality.repeat_pairs, quality.repeats_merged) == (3, 1)
+    assert (quality.wrong_merges, quality.noise_merged) == (1, 1)
+    assert (quality.near_pairs, quality.near_merged) == (1, 0)  # oil and its near miss: apart
+    assert (quality.contradicting, quality.contradicting_disputed) == (1, 1)
+    assert (quality.over_limit, quality.wrong_language) == (1, 1)
+    assert quality.metrics() == {
+        "repeats_merged": 0.3333,
+        "wrong_merges": 1.0,
+        "near_merged": 0.0,
+        "contradictions_disputed": 1.0,
+        "over_limit": 1.0,
+        "wrong_language": 1.0,
+    }
+    nothing = dedup_quality(
+        REPEATS, before, [], cards_after=7, messages={}, token_limit=400
+    ).metrics()
+    assert "contradictions_disputed" not in nothing  # a share of nothing
+    assert nothing["repeats_merged"] == 0.0
+
+
 def test_a_card_on_the_question_alone_is_noise() -> None:
     units = [ReadUnit("windows", "1-3", (1, 2, 3), (), "h")]
     asked = CardCandidate("1-3", 0, _card(1, [1]), 50)
@@ -255,13 +320,17 @@ def test_public_eval_records_then_replays(tmp_path: Path) -> None:
     assert live.quality.units == len(provider.requests)  # one request per window
     assert live.quality.found > 0
     assert live.summary.requests == len(provider.requests)
+    assert live.dedup_summary.requests == len(provider.dedup_requests) > 0
+    assert live.dedup_quality.cards_before == live.quality.cards
     recorded = cache.read_text("utf-8").splitlines()
-    assert len(recorded) == live.quality.units  # only the answers this run used
+    # Only the answers this run used: a window each, and the dedup requests.
+    assert len(recorded) == live.quality.units + len(provider.dedup_requests)
 
     silent = _provider()
     replay = run_public_eval(tmp_path / "replay", cache, provider=silent)
-    assert silent.requests == []
+    assert silent.requests == silent.dedup_requests == []
     assert replay.quality == live.quality
+    assert replay.dedup_quality == live.dedup_quality
 
     with pytest.raises(SarafanError, match="replay mode"):
         run_public_eval(tmp_path / "missing", tmp_path / "none.jsonl", provider=_provider())
@@ -328,7 +397,7 @@ def test_eval_commands(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     unrecorded = runner.invoke(app, ["eval", "run", "--live"])
     assert unrecorded.exit_code == 1, unrecorded.output
     assert "sent: " in unrecorded.output
-    assert "no recorded results for prompt v" in unrecorded.output
+    assert "no recorded results for cards prompt v" in unrecorded.output
 
     saved = runner.invoke(app, ["eval", "run", "--save", "--keep", "kept"])
     assert saved.exit_code == 0, saved.output
@@ -356,7 +425,7 @@ def test_eval_commands(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     (tmp_path / "evals" / RESULTS_FILE).write_text(json.dumps(results), "utf-8")
     failed = runner.invoke(app, ["eval", "run"])
     assert failed.exit_code == 1
-    assert "worse: recall 1.0000 -> " in failed.output
+    assert "worse: cards recall 1.0000 -> " in failed.output
 
     diff = runner.invoke(app, ["eval", "diff", "1", version])
     assert diff.exit_code == 0, diff.output
@@ -378,6 +447,35 @@ def test_eval_commands(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert runner.invoke(app, ["eval", "table", "--dir", "nowhere"]).exit_code == 1
 
 
+def test_eval_commands_record_dedup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("sarafan.evals.make_provider", lambda settings: _provider())
+    monkeypatch.chdir(tmp_path)
+    runner = CliRunner()
+    saved = runner.invoke(app, ["eval", "run", "--live", "--save"])
+    assert saved.exit_code == 0, saved.output
+    assert f"dedup: prompt v{DEDUP_PROMPT_VERSION}, cards " in saved.output
+    version = str(DEDUP_PROMPT_VERSION)
+    dedup = json.loads((tmp_path / "evals" / DEDUP_RESULTS_FILE).read_text("utf-8"))
+    assert set(dedup[version]["metrics"]) >= {"wrong_merges", "over_limit"}
+    assert dedup[version]["counts"]["cards_before"] > 0
+    table = runner.invoke(app, ["eval", "table", "--dedup"]).output
+    assert f"| Metric (better) | v{version} |" in table
+    assert "| wrong_merges (lower) | 0.000 (0.000) |" in table
+    same = runner.invoke(app, ["eval", "diff", "--dedup", version, version])
+    assert same.exit_code == 0, same.output
+    assert runner.invoke(app, ["eval", "run"]).exit_code == 0
+
+    dedup[version]["metrics"]["wrong_merges"] = -1.0  # a record the replay cannot reach
+    (tmp_path / "evals" / DEDUP_RESULTS_FILE).write_text(json.dumps(dedup), "utf-8")
+    worse = runner.invoke(app, ["eval", "run"])
+    assert worse.exit_code == 1
+    assert "worse: dedup wrong_merges -1.0000 -> 0.0000" in worse.output
+
+    (tmp_path / "evals" / DEDUP_RESULTS_FILE).unlink()
+    unrecorded = runner.invoke(app, ["eval", "run"])
+    assert "no recorded results for dedup prompt v" in unrecorded.output
+
+
 def test_recording_takes_several_live_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     provider = _provider()
     monkeypatch.setattr("sarafan.evals.make_provider", lambda settings: provider)
@@ -397,7 +495,8 @@ def test_recording_takes_several_live_runs(tmp_path: Path, monkeypatch: pytest.M
     windows = record["counts"]["units"]
     assert len(provider.requests) == 2 * windows  # the second run asked afresh
     cache = (tmp_path / "evals" / CACHE_FILE).read_text("utf-8").splitlines()
-    assert len(cache) == windows  # only the first run is committed for replay
+    # Only the first run is committed for replay.
+    assert len(cache) == windows + len(provider.dedup_requests) // 2
 
     checked = runner.invoke(app, ["eval", "run"])
     assert checked.exit_code == 0, checked.output
@@ -408,7 +507,7 @@ def test_mean_and_spread_over_runs(tmp_path: Path) -> None:
     cache = tmp_path / CACHE_FILE
     run = run_public_eval(tmp_path / "w", cache, live=True, provider=_provider())
     worse = dataclasses.replace(run, quality=dataclasses.replace(run.quality, found=0))
-    summary = mean_and_spread([run, worse])
+    summary = mean_and_spread([run.quality.metrics(), worse.quality.metrics()])
     recall = run.quality.metrics()["recall"]
     assert summary.mean["recall"] == pytest.approx(recall / 2, abs=1e-4)
     assert summary.spread["recall"] == pytest.approx(recall, abs=1e-4)

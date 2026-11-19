@@ -24,7 +24,7 @@ class SomeEmpty(CardProvider):
 
     def complete(self, request: Request) -> Completion:
         completion = super().complete(request)
-        if sum(map(ord, request.turns[0].text)) % 3:
+        if request.schema_name != "cards" or sum(map(ord, request.turns[0].text)) % 3:
             return completion
         text = json.dumps({"cards": [], "reason": "small talk only"})
         return Completion(text=text, usage=Usage(input=1000, output=10))

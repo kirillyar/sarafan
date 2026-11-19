@@ -39,6 +39,7 @@ from sarafan.dedup import (
     run_dedup,
     topic_cards,
 )
+from sarafan.dedup import PROMPT_VERSION as DEDUP_PROMPT_VERSION
 from sarafan.dedup import SAMPLE_FILE_NAME as DEDUP_SAMPLE_FILE
 from sarafan.dedup import request_hash as dedup_request_hash
 from sarafan.dedup import write_sample as write_dedup_sample
@@ -60,10 +61,12 @@ from sarafan.episodes import (
 from sarafan.errors import SarafanError
 from sarafan.evals import (
     CACHE_FILE,
+    DEDUP_RESULTS_FILE,
     RECORD_RUNS,
     RESULTS_FILE,
     EvalRun,
     better_direction,
+    dedup_record,
     incomplete_of,
     load_results,
     mean_and_spread,
@@ -1153,6 +1156,12 @@ EvalsDir = Annotated[
 ]
 
 
+DedupResults = Annotated[
+    bool,
+    typer.Option("--dedup", help="The dedup prompt versions instead of the card ones."),
+]
+
+
 @eval_app.command("run")
 def eval_run(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
     evals_dir: EvalsDir = Path("evals"),
@@ -1183,31 +1192,51 @@ def eval_run(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
         typer.Option(help="Build the chat in this new folder and keep it, to look at the cards."),
     ] = None,
 ) -> None:
-    """Run the eval (from the committed answers by default) and check it against the record."""
+    """Run the eval (from the committed answers by default) and check it against the record.
+
+    Cards and dedup are recorded per their own prompt version, in their own
+    results files.
+    """
     if runs is not None and not (live and save):
         raise _fail("--runs is for recording, with --live --save")
     count = (runs or RECORD_RUNS) if live and save else 1
-    results_path = evals_dir / RESULTS_FILE
     done = _eval_runs(evals_dir, count, live=live, budget=budget, keep=keep)
-    results = load_results(results_path)
-    recorded = results.get(str(CARDS_PROMPT_VERSION))
-    before = metrics_of(results, CARDS_PROMPT_VERSION) if recorded is not None else {}
-    _echo_eval(done, before, live=live)
+    stages = [
+        ("cards", CARDS_PROMPT_VERSION, evals_dir / RESULTS_FILE, done[0].quality.metrics()),
+        (
+            "dedup",
+            DEDUP_PROMPT_VERSION,
+            evals_dir / DEDUP_RESULTS_FILE,
+            done[0].dedup_quality.metrics(),
+        ),
+    ]
+    recorded = {}
+    for stage, version, path, _ in stages:
+        results = load_results(path)
+        if str(version) in results:
+            recorded[stage] = metrics_of(results, version)
+    _echo_eval(done, recorded.get("cards", {}), live=live)
+    _echo_dedup_eval(done, recorded.get("dedup", {}))
     if save:
-        save_results(results_path, CARDS_PROMPT_VERSION, result_record(done))
-        typer.echo(f"saved the results of prompt v{CARDS_PROMPT_VERSION} to {results_path}")
+        records = {"cards": result_record(done), "dedup": dedup_record(done)}
+        for stage, version, path, _ in stages:
+            save_results(path, version, records[stage])
+            typer.echo(f"saved the results of {stage} prompt v{version} to {path}")
         return
-    if recorded is None:
-        raise _fail(
-            f"no recorded results for prompt v{CARDS_PROMPT_VERSION} in {results_path}; "
-            "record them with `sarafan eval run --live --save`"
-        )
-    worse = regressions(before, done[0].quality.metrics())
-    for name, old_value, new_value in worse:
-        now = f"{new_value:.4f}" if new_value is not None else "none (a share of nothing)"
-        typer.echo(f"worse: {name} {old_value:.4f} -> {now}", err=True)
-    if worse:
-        raise _fail(f"{len(worse)} metrics are worse than recorded")
+    failed = 0
+    for stage, version, path, metrics in stages:
+        if stage not in recorded:
+            raise _fail(
+                f"no recorded results for {stage} prompt v{version} in {path}; "
+                "record them with `sarafan eval run --live --save`"
+            )
+        worse = regressions(recorded[stage], metrics)
+        for name, old_value, new_value in worse:
+            now = f"{new_value:.4f}" if new_value is not None else "none (a share of nothing)"
+            typer.echo(f"worse: {stage} {name} {old_value:.4f} -> {now}", err=True)
+        failed += len(worse)
+    if failed:
+        raise _fail(f"{failed} metrics are worse than recorded")
     typer.echo("no metric is worse than recorded")
 
 
@@ -1243,25 +1272,45 @@ def _echo_eval(done: list[EvalRun], before: dict[str, float], *, live: bool) -> 
         f"{quality.units} windows, {quality.cards} merged cards"
     )
     if live:
-        requests = sum(r.summary.requests for r in done)
-        cost = sum(r.summary.cost for r in done)
+        requests = sum(r.requests for r in done)
+        cost = sum(r.cost for r in done)
         typer.echo(f"sent: {requests} requests in {len(done)} runs, cost ${cost:.4f}")
+    _echo_metrics(before, metrics)
+    cases = ", ".join(f"{c} {f}/{t}" for c, (f, t) in quality.found_by_case.items())
+    typer.echo(f"found by case: {cases}")
+    noise = ", ".join(f"{r} {n}" for r, n in quality.noise_by_role.items()) or "none"
+    typer.echo(f"noise by role: {noise}")
+    _echo_spread([r.quality.metrics() for r in done])
+
+
+def _echo_dedup_eval(done: list[EvalRun], before: dict[str, float]) -> None:
+    quality = done[0].dedup_quality
+    typer.echo(
+        f"dedup: prompt v{DEDUP_PROMPT_VERSION}, cards {quality.cards_before} -> "
+        f"{quality.cards_after}, {quality.merged} merged cards from {quality.replaced}; "
+        f"planted repeat pairs merged {quality.repeats_merged}/{quality.repeat_pairs}, "
+        f"near misses merged {quality.near_merged}/{quality.near_pairs}"
+    )
+    _echo_metrics(before, quality.metrics())
+    _echo_spread([r.dedup_quality.metrics() for r in done])
+
+
+def _echo_metrics(before: dict[str, float], metrics: dict[str, float]) -> None:
     typer.echo(f"{'metric':<28}{'recorded':>10}{'now':>10}  better")
     for name in list(before | metrics):
         old = f"{before[name]:.4f}" if name in before else "-"
         new = f"{metrics[name]:.4f}" if name in metrics else "-"
         typer.echo(f"{name:<28}{old:>10}{new:>10}  {better_direction(name)}")
-    cases = ", ".join(f"{c} {f}/{t}" for c, (f, t) in quality.found_by_case.items())
-    typer.echo(f"found by case: {cases}")
-    noise = ", ".join(f"{r} {n}" for r, n in quality.noise_by_role.items()) or "none"
-    typer.echo(f"noise by role: {noise}")
-    if len(done) > 1:
-        summary = mean_and_spread(done)
-        typer.echo(f"over {len(done)} runs:")
+
+
+def _echo_spread(runs: list[dict[str, float]]) -> None:
+    if len(runs) > 1:
+        summary = mean_and_spread(runs)
+        typer.echo(f"over {len(runs)} runs:")
         for name, value in summary.mean.items():
             typer.echo(f"{name:<28}mean {value:.4f}  spread {summary.spread[name]:.4f}")
         for name, present in summary.incomplete.items():
-            typer.echo(f"{name:<28}incomplete: in {present} of {len(done)} runs, no mean")
+            typer.echo(f"{name:<28}incomplete: in {present} of {len(runs)} runs, no mean")
 
 
 @eval_app.command("diff")
@@ -1269,9 +1318,10 @@ def eval_diff(
     old: Annotated[int, typer.Argument(help="Prompt version to compare from.")],
     new: Annotated[int, typer.Argument(help="Prompt version to compare to.")],
     evals_dir: EvalsDir = Path("evals"),
+    dedup: DedupResults = False,
 ) -> None:
     """Compare the mean metrics of two prompt versions, against the spread of their runs."""
-    results = load_results(evals_dir / RESULTS_FILE)
+    results = load_results(evals_dir / (DEDUP_RESULTS_FILE if dedup else RESULTS_FILE))
     try:
         before, after = metrics_of(results, old, "mean"), metrics_of(results, new, "mean")
         spread = metrics_of(results, old, "spread")
@@ -1306,11 +1356,12 @@ def eval_diff(
 
 
 @eval_app.command("table")
-def eval_table(evals_dir: EvalsDir = Path("evals")) -> None:
+def eval_table(evals_dir: EvalsDir = Path("evals"), dedup: DedupResults = False) -> None:
     """Print the mean (and spread) of every prompt version as a Markdown table."""
-    results = load_results(evals_dir / RESULTS_FILE)
+    path = evals_dir / (DEDUP_RESULTS_FILE if dedup else RESULTS_FILE)
+    results = load_results(path)
     if not results:
-        raise _fail(f"no recorded results in {evals_dir / RESULTS_FILE}")
+        raise _fail(f"no recorded results in {path}")
     versions = sorted(results, key=int)
     means = {v: metrics_of(results, int(v), "mean") for v in versions}
     spreads = {v: metrics_of(results, int(v), "spread") for v in versions}

@@ -72,8 +72,8 @@ model proposes a topic list) and the evals sit beside the main line.
 
 No API key and no open-notebook needed. The public eval builds a synthetic
 chat (826 messages in Telegram's export format, 80 planted questions and
-answers among noise) with the eval settings, runs prefilter, windows and
-card extraction with the model answers recorded in
+answers among noise) with the eval settings, runs prefilter, windows, card
+extraction and card deduplication with the model answers recorded in
 `evals/public_cache.jsonl`, and scores the cards against the planted ground
 truth. Publishing to a folder instead of open-notebook then gives the
 documents on disk.
@@ -85,7 +85,8 @@ uv run sarafan eval run --keep demo
 uv run sarafan publish demo/result.json --to-dir demo/documents
 ```
 
-`demo/documents/` now holds five topic documents with 88 cards, one
+`demo/documents/` now holds five topic documents with 74 cards (88 before
+repeated questions were merged), one
 markdown file per topic. `demo/` is an ordinary chat folder, but its
 `sarafan.toml` has the eval settings (smaller windows, a fixed topic list)
 and its cards come from the committed model answers, not from a model.
@@ -129,19 +130,42 @@ miss or on a metric worse than recorded.
 
 | Metric (better) | v2 |
 |---|---:|
-| recall (higher) | 0.992 (0.013) |
-| noise (lower) | 0.011 (0.000) |
-| consensus_match (higher) | 0.849 (0.040) |
-| topic_match (higher) | 0.828 (0.015) |
-| merged_per_fact (lower) | 1.084 (0.013) |
-| duplicates_in_unit (lower) | 0.003 (0.008) |
-| kind_pairs (lower) | 0.333 (1.000) |
+| recall (higher) | 0.996 (0.013) |
+| noise (lower) | 0.023 (0.023) |
+| consensus_match (higher) | 0.870 (0.024) |
+| topic_match (higher) | 0.828 (0.052) |
+| merged_per_fact (lower) | 1.071 (0.037) |
+| duplicates_in_unit (lower) | 0.000 (0.000) |
+| kind_pairs (lower) | 0.000 (0.000) |
 | cards_per_unit (lower) | 3.849 (0.032) |
 | empty_share_with_facts (lower) | 0.000 (0.000) |
 | carded_share_without_facts (lower) | 0.000 (0.000) |
 | wrong_language (lower) | 0.000 (0.000) |
 
 Prompt v2, `claude-haiku-5-5`, 3 runs, 80 facts, 31 windows (2 without a fact).
+
+Card deduplication runs on the cards of the same runs and is recorded per
+its own prompt version (`evals/dedup_results.json`). The chat plants ten
+facts asked again later in other words (two with a contradicting answer, two
+experience reports told twice, one question asked three times) and five near
+misses that ask something else about the same subject. `repeats_merged`:
+pairs of a fact and its repeat that ended in one merged card;
+`wrong_merges`: merged cards joining cards of unrelated facts;
+`near_merged`: near misses merged with their fact;
+`contradictions_disputed`: merged contradicting repeats marked disputed.
+
+| Metric (better) | v1 |
+|---|---:|
+| repeats_merged (higher) | 0.879 (0.091) |
+| wrong_merges (lower) | 0.000 (0.000) |
+| near_merged (lower) | 0.000 (0.000) |
+| contradictions_disputed (higher) | 1.000 (0.000) |
+| over_limit (lower) | 0.000 (0.000) |
+| wrong_language (lower) | 0.000 (0.000) |
+
+Dedup prompt v1, `claude-haiku-5-5`, 3 runs, portions of 6 cards (so the
+small topics are grouped in pairs of portions); the replay run merged 88
+cards into 74.
 
 The synthetic chat is built from templates, so it is easier than a real one:
 these numbers catch regressions, they do not promise quality on real chats.
@@ -547,7 +571,11 @@ Recording a new prompt version and comparing versions:
 uv run --env-file .env sarafan eval run --live --save   # three live runs, mean and spread
 uv run sarafan eval diff 2 3               # a change within the spread is marked as noise
 uv run sarafan eval table                  # the Markdown table above
+uv run sarafan eval table --dedup          # the same for dedup prompt versions
 ```
+
+A recording saves the card and the dedup results together, each under its
+own prompt version.
 
 ## License
 
