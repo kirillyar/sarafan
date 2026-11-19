@@ -104,6 +104,7 @@ class FakeOpenNotebook:
             ("DELETE", r"/sources/([^/]+)", self._delete_source),
             ("POST", "/embed", self._embed),
             ("GET", r"/commands/jobs/([^/]+)", self._job),
+            ("POST", "/search", self._search),
         ]
 
     def _defaults(self, request: httpx.Request) -> httpx.Response:
@@ -301,6 +302,47 @@ class FakeOpenNotebook:
                 "progress": None,
             },
         )
+
+    def _search(self, request: httpx.Request) -> httpx.Response:
+        """Vector search, with the share of query words in a chunk as its similarity.
+
+        Like the real one: the `limit` nearest chunks are taken first, then
+        grouped by source, best source first.
+        """
+        body = json.loads(request.content)
+        assert body["type"] == "vector"
+        assert (body["search_sources"], body["search_notes"]) == (True, False)
+        words = set(body["query"].lower().split())
+        chunks = [
+            (len(words & set(chunk.lower().split())) / len(words), source, chunk)
+            for notebook_id in body["notebook_ids"]
+            for source in self.in_notebook(notebook_id)
+            if source.chunks
+            for chunk in chunks_of(source.content)
+        ]
+        chunks.sort(key=lambda item: -item[0])  # stable: ties keep document order
+        groups: dict[str, list[tuple[float, FakeSource, str]]] = {}
+        for item in chunks[: body["limit"]]:
+            if item[0] >= body["minimum_score"]:
+                groups.setdefault(item[1].id, []).append(item)
+        results = [
+            {
+                "id": source_id,
+                "parent_id": source_id,
+                "title": group[0][1].title,
+                "similarity": group[0][0],
+                "matches": [chunk for _, _, chunk in group],
+            }
+            for source_id, group in groups.items()
+        ]
+        return httpx.Response(
+            200, json={"results": results, "total_count": len(results), "search_type": "vector"}
+        )
+
+
+def chunks_of(content: str) -> list[str]:
+    """A document cut at its `##` headings, as open-notebook chunks a sarafan document."""
+    return [part.strip() for part in re.split(r"\n(?=## )", content) if part.strip()]
 
 
 @contextmanager

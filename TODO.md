@@ -213,12 +213,14 @@ Part A, after card extraction:
 
 Part B, after publishing:
 
-- [ ] Private set: 20-30 questions on a real chat with short expected
+- [x] Private set: 20-30 questions on a real chat with short expected
   answers, written by the owner and kept next to the export. A command runs
   them through open-notebook search over the published documents and shows
   the top results; the owner marks each as found or not, marks are stored
   and reused while the results are unchanged. Only final numbers go to
-  README.
+  README. (`sarafan eval private run` / `totals`; a mark is kept per
+  question, expected answer and result text.)
+- [ ] The owner writes the questions for both real chats.
 
 ### 13. open-notebook client, documents, publishing
 
@@ -267,7 +269,7 @@ Part B, after publishing:
 
 ### 14. Full run and README
 
-- [ ] Private evals (task 12, part B).
+- [x] Private evals (task 12, part B).
 - [ ] Both real chats in full: dry-run estimate, the owner confirms the
   projected cost and the budget limit, then the run, publishing, private
   evals and manual samples.

@@ -263,6 +263,34 @@ uv run sarafan publish path/to/chat/result.json --to-dir docs/   # to files inst
   documents and listed by id in a warning and in `stats`, to check by hand;
   `publish_mentions = true` in `sarafan.toml` publishes them.
 
+The private eval checks what a reader of a real chat finds: write questions
+with short expected answers to `eval_questions.toml` next to the export
+(`--questions` for another file), publish, then:
+
+```toml
+[[questions]]
+question = "Which oil goes into the engine?"
+expected = "5W-30, about four litres with the filter"
+```
+
+```sh
+uv run sarafan eval private run path/to/chat/result.json      # search, write .sarafan/eval_private.txt
+uv run sarafan eval private totals path/to/chat/result.json   # count the marks
+```
+
+`run` asks open-notebook vector search, in the chat's notebook only, for the
+top 5 chunks of every question and writes them to `.sarafan/eval_private.txt`
+(real chat text, local only). Write `y` or `n` after each `mark found:` line:
+does this result give the expected answer? `totals` stores the marks in
+`.sarafan/eval_private_marks.json` and prints how many questions were found
+within the top 1, 3 and 5 results and how many were not found. A mark
+belongs to the question, its expected answer and the text of the result, so
+the next `run` fills it in wherever that result comes back and only new
+results need marking. A question counts as found within top k when a result
+among the k nearest is marked `y`; while an unmarked result could still
+change that, the question is counted as waiting for marks. No LLM judges the
+results.
+
 `uv run sarafan notebook-check` checks the whole flow against a live
 open-notebook: it uploads one tiny invented document to a new notebook,
 waits for its embeddings, and deletes both.

@@ -317,7 +317,13 @@ Vector response, grouped by source **live**:
   inside one result came back in descending similarity order, but the
   SurrealDB grouping does not guarantee it. **live**, ordering **unverified**.
 - `limit` caps the number of **chunks** before grouping (`limit: 3` gave one
-  source with 3 matches). **live + code**
+  source with 3 matches). **live + code**. Chunks are ordered by similarity
+  before the cut (`ORDER BY similarity DESC LIMIT $match_count` in
+  `fn::vector_search`, migration 24), so a search with `limit: k` returns
+  exactly the k nearest chunks; insights are cut separately and could add up
+  to k more. **code**
+- The YAML frontmatter of a document is a chunk of its own and comes back in
+  search results like a card. **live**
 - Insights and notes appear in the same list (notes have `id: "note:..."`).
   **code**
 

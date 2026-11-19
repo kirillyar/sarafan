@@ -72,6 +72,20 @@ from sarafan.prefilter import (
     run_prefilter,
     topic_stats,
 )
+from sarafan.private_eval import (
+    MARKS_FILE,
+    QUESTIONS_FILE,
+    TOPS,
+    Totals,
+    keep_marks,
+    load_questions,
+    read_results,
+    run_private_eval,
+    totals,
+)
+from sarafan.private_eval import (
+    RESULTS_FILE as PRIVATE_RESULTS_FILE,
+)
 from sarafan.publish import (
     DEFAULT_TIMEOUT,
     FilePublisher,
@@ -808,7 +822,7 @@ def notebook_check(
 # Evals on the synthetic chat
 
 eval_app = typer.Typer(
-    help="The public eval: card extraction on the synthetic chat against its ground truth.",
+    help="Evals: the public one on the synthetic chat, the private one on a real chat.",
     no_args_is_help=True,
 )
 app.add_typer(eval_app, name="eval")
@@ -994,6 +1008,70 @@ def eval_table(evals_dir: EvalsDir = Path("evals")) -> None:
             for v in versions
         ]
         typer.echo(f"| {name} ({better_direction(name)}) | " + " | ".join(cells) + " |")
+
+
+# The private eval on a real chat
+
+private_app = typer.Typer(
+    help="The owner's questions on a real chat, asked of open-notebook search and marked "
+    "by hand (real chat text, written to .sarafan/).",
+    no_args_is_help=True,
+)
+eval_app.add_typer(private_app, name="private")
+
+
+@private_app.command("run")
+def private_run(
+    export: ExportPath,
+    questions: Annotated[
+        Path | None,
+        typer.Option(help=f"Questions file (default: {QUESTIONS_FILE} next to the export)."),
+    ] = None,
+    url: Annotated[
+        str,
+        typer.Option(envvar="OPEN_NOTEBOOK_URL", help="open-notebook address."),
+    ] = DEFAULT_URL,
+) -> None:
+    """Ask every question of the chat's notebook and write the top results for marking.
+
+    Marks made before are kept for results that come back; only new results
+    need marking. The password, if open-notebook has one, comes from
+    OPEN_NOTEBOOK_PASSWORD.
+    """
+    workspace = _open(export)
+    password = os.environ.get("OPEN_NOTEBOOK_PASSWORD") or None
+    try:
+        asked = load_questions(questions or workspace.root / QUESTIONS_FILE)
+        with OpenNotebookClient(url, password=password) as client:
+            run = run_private_eval(client, workspace.config.notebook, asked, workspace.state_dir)
+    except SarafanError as exc:
+        raise _fail(str(exc)) from exc
+    path = workspace.state_dir / PRIVATE_RESULTS_FILE
+    typer.echo(
+        f"wrote {run.results} results of {len(asked)} questions from notebook "
+        f"{run.notebook!r} to {path}; {run.reused} marked before"
+    )
+    _echo_private_totals(run.totals)
+
+
+@private_app.command("totals")
+def private_totals(export: ExportPath) -> None:
+    """Store the marks of the results file and count the questions found."""
+    workspace = _open(export)
+    try:
+        marked, marks = read_results(workspace.state_dir / PRIVATE_RESULTS_FILE)
+        keep_marks(workspace.state_dir / MARKS_FILE, marks)
+    except SarafanError as exc:
+        raise _fail(str(exc)) from exc
+    _echo_private_totals(totals(marked))
+
+
+def _echo_private_totals(result: Totals) -> None:
+    found = ", ".join(f"top {top} {result.found[top]}" for top in TOPS)
+    typer.echo(
+        f"{result.questions} questions: found within {found}; not found {result.not_found}; "
+        f"waiting for marks {result.unmarked}"
+    )
 
 
 # Manual samples
