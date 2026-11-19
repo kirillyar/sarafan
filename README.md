@@ -347,15 +347,16 @@ missing; several chats may share one).
   `[publish] documents_per_run` in `sarafan.toml` sets that limit for every
   run to open-notebook. Everything outside the selection stays exactly as
   it is, and the next run continues with what is left. Sources of documents
-  that no longer exist are deleted only by a run that leaves nothing
-  selected unpublished, so a renamed topic never vanishes before its new
+  that no longer exist are deleted only by a run after which every current
+  document is published, so a renamed topic never vanishes before its new
   document is up.
 - When open-notebook reports a failed embedding, or one takes longer than
   `[publish] embed_timeout` (900 seconds; `--timeout`), the run starts no
   further document, keeps what is published, and says how many documents
   are done and left; run the same command later. This is how a quota or
   rate limit shows, whichever the provider. A source still being embedded
-  is deleted by a later run once open-notebook is done with it.
+  is left to open-notebook; a later run takes it if it ended up fully
+  embedded, and deletes it otherwise.
 - `publish` refuses while some windows have no cards for the current topics
   and model (`--partial` publishes anyway): a partial set would shrink the
   documents and delete topics that look empty.

@@ -9,8 +9,8 @@ chat's state, or files listed in the publisher's own manifest.
 A `Selection` publishes part of it: documents whose title contains a text,
 and at most so many changed documents, smallest first. Everything outside
 the selection stays exactly as it is, and documents that no longer exist
-are removed only by a run that leaves no selected document unpublished, so
-a renamed topic never disappears before its new document is there.
+are removed only by a run after which every current document is published,
+so a renamed topic never disappears before its new document is there.
 """
 
 import datetime as dt
@@ -51,7 +51,7 @@ class PublishReport:
     created: list[str] = field(default_factory=list)  # titles of new documents
     replaced: list[str] = field(default_factory=list)  # titles of changed documents
     unchanged: list[str] = field(default_factory=list)
-    removed: int = 0  # documents (or leftovers of interrupted runs) removed
+    removed: int = 0  # documents that no longer exist, removed
     # Documents that no longer exist and were removed: file names, or the
     # topic part of their titles in open-notebook.
     removed_documents: list[str] = field(default_factory=list)
@@ -59,9 +59,23 @@ class PublishReport:
     # Selected changed documents not published by this run (limit, or a stop).
     left: list[str] = field(default_factory=list)
     outside: int = 0  # documents outside the selection, left as they are
-    # Documents that no longer exist, kept until a run publishes everything selected.
+    outside_changed: int = 0  # of them, documents that still need uploading
+    # Sources earlier runs left pending: deleted, or taken as live because
+    # they turned out fully embedded with the current text.
+    cleaned: int = 0
+    adopted: int = 0
+    # Documents that no longer exist, kept while some current one is not published.
     held: list[str] = field(default_factory=list)
     stopped: str = ""  # why this run stopped uploading (embedding failed or stalled)
+
+    @property
+    def complete(self) -> bool:
+        """Every current document is up: only then may vanished ones be removed.
+
+        A renamed topic's old document stays until its new one is published,
+        whether the new one was left by a limit or is outside `--only`.
+        """
+        return not self.left and not self.outside_changed
 
 
 @dataclass(frozen=True)
@@ -121,6 +135,11 @@ class FilePublisher:
             names = _file_names(documents)
             selected = [d for d in documents if selection.matches(d.title)]
             report.outside = len(documents) - len(selected)
+            report.outside_changed = sum(
+                written.get(names[d.key]) != d.content_hash
+                for d in documents
+                if not selection.matches(d.title)
+            )
             foreign = sorted(
                 names[d.key]
                 for d in selected
@@ -149,7 +168,7 @@ class FilePublisher:
                 manifest[name] = document.content_hash
             for name in sorted(set(written) - set(names.values())):
                 title = name.removesuffix(".md")
-                if report.left or not selection.matches(title):
+                if not report.complete or not selection.matches(title):
                     report.held.append(title)
                     continue
                 (self.directory / name).unlink(missing_ok=True)
@@ -268,7 +287,8 @@ class OpenNotebookPublisher:
         """
         report = PublishReport(warnings=preflight(self.client))
         notebook = self.notebook()
-        report.removed += self._remove_pending(report.warnings)
+        prefix = documents[0].title.removesuffix(documents[0].key) if documents else ""
+        self._settle_pending(documents, selection, prefix, notebook, report)
         live: dict[str, list[PublishedSource]] = {}
         for source in self.store.load_sources():
             if source.state == "live":
@@ -289,9 +309,8 @@ class OpenNotebookPublisher:
             for source in existing:
                 self._remove(source)
         # What is left in `live` belongs to documents that no longer exist.
-        prefix = documents[0].title.removesuffix(documents[0].key) if documents else ""
         for key, sources in live.items():
-            if report.left or not selection.matches(prefix + key):
+            if not report.complete or not selection.matches(prefix + key):
                 report.held.append(key)
                 continue
             for source in sources:
@@ -318,6 +337,12 @@ class OpenNotebookPublisher:
             existing = live.pop(document.key, [])
             if not selection.matches(document.title):
                 report.outside += 1
+                # By the stored hash only: no request for documents left alone.
+                if not any(
+                    s.content_hash == document.content_hash and s.notebook_id == notebook.id
+                    for s in existing
+                ):
+                    report.outside_changed += 1
                 continue
             kept = next((s for s in existing if self._is_current(s, document, notebook)), None)
             if kept is None:
@@ -336,27 +361,53 @@ class OpenNotebookPublisher:
             and self.client.embedded_chunks(source.source_id) not in {None, 0}
         )
 
-    def _remove_pending(self, warnings: list[str]) -> int:
-        """Delete sources an interrupted run left pending, once nothing works on them.
+    def _settle_pending(
+        self,
+        documents: Sequence[Document],
+        selection: Selection,
+        prefix: str,
+        notebook: Notebook,
+        report: PublishReport,
+    ) -> None:
+        """Finish with sources an earlier run left pending, once nothing works on them.
 
         A source whose embedding job is still running is kept: deleting it
-        then would leave the job's chunks in search without a source.
+        then would leave the job's chunks in search without a source. One
+        that was fully embedded with the current text (a run that stopped
+        waiting too early) becomes the document's source instead of being
+        uploaded and embedded again; any other is deleted. Pending sources
+        of documents outside the selection are left alone.
         """
-        removed = 0
+        current = {d.key: d.content_hash for d in documents}
         for source in self.store.load_sources():
-            if source.state != "pending":
+            if source.state != "pending" or not selection.matches(prefix + source.document_key):
                 continue
             busy = self._embedding_busy(source)
             if busy:
-                warnings.append(
+                report.warnings.append(
                     f"source {source.source_id} of {source.document_key!r} from an interrupted "
-                    f"run may still be being embedded ({busy}); it stays pending, and a later "
-                    "run deletes it once that is over"
+                    f"run may still be being embedded ({busy}); it stays pending until a later "
+                    "run finds that over"
                 )
-                continue
-            self._remove(source)
-            removed += 1
-        return removed
+            elif (
+                current.get(source.document_key) == source.content_hash
+                and source.notebook_id == notebook.id
+                and self._embedded(source)
+            ):
+                self.store.save_source(source.model_copy(update={"state": "live"}))
+                report.adopted += 1
+            else:
+                self._remove(source)
+                report.cleaned += 1
+
+    def _embedded(self, source: PublishedSource) -> bool:
+        """Whether the source's embedding job is known to have succeeded with chunks."""
+        if not source.embed_command:
+            return False
+        job = self.client.job(source.embed_command)
+        if job is not None and (job.status != "completed" or job.success is not True):
+            return False
+        return bool(self.client.embedded_chunks(source.source_id))
 
     def _embedding_busy(self, source: PublishedSource) -> str:
         """Why the source's embedding job may still write chunks; "" if it cannot."""
@@ -442,8 +493,8 @@ class OpenNotebookPublisher:
             raise
         except WaitTimeout as exc:
             raise WaitTimeout(
-                f"{exc}; the source stays recorded, and a later run deletes it once "
-                "open-notebook is done with it",
+                f"{exc}; the source stays recorded, and once open-notebook is done with it "
+                "a later run keeps it if it is fully embedded, or deletes it",
                 exc.embedding,
             ) from exc
         self.store.save_source(source.model_copy(update={"state": "live"}))

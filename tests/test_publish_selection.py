@@ -58,10 +58,49 @@ def test_only_leaves_every_other_document_and_source_as_it_is(store: Store) -> N
             assert after[key] == before[key]
         assert fake.deleted == [before["Engine"][0]]
 
-        # Selecting the vanished document removes it, and only it.
+        # The vanished document matches, but Tyres and Electrics are not up yet.
         report = _publisher(client, store).publish(_docs("v2"), Selection(only="old topic"))
+        assert (report.removed, report.held, report.outside_changed) == (0, ["Old topic"], 2)
+
+        # With every current document up, selecting the vanished one removes it, and only it.
+        current = [_docs("v2")[0], *_docs("v1")[1:]]
+        report = _publisher(client, store).publish(current, Selection(only="old topic"))
         assert (report.removed_documents, report.outside) == (["Old topic"], 3)
         assert set(_published(fake, store)) == {"Engine", "Tyres", "Electrics"}
+
+
+def test_a_renamed_topic_stays_until_its_new_document_is_up(store: Store) -> None:
+    fake = FakeOpenNotebook()
+    with serve(fake), OpenNotebookClient(URL) as client:
+        _publisher(client, store).publish([_doc("Engine"), _doc("Cameras")])
+        renamed = [_doc("Engine"), _doc("Photo gear")]
+        report = _publisher(client, store).publish(renamed, Selection(only="cameras"))
+        assert (report.removed, report.held, report.outside_changed) == (0, ["Cameras"], 1)
+        assert set(_published(fake, store)) == {"Engine", "Cameras"}
+        report = _publisher(client, store).publish(renamed, Selection(only="photo"))
+        assert (report.created, report.removed_documents) == (
+            ["Example Club — Photo gear"],
+            [],  # "Cameras" does not match --only photo
+        )
+        report = _publisher(client, store).publish(renamed)
+        assert report.removed_documents == ["Cameras"]
+
+
+def test_file_publisher_keeps_a_renamed_topic_until_its_new_file_is_up(tmp_path: Path) -> None:
+    out = tmp_path / "docs"
+    publisher = FilePublisher(out, CHAT_ID)
+    publisher.publish([_doc("Engine"), _doc("Cameras")])
+    renamed = [_doc("Engine"), _doc("Photo gear")]
+    report = publisher.publish(renamed, Selection(only="cameras"))
+    assert (report.removed, report.held, report.outside_changed) == (
+        0,
+        ["Example Club — Cameras"],
+        1,
+    )
+    assert (out / "Example Club — Cameras.md").exists()
+    publisher.publish(renamed, Selection(only="photo"))
+    report = publisher.publish(renamed, Selection(only="cameras"))
+    assert report.removed_documents == ["Example Club — Cameras"]
 
 
 def test_limit_publishes_the_smallest_first_and_a_later_run_continues(store: Store) -> None:
@@ -144,10 +183,29 @@ def test_a_stalled_embedding_stops_the_run_and_leaves_its_source_pending(store: 
 
         fake.job_statuses = ["completed"]
         fake.jobs[pending.embed_command].statuses = ["completed"]
+        [old_engine] = [
+            s.source_id
+            for s in store.load_sources()
+            if (s.document_key, s.state) == ("Engine", "live")
+        ]
         report = _publisher(client, store).publish(_docs("v2"))
-        assert report.replaced == ["Example Club — Engine", "Example Club — Electrics"]
-        assert report.removed == 2  # the pending leftover and the vanished document
-        assert pending.source_id in fake.deleted
+        # Embedded after all, with the current text: taken instead of embedded again.
+        assert (report.adopted, report.cleaned) == (1, 0)
+        assert report.replaced == ["Example Club — Electrics"]
+        assert "Example Club — Engine" in report.unchanged
+        assert report.removed_documents == ["Old topic"]
+        assert _published(fake, store)["Engine"][0] == pending.source_id
+        assert old_engine in fake.deleted
+
+        # A pending source with other text than the document now is deleted.
+        _break_second_embedding(fake, client, "stall")
+        report = _publisher(client, store, timeout=5).publish(_docs("v3"))
+        [stale] = [s for s in store.load_sources() if s.state == "pending"]
+        fake.job_statuses = ["completed"]
+        fake.jobs[stale.embed_command].statuses = ["completed"]
+        report = _publisher(client, store).publish(_docs("v4"))
+        assert (report.adopted, report.cleaned) == (0, 1)
+        assert stale.source_id in fake.deleted
 
 
 # Files
@@ -198,3 +256,17 @@ def test_a_foreign_file_outside_the_selection_does_not_stop_it(tmp_path: Path) -
     report = FilePublisher(out, CHAT_ID).publish(_docs("v1"), Selection(only="engine"))
     assert report.created == ["Example Club — Engine"]
     assert (out / "Example Club — Tyres.md").read_text("utf-8") == "the owner's own file"
+
+
+def test_a_pending_source_outside_the_selection_is_left_alone(store: Store) -> None:
+    fake = FakeOpenNotebook()
+    with serve(fake), OpenNotebookClient(URL) as client:
+        _first_run(client, store)
+        _break_second_embedding(fake, client, "stall")
+        _publisher(client, store, timeout=5).publish(_docs("v2"))
+        [pending] = [s for s in store.load_sources() if s.state == "pending"]
+        fake.jobs[pending.embed_command].statuses = ["completed"]
+        report = _publisher(client, store).publish(_docs("v2"), Selection(only="tyres"))
+        assert (report.adopted, report.cleaned) == (0, 0)
+        assert pending in store.load_sources()
+        assert pending.source_id in fake.sources

@@ -306,18 +306,19 @@ def test_timeout_keeps_the_source_pending_until_open_notebook_is_done(store: Sto
         fake.job_statuses = ["completed"]
         report = _publisher(client, store).publish([_doc("Engine")])
         assert report.created == ["Example Club — Engine"]
-        assert report.removed == 0
+        assert (report.cleaned, report.adopted) == (0, 0)
         assert report.warnings == [
             f"source {second.source_id} of 'Engine' from an interrupted run may still be "
-            "being embedded (job running); it stays pending, and a later run deletes it "
-            "once that is over"
+            "being embedded (job running); it stays pending until a later run finds that "
+            "over"
         ]
         assert second.source_id in fake.sources
         assert sorted(s.state for s in store.load_sources()) == ["live", "pending"]
 
         fake.jobs[second.embed_command].statuses = ["completed"]
         again = _publisher(client, store).publish([_doc("Engine")])
-    assert (again.removed, again.unchanged) == (1, ["Example Club — Engine"])
+    # Its job finished with the current text: taken, not embedded once more.
+    assert (again.adopted, again.cleaned, again.unchanged) == (1, 0, ["Example Club — Engine"])
     [live] = store.load_sources()
     assert live.state == "live"
     assert list(fake.sources) == [live.source_id]
@@ -369,13 +370,13 @@ def test_pending_source_whose_job_open_notebook_forgot(store: Store) -> None:
     _pending(store, "source:already-gone", notebook_id, "command:forgotten-3")
     with serve(fake), OpenNotebookClient(URL) as client:
         report = _publisher(client, store).publish([_doc("Engine")])
-    assert report.removed == 2  # the embedded one and the one already gone
+    assert report.cleaned == 2  # the embedded one (other text) and the one already gone
     assert embedded in fake.deleted
     assert unembedded in fake.sources  # its job may not have written yet
     assert report.warnings == [
         f"source {unembedded} of 'Engine' from an interrupted run may still be being "
         "embedded (open-notebook no longer knows its job, and it has no chunks yet); it "
-        "stays pending, and a later run deletes it once that is over"
+        "stays pending until a later run finds that over"
     ]
     assert sorted((s.source_id == unembedded, s.state) for s in store.load_sources()) == [
         (False, "live"),

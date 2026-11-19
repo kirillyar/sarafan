@@ -91,6 +91,7 @@ from sarafan.publish import (
     FilePublisher,
     OpenNotebookPublisher,
     Publisher,
+    PublishReport,
     Selection,
     Waiter,
     run_notebook_check,
@@ -542,8 +543,9 @@ def publish(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
 
     Only changed documents are published again; sources of documents that no
     longer exist are deleted, but only sources sarafan created itself, and
-    only by a run that leaves nothing selected unpublished. If embedding
-    fails or stalls (a quota, say), the run stops and the next one continues.
+    only by a run after which every current document is published. If
+    embedding fails or stalls (a quota, say), the run stops and the next one
+    continues.
     The password, if open-notebook has one, comes from OPEN_NOTEBOOK_PASSWORD.
     """
     workspace = _open(export)
@@ -580,6 +582,12 @@ def publish(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
     for warning in report.warnings:
         typer.echo(f"warning: {warning}", err=True)
     target = str(to_dir) if to_dir is not None else f"notebook {config.notebook!r} at {url}"
+    _echo_publish_report(report, target, only=only, limit=limit)
+
+
+def _echo_publish_report(
+    report: PublishReport, target: str, *, only: str | None, limit: int | None
+) -> None:
     done = len(report.created) + len(report.replaced)
     typer.echo(
         f"published to {target}: {len(report.created)} new, {len(report.replaced)} changed, "
@@ -593,13 +601,20 @@ def publish(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
         typer.echo(f"left as they are: {report.outside} documents outside --only {only!r}")
     if report.held:
         typer.echo(
-            f"kept for now: {len(report.held)} documents that no longer exist; a run that "
-            "publishes everything selected removes them"
+            f"kept for now: {len(report.held)} documents that no longer exist; the first run "
+            "after which every current document is published removes them"
+        )
+    if report.cleaned or report.adopted:
+        typer.echo(
+            f"unfinished sources of earlier runs: {report.cleaned} deleted, "
+            f"{report.adopted} found fully embedded and kept"
         )
     if report.stopped:
         raise _fail(
-            f"stopped: {report.stopped}. Published {done} documents, {len(report.left)} left; "
-            "an embedding quota or rate limit may be used up: run the same command again later"
+            f"stopped: {report.stopped}. Published {done} documents, {len(report.left)} left. "
+            "If the embedding provider has a quota or rate limit, it may be used up: run the "
+            "same command again later. A slow embedding needs a larger --timeout; a document "
+            "that fails every time can be passed by with --only."
         )
     if report.left:
         typer.echo(
