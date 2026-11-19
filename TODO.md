@@ -299,38 +299,33 @@ Part B, after publishing:
 - [x] MIT license file.
 - [ ] Optional, last: a short terminal recording of the demo.
 
-### 15. Card deduplication
+### 15. Card deduplication (experimental)
 
-Moved ahead of the full upload: the owner's embedding quota makes the card
-count the cost of publishing.
+State: built, measured, kept as an experimental feature outside the
+standard pipeline. On a real topic of 1,956 cards, portions of 400 and 100
+gave 9% and 15% fewer cards and shared 90 of 329 and 476 merged pairs: the
+merge step is strict, but the grouping finds different repeats each time.
+The owner judged the saving not worth the cost.
 
-- [x] `sarafan dedup`, a stage between `cards` and `publish`, finds cards
-  saying the same thing (the same question asked again months later, the
-  same report told twice) and merges each group into one card:
-  confirmations and objections add up, the period covers all of them, every
-  message id is kept, a later contradicting answer turns the card into
-  `disputed`. Sources list every merged card's question, newest first, as
-  links while the card fits one chunk, then as numbers, then `+N more`.
-- [x] Grouping inside one topic by the model, not by lexical similarity:
-  portions of `[dedup] portion_size` cards (400), one request per pair of
-  portions; joined groups no answer held whole, or above eight cards, are
-  grouped again. One request per group confirms it and writes the merged
-  card. The originals stay in the database; `dedup --reset` undoes the
-  merges (schema v12, new tables only).
-- [x] `publish` uses merged cards where they are current and refuses while
-  some topic's are stale (`--partial` publishes those unmerged).
-- [x] Run controls as in `cards` (cache, `--dry-run`, `--budget`,
-  concurrency, resume, `--sample N` to `.sarafan/dedup_sample.txt`), and
-  `--compare A,B --topic T`: counts of what two portion sizes find on one
-  topic.
-- [x] Public eval: planted repeats and near misses; repeats merged, wrong
-  merges, near misses merged, contradictions disputed, cards before and
-  after; recorded three times, CI replays one (`evals/dedup_results.json`).
-- [ ] Chat B: `dedup --compare 400,100` on a large topic to choose the
-  default portion size, then the full run; groups, cards merged, and cards
-  before and after per topic (numbers only) for the decision record.
-- [ ] Measured before and after on the private eval set (found answers);
-  recorded in `docs/decisions.md`.
+- [x] `sarafan dedup` merges cards saying the same thing within a topic:
+  the model groups the questions (portions of `[dedup] portion_size`, a
+  request per pair of portions, joined groups rechecked), one request per
+  group confirms it and writes the merged card. Counts add up, the period
+  covers all, every message id is kept, a later contradicting answer makes
+  it `disputed`. Originals stay stored; `dedup --reset [--topic T]` undoes
+  the merges (schema v12, v13).
+- [x] Run controls as in `cards`, `--topic T`, `--sample N` (naming the
+  cards each group left apart), the merge step's verdicts in numbers, and
+  `--compare A,B --topic T`.
+- [x] `publish` ignores dedup results unless `use_dedup = true`; with it,
+  merged cards where current, refusal while stale (`--partial`). `stats`
+  shows dedup numbers when there are results.
+- [x] Public eval: planted repeats and near misses, recorded three times,
+  replayed in CI (`evals/dedup_results.json`).
+- Open idea: candidates from embeddings (nearest neighbours within a
+  topic, judged by the existing merge step) instead of model grouping:
+  deterministic, about $0.02 of embeddings for 23,000 cards, but it needs
+  an embedding endpoint.
 
 ## Out of scope for v1
 

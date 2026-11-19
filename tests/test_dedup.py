@@ -450,6 +450,17 @@ def test_verdicts_of_the_merge_step(store: Store) -> None:
     assert v.merged_pairs == {frozenset({10, 30})}
 
 
+def test_the_sample_names_the_cards_left_apart(store: Store, tmp_path: Path) -> None:
+    run, _ = _run(store, SplittingProvider(keep_tag="filter"), sample=2)
+    path = tmp_path / "sample.txt"
+    write_sample(path, run)
+    blocks = path.read_text("utf-8").split("\n\n")
+    oil = next(b for b in blocks if "#oil" in b)
+    filters = next(b for b in blocks if "#filter" in b)
+    assert oil.endswith("\nleft apart: 60")  # 10 and 30 merged
+    assert filters.rstrip().endswith("\nleft apart: 20, 50")  # kept apart
+
+
 def test_one_topic_is_run_alone_and_the_others_are_left_as_they_are(store: Store) -> None:
     _run(store, DedupProvider())
     before = store.load_dedup()["Tyres"]
@@ -698,13 +709,9 @@ def test_dedup_command_and_publishing(
     assert "no cards; run `sarafan cards` first" in nothing.output
     assert runner.invoke(app, ["cards", export]).exit_code == 0
     plain = runner.invoke(app, ["publish", export, "--to-dir", out])
-    assert plain.exit_code == 0, plain.output
-    assert "`sarafan dedup` has not run" in plain.stderr
+    assert (plain.exit_code, plain.stderr) == (0, "")
     assert "documents: 1 from 5 cards" in plain.output
-
-    dry = runner.invoke(app, ["dedup", export, "--dry-run"])
-    assert dry.exit_code == 0, dry.output
-    assert "estimated cost: $" in dry.output
+    assert "estimated cost: $" in runner.invoke(app, ["dedup", export, "--dry-run"]).output
 
     sample = runner.invoke(app, ["dedup", export, "--sample", "1"])
     assert sample.exit_code == 0, sample.output
@@ -716,6 +723,11 @@ def test_dedup_command_and_publishing(
     ):
         assert line in sample.output
     assert (workspace.state_dir / "dedup_sample.txt").read_text("utf-8").startswith("=== Engine")
+    # Without the opt-in, publish ignores dedup results, stale or not.
+    ignored = runner.invoke(app, ["publish", export, "--to-dir", out])
+    assert (ignored.exit_code, "documents: 1 from 5 cards" in ignored.output) == (0, True)
+    assert "dedup results are not used (use_dedup = false" in ignored.stderr
+    _use_dedup(workspace)
     stale = runner.invoke(app, ["publish", export, "--to-dir", out])
     assert stale.exit_code == 1
     assert "unfinished or out of date for 1 of 1 topics (Engine)" in stale.output
@@ -746,6 +758,11 @@ def test_dedup_command_and_publishing(
     assert "publish uses the original cards until" in everything.output
     plain = runner.invoke(app, ["publish", export, "--to-dir", out])
     assert "`sarafan dedup` has not run" in plain.stderr
+
+
+def _use_dedup(workspace: Any) -> None:
+    path = workspace.export.parent / "sarafan.toml"
+    write_config(path, load_config(path).model_copy(update={"use_dedup": True}))
 
 
 class TwoTopicProvider(ChatProvider):
@@ -848,6 +865,7 @@ def test_publish_warns_about_failed_and_held_back_merges(
     export = str(workspace.export)
     runner = CliRunner()
     assert runner.invoke(app, ["cards", export]).exit_code == 0
+    _use_dedup(workspace)
     run = runner.invoke(app, ["dedup", export])
     assert run.exit_code == 0, run.output
     assert "largest joined group grouped again in one request: 2 cards" in run.output

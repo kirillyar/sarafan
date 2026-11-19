@@ -197,7 +197,8 @@ def test_dedup_settings_round_trip(tmp_path: Path) -> None:
     path = tmp_path / "sarafan.toml"
     write_config(path, _config())
     assert "\n[dedup]\n" in path.read_text("utf-8")
-    smaller = _config(dedup={"portion_size": 100})
+    assert "\nuse_dedup = false\n" in path.read_text("utf-8")  # experimental, off
+    smaller = _config(dedup={"portion_size": 100}, use_dedup=True)
     write_config(path, smaller)
     assert load_config(path) == smaller
 

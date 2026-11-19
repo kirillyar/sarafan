@@ -468,7 +468,7 @@ def test_publish_command_to_files(
     out = tmp_path / "docs"
     result = CliRunner().invoke(app, ["publish", str(export), "--to-dir", str(out)])
     assert result.exit_code == 0, result.output
-    assert "documents: 5 from 74 cards" in result.output
+    assert "documents: 5 from 88 cards" in result.output
     assert "5 new, 0 changed, 0 unchanged, 0 removed" in result.output
     files = sorted(p.name for p in out.glob("*.md"))
     assert len(files) == 5
@@ -679,7 +679,7 @@ def test_publish_and_stats_list_cards_mentioning_a_participant(
     assert card_id in result.output
     assert "left out; set publish_mentions = true" in result.output
     left_out = int(result.output.split("documents: ")[1].split(" from ")[1].split()[0])
-    assert left_out < 74
+    assert left_out < 88
     stats = CliRunner().invoke(app, ["stats", str(export)])
     assert "  current cards: 88, mentioning a participant: " in stats.output
     assert "mentioning a participant: 0" not in stats.output
@@ -692,7 +692,7 @@ def test_publish_and_stats_list_cards_mentioning_a_participant(
     )
     allowed = CliRunner().invoke(app, ["publish", str(export), *to_dir])
     assert "published (publish_mentions = true)" in allowed.output
-    assert "documents: 5 from 74 cards" in allowed.output
+    assert "documents: 5 from 88 cards" in allowed.output
 
 
 def test_publish_names_the_people_of_each_card(synthetic: Path, tmp_path: Path) -> None:
@@ -706,7 +706,7 @@ def test_publish_names_the_people_of_each_card(synthetic: Path, tmp_path: Path) 
     out = tmp_path / "docs"
     result = CliRunner().invoke(app, ["publish", str(export), "--to-dir", str(out)])
     assert result.exit_code == 0, result.output
-    assert "documents: 5 from 74 cards" in result.output
+    assert "documents: 5 from 88 cards" in result.output
     with Store.open(export.parent / ".sarafan" / "state.sqlite", 1000000001) as store:
         names = {p.name or "deleted account" for p in store.load_pseudonyms()}
     lines = [
@@ -718,12 +718,10 @@ def test_publish_names_the_people_of_each_card(synthetic: Path, tmp_path: Path) 
     counter = chunk_counter()
     assert f"(tokens counted {counter.name})" in result.output
     if counter.exact:
-        assert len(lines) == 74  # the synthetic cards are small: every one has room
+        assert len(lines) == 88  # the synthetic cards are small: every one has room
     else:  # the bound leaves the line out of the cards it cannot prove fit
-        assert 0 < len(lines) < 74
-    marked = [line.count(" (asked, ") + line.count(" (reported, ") for line in lines]
-    assert min(marked) >= 1
-    assert max(marked) > 1  # a merged card names who asked each of its cards
+        assert 0 < len(lines) < 88
+    assert all(line.count(" (asked, ") + line.count(" (reported, ") == 1 for line in lines)
     missing = [line for line in lines if not any(f"{name} (" in line for name in names)]
     assert not missing, (missing[:3], sorted(names)[:10])
 
@@ -793,7 +791,7 @@ def test_publish_refuses_a_mixed_state_unless_partial(synthetic: Path, tmp_path:
     export = _copy_chat(synthetic, tmp_path)
     to_dir = ["--to-dir", str(tmp_path / "d")]
     full = CliRunner().invoke(app, ["publish", str(export), *to_dir])
-    assert "documents: 5 from 74 cards" in full.output
+    assert "documents: 5 from 88 cards" in full.output
     # Three windows out of date (as after a `cards` run that stopped early).
     with Store.open(export.parent / ".sarafan" / "state.sqlite", 1000000001) as store:
         store.conn.execute(
@@ -811,4 +809,28 @@ def test_publish_refuses_a_mixed_state_unless_partial(synthetic: Path, tmp_path:
     assert partial.exit_code == 0, partial.output
     assert "warning: 3 of 31 windows have no current cards; publishing the rest" in (partial.output)
     published = int(partial.output.split(" from ")[1].split()[0])
-    assert 0 < published < 88  # merged where current, the rest as they are
+    assert 0 < published < 88
+
+
+def test_publish_uses_merged_cards_only_when_asked_to(synthetic: Path, tmp_path: Path) -> None:
+    """The eval chat has dedup results; publish ignores them unless use_dedup is on."""
+    export = _copy_chat(synthetic, tmp_path)
+    to_dir = ["--to-dir", str(tmp_path / "d")]
+    plain = CliRunner().invoke(app, ["publish", str(export), *to_dir])
+    assert "documents: 5 from 88 cards" in plain.output
+    assert "dedup results are not used (use_dedup = false in sarafan.toml)" in plain.stderr
+    stats = CliRunner().invoke(app, ["stats", str(export)]).output
+    assert "dedup (experimental), not used (use_dedup = false)" in stats
+    assert "  merged cards: 13 in place of 27; cards 88 -> 74" in stats
+    config = export.parent / "sarafan.toml"
+    assert "use_dedup = false" in config.read_text("utf-8")
+    config.write_text(
+        config.read_text("utf-8").replace("use_dedup = false", "use_dedup = true"), "utf-8"
+    )
+    merged = CliRunner().invoke(app, ["publish", str(export), *to_dir])
+    assert merged.exit_code == 0, merged.output
+    assert "dedup: 13 merged cards in place of 27" in merged.output
+    assert "documents: 5 from 74 cards" in merged.output
+    assert "dedup (experimental), used by publish" in (
+        CliRunner().invoke(app, ["stats", str(export)]).output
+    )

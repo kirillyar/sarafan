@@ -159,6 +159,9 @@ class ChatConfig(BaseModel):
     publish_mentions: bool = False
     # Name the people whose messages a card relies on (local names, at publish time).
     publish_authors: bool = False
+    # Experimental: publish merged cards from `sarafan dedup` in place of the
+    # cards they were merged from. Off: dedup results are ignored.
+    use_dedup: bool = False
     llm: LLMSettings = Field(default_factory=LLMSettings)
     publish: PublishSettings = Field(default_factory=PublishSettings)
     dedup: DedupSettings = Field(default_factory=DedupSettings)
@@ -290,9 +293,11 @@ def _publish_table(publish: PublishSettings) -> tomlkit.items.Table:
 
 def _dedup_table(dedup: DedupSettings) -> tomlkit.items.Table:
     table = tomlkit.table()
-    table.add(tomlkit.comment("Cards per portion when `sarafan dedup` groups a topic: a topic"))
-    table.add(tomlkit.comment("of up to two portions is one request, a larger one a request per"))
-    table.add(tomlkit.comment("pair of portions."))
+    table.add(tomlkit.comment("Experimental (`sarafan dedup`). Cards per portion when a topic is"))
+    table.add(
+        tomlkit.comment("grouped: a topic of up to two portions is one request, a larger one")
+    )
+    table.add(tomlkit.comment("a request per pair of portions."))
     table.add("portion_size", dedup.portion_size)
     return table
 
@@ -322,6 +327,11 @@ def _add_document_settings(doc: tomlkit.TOMLDocument, config: ChatConfig) -> Non
     doc.add(tomlkit.comment("their messages. Off by default: documents may be embedded or stored"))
     doc.add(tomlkit.comment("by third-party services."))
     doc.add("publish_authors", config.publish_authors)
+    doc.add(
+        tomlkit.comment("Experimental: publish the merged cards of `sarafan dedup` in place of")
+    )
+    doc.add(tomlkit.comment("the cards they came from. Off: dedup results are ignored."))
+    doc.add("use_dedup", config.use_dedup)
 
 
 def _llm_table(llm: LLMSettings) -> tomlkit.items.Table:

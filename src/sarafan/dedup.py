@@ -1,4 +1,8 @@
-"""`sarafan dedup`: merge cards that say the same thing into one card.
+"""`sarafan dedup` (experimental): merge cards that say the same thing into one card.
+
+Not part of the standard pipeline: `publish` uses merged cards only with
+`use_dedup = true`. On a real topic of 1,956 cards it saved 9-15% of the
+cards, which the owner judged not worth the cost.
 
 Works inside one topic at a time, in two steps:
 
@@ -1125,5 +1129,9 @@ def write_sample(path: Path, run: DedupRun) -> None:
         for card, tokens in group.cards:
             sources = ", ".join(str(i) for i in card.merged_from)
             lines.append(f"* [{tokens} tokens, from {sources}] {card_text(card)}")
+        if group.status in {"merged", "kept"}:
+            taken = {i for card, _ in group.cards for i in card.merged_from}
+            apart = [str(card.anchor_id) for card in cards if card.anchor_id not in taken]
+            lines.append(f"left apart: {', '.join(apart) or 'none'}")
         blocks.append("\n".join(lines))
     path.write_text("\n\n".join(blocks) + "\n", encoding="utf-8")

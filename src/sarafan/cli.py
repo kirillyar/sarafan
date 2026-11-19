@@ -739,7 +739,16 @@ def _documents(store: Store, workspace: Workspace, *, partial: bool) -> Document
 
 
 def _deduplicated(store: Store, config: ChatConfig, cards: list[Card], *, partial: bool) -> Applied:
-    """Merged cards in place of their originals where `sarafan dedup` results are current."""
+    """Merged cards in place of their originals where `sarafan dedup` results are current.
+
+    Only with `use_dedup = true` (experimental); otherwise the cards as they are.
+    """
+    if not config.use_dedup:
+        if store.load_dedup():
+            typer.echo(
+                "note: dedup results are not used (use_dedup = false in sarafan.toml)", err=True
+            )
+        return Applied(cards=cards, ran=False)
     client = make_client(store, config.llm, stage="publish", provider=offline_provider(config.llm))
     pattern = None if config.publish_mentions else participant_pattern(store.load_pseudonyms())
     applied = apply_dedup(
@@ -827,7 +836,10 @@ def dedup(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
     budget: Budget = None,
     replay: Replay = None,
 ) -> None:
-    """Merge cards that say the same thing (a question asked again) into one card.
+    """Experimental: merge cards that say the same thing (a question asked again) into one.
+
+    Not part of the standard pipeline: `publish` uses the merged cards only
+    with `use_dedup = true` in sarafan.toml.
 
     Works inside each topic: the model groups the cards asking the same
     question, then writes one card per group. Original cards stay stored;
@@ -1050,6 +1062,7 @@ def stats(export: ExportPath) -> None:
         _echo_window_totals(store)
         _echo_card_totals(store, workspace.config.unit)
         _echo_mentions(store, workspace.config)
+        _echo_dedup_totals(store, workspace.config)
         _echo_llm_totals(store)
 
 
@@ -1093,6 +1106,29 @@ def _echo_mentions(store: Store, config: ChatConfig) -> None:
     typer.echo(f"  current cards: {len(cards)}, mentioning a participant: {len(mentioning)}")
     if mentioning:
         typer.echo(f"    {', '.join(mentioning)}")
+
+
+def _echo_dedup_totals(store: Store, config: ChatConfig) -> None:
+    """Only when `sarafan dedup` (experimental) left results."""
+    stored = store.load_dedup()
+    if not stored:
+        return
+    try:
+        cards = _current_cards(store, config)[0]
+    except SarafanError:  # no units built
+        cards = []
+    client = make_client(store, config.llm, stage="stats", provider=offline_provider(config.llm))
+    applied = apply_dedup(cards, stored, dedup_request_hash(client, config))
+    used = "used by publish" if config.use_dedup else "not used (use_dedup = false)"
+    typer.echo(f"dedup (experimental), {used}")
+    typer.echo(
+        f"  topics with results: {len(stored)}, missing or out of date: {len(applied.stale)}, "
+        f"undone: {len(applied.reset)}, groups failing: {applied.failed}"
+    )
+    typer.echo(
+        f"  merged cards: {applied.merged} in place of {applied.replaced}; "
+        f"cards {len(cards)} -> {len(applied.cards)}"
+    )
 
 
 def _echo_window_totals(store: Store) -> None:
