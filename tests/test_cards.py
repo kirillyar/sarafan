@@ -150,23 +150,44 @@ def test_invalid_drafts_are_rejected(changes: dict[str, Any], kind: str) -> None
 
 
 @pytest.mark.parametrize(
-    "tail",
-    ["Most use 5W-30.}],", "Most use 5W-30.}", "Most use 5W-30.]", 'Most use 5W-30.",', "x }\n"],
+    ("text", "tail"),
+    [
+        ("Most use 5W-30.}],", "}],"),
+        ("Most use 5W-30.}", "}"),
+        ("Most use 5W-30.]", "]"),
+        ('Called "the Roadster"}', '"}'),
+        ("Most use 5W-30}],", "}],"),
+        ('Most use 5W-30"},', '"},'),
+        ('Most use 5W-30"],', '"],'),
+        ('Most use 5W-30",', '",'),
+        ("Most use 5W-30.} \n", "} \n"),
+    ],
 )
-def test_json_left_over_at_the_end_of_a_field_is_sent_back(tail: str) -> None:
+def test_json_left_over_at_the_end_of_a_field_is_sent_back(text: str, tail: str) -> None:
     data = draft().model_dump()
     with pytest.raises(ValidationError) as caught:
-        CardDraft.model_validate(data | {"dispute": tail}, context={})
-    assert caught.value.errors()[0]["type"] == "card_json_tail"
+        CardDraft.model_validate(data | {"dispute": text, "consensus": "disputed"}, context={})
+    error = caught.value.errors()[0]
+    assert error["type"] == "card_json_tail"
+    # The retry message names what to drop.
+    assert f'dispute ends with "{tail.strip()}", JSON punctuation' in error["msg"]
     # A cached answer read back (no context) is not judged again.
-    assert CardDraft.model_validate(data | {"answer": tail}).answer == tail
+    assert CardDraft.model_validate(data | {"answer": text}).answer == text
 
 
 @pytest.mark.parametrize(
-    "text", ["Most use 5W-30 (or 0W-20).", 'Called "the Roadster".', "Codes P0300, P0301."]
+    "text",
+    [
+        "Most use 5W-30 (or 0W-20).",
+        'Called "the Roadster".',
+        "Codes P0300, P0301.",
+        "Engines [1.6]",
+        "Part number {A-12}",
+        "Only for the 1.6 engine [2019-2021]",
+    ],
 )
 def test_ordinary_endings_pass_the_json_check(text: str) -> None:
-    data = draft().model_dump() | {"answer": text}
+    data = draft().model_dump() | {"answer": text, "conditions": text}
     assert CardDraft.model_validate(data, context={}).answer == text
 
 

@@ -40,9 +40,11 @@ OUTPUT_TOKENS = 8000
 SAMPLE_FILE_NAME = "cards_sample.txt"
 
 _PSEUDONYM = re.compile(r"\buser_\d+\b")
-# A closing brace or bracket, or a closing quote with a comma, at the end of a
-# text field, with whatever JSON punctuation follows it.
-_JSON_TAIL = re.compile(r'(?:[}\]]|",)[\s,"\]}]*$')
+# JSON residue at the end of a text field: a closing brace or bracket right
+# after sentence punctuation or a quote (`.}],`), or a run of JSON punctuation
+# such as `}],`, `"}`, `"],` or `",`. A field that ends with a bracket of its
+# own, such as `engines [1.6]`, is no residue.
+_JSON_TAIL = re.compile(r'(?:(?<=[.!?…"»])[}\]]|[}\]]\s*[,}\]]|"\s*[,}\]])[\s,"}\]]*$')
 TEXT_FIELDS = ("question", "answer", "conditions", "dispute")
 # A text field is checked for its language only from this many letters on:
 # short fields are often a brand name or a code in Latin script.
@@ -122,7 +124,7 @@ def check_json_tail(texts: Mapping[str, str], context: Mapping[str, object] | No
         if tail:
             raise PydanticCustomError(
                 "card_json_tail",
-                "{name} ends with {tail!r}, JSON punctuation left over from the answer; "
+                '{name} ends with "{tail}", JSON punctuation left over from the answer; '
                 "end the field with its last sentence",
                 {"name": name, "tail": tail[0]},
             )
