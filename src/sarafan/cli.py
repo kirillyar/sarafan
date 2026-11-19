@@ -28,6 +28,7 @@ from sarafan.cards import SAMPLE_FILE_NAME as CARDS_SAMPLE_FILE
 from sarafan.cards import write_sample as write_cards_sample
 from sarafan.config import ChatConfig, LLMSettings
 from sarafan.documents import (
+    Author,
     Documents,
     build_documents,
     mentions_participant,
@@ -597,11 +598,19 @@ def _documents(store: Store, workspace: Workspace, *, partial: bool) -> Document
             "include them",
             err=True,
         )
+    pseudonyms = store.load_pseudonyms()
+    authors = None
+    if config.publish_authors:
+        names = {p.key: p.name for p in pseudonyms}
+        authors = {
+            m.message_id: Author(m.from_id, names.get(m.from_id)) for m in store.load_messages()
+        }
     built = build_documents(
         cards,
         config,
         generated_at=dt.datetime.now(dt.UTC),
-        pseudonyms=store.load_pseudonyms(),
+        pseudonyms=pseudonyms,
+        authors=authors,
     )
     if not built.documents:
         raise SarafanError("no cards to publish; run `sarafan cards` first")

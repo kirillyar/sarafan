@@ -9,7 +9,7 @@ open-notebook splits markdown at every `#`, `##` and `###` heading and
 keeps sections under 400 tokens whole (see `docs/open-notebook-api.md`), so
 each card is exactly one `##` block: no body line may start like a heading,
 and each card repeats the chat name and topic, since the document title
-reaches only the first chunk. Source links are built from the cards'
+reaches no chunk. Source links are built from the cards'
 message ids and the current link template, not taken from extraction time.
 
 What open-notebook gets has no preamble: it starts with the first card, so
@@ -21,7 +21,7 @@ import datetime as dt
 import hashlib
 import json
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from sarafan.cards import CARD_TOKEN_LIMIT
@@ -46,6 +46,9 @@ _PSEUDONYM = re.compile(r"\buser_\d+\b")
 # which it stops splitting at headings: both after any leading whitespace.
 _HEADING_LIKE = re.compile(r"^(\s*)(#{1,6}(?=\s|$)|```|~~~)")
 _WORD = re.compile(r"\w+")
+# Characters that would end or restyle the text of a markdown link.
+_LINK_TEXT = re.compile(r"([\\`*_\[\]<>])")
+_ROLE = {"qa": "asked", "experience": "reported"}
 _CONSENSUS = {"agreed": "Agreed", "disputed": "Disputed", "single": "Single report"}
 
 
@@ -58,6 +61,14 @@ class Document:
     upload: str  # the cards alone, as uploaded to open-notebook
     content_hash: str  # of both, without the generation time
     cards: int
+
+
+@dataclass(frozen=True)
+class Author:
+    """Who wrote a message: a person key (`user123`) and the local display name."""
+
+    key: str
+    name: str | None
 
 
 @dataclass
@@ -100,9 +111,15 @@ def build_documents(
     *,
     generated_at: dt.datetime,
     pseudonyms: Iterable[Pseudonym] = (),
+    authors: Mapping[int, Author] | None = None,
 ) -> Documents:
     """`pseudonyms`: the chat's people; cards mentioning them are listed in
-    `mentioning` and left out unless `publish_mentions` is set."""
+    `mentioning` and left out unless `publish_mentions` is set. `authors`
+    (message id -> author) names the people of every card when
+    `publish_authors` is set."""
+    if config.publish_authors and authors is None:
+        raise ValueError("publish_authors needs the authors of the messages")
+    people = authors if config.publish_authors else None
     result = Documents()
     pattern = participant_pattern(pseudonyms)
     titles = {t.title for t in config.topics}
@@ -135,7 +152,7 @@ def build_documents(
                     f"and {topic!r}); rename the Misc title or a topic in sarafan.toml"
                 )
             seen[key.casefold()] = topic
-            document, over = _document(key, topic, part, config, generated_at)
+            document, over = _document(key, topic, part, config, generated_at, people)
             result.documents.append(document)
             result.over_limit += over
     return result
@@ -154,12 +171,17 @@ def _split_by_year(topic: str, cards: list[Card], limit: int) -> list[tuple[str,
     return [(f"{topic} ({year})", years[year]) for year in sorted(years, reverse=True)]
 
 
-def _document(
-    key: str, topic: str, cards: list[Card], config: ChatConfig, generated_at: dt.datetime
+def _document(  # noqa: PLR0913, PLR0917 - one document and what it is built from
+    key: str,
+    topic: str,
+    cards: list[Card],
+    config: ChatConfig,
+    generated_at: dt.datetime,
+    authors: Mapping[int, Author] | None,
 ) -> tuple[Document, int]:
     chat = config.chat.name
     title = f"{chat} — {key}"
-    blocks = [card_block(card, config, topic) for card in order_cards(cards)]
+    blocks = [card_block(card, config, topic, authors) for card in order_cards(cards)]
     period = (
         f"{min(c.date_from for c in cards).isoformat()} — "
         f"{max(c.date_to for c in cards).isoformat()}"
@@ -190,11 +212,14 @@ def _yaml_string(value: str) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
-def card_block(card: Card, config: ChatConfig, topic: str) -> str:
+def card_block(
+    card: Card, config: ChatConfig, topic: str, authors: Mapping[int, Author] | None = None
+) -> str:
     """One card as one `##` section.
 
     `topic` is the document's topic; in the Misc document a card names its
-    own topic when it has one.
+    own topic when it has one. With `authors`, a last line names the people
+    whose messages the card relies on.
     """
     label = card.topic if card.topic not in {OTHER_TOPIC, topic} else topic
     lines = [
@@ -218,7 +243,30 @@ def card_block(card: Card, config: ChatConfig, topic: str) -> str:
         f"objections: {card.objections}. {period}.",
         f"Sources: {links}",
     ]
+    if authors is not None:
+        lines.append(people_line(card, config, authors))
     return "\n".join(lines)
+
+
+def people_line(card: Card, config: ChatConfig, authors: Mapping[int, Author]) -> str:
+    """`People: ` and each person once, linked to their first message in the card.
+
+    The author of the anchor (who asked, or reported) comes first and is
+    marked as such; the others follow in the order of their first message.
+    """
+    first: dict[str, tuple[int, Author]] = {}
+    for message_id in [card.anchor_id, *card.message_ids]:
+        author = authors.get(message_id)
+        if author is not None and author.key not in first:
+            first[author.key] = (message_id, author)
+    people = []
+    for message_id, author in first.values():
+        name = _LINK_TEXT.sub(r"\\\1", _one_line(author.name or "") or "deleted account")
+        person = f"[{name}]({config.chat.message_link(message_id)})"
+        if message_id == card.anchor_id:
+            person += f" ({_ROLE[card.kind]})"
+        people.append(person)
+    return "People: " + (", ".join(people) or "unknown")
 
 
 def _sentence(text: str) -> str:

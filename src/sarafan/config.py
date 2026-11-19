@@ -126,6 +126,8 @@ class ChatConfig(BaseModel):
     topic_max_cards: int = Field(default=DEFAULT_TOPIC_MAX_CARDS, ge=1)
     # Publish cards whose text mentions a known participant (left out by default).
     publish_mentions: bool = False
+    # Name the people whose messages a card relies on (local names, at publish time).
+    publish_authors: bool = False
     llm: LLMSettings = Field(default_factory=LLMSettings)
 
     @model_validator(mode="after")
@@ -238,6 +240,10 @@ def _add_document_settings(doc: tomlkit.TOMLDocument, config: ChatConfig) -> Non
     doc.add(tomlkit.comment("Cards mentioning a known participant (a username, or a display name"))
     doc.add(tomlkit.comment("of two or more words) are left out of documents unless this is true."))
     doc.add("publish_mentions", config.publish_mentions)
+    doc.add(tomlkit.comment("Add to every card a line naming the people it relies on, linked to"))
+    doc.add(tomlkit.comment("their messages. Off by default: documents may be embedded or stored"))
+    doc.add(tomlkit.comment("by third-party services."))
+    doc.add("publish_authors", config.publish_authors)
 
 
 def _llm_table(llm: LLMSettings) -> tomlkit.items.Table:

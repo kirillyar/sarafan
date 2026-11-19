@@ -637,6 +637,32 @@ def test_publish_and_stats_list_cards_mentioning_a_participant(
     assert "documents: 5 from 73 cards" in allowed.output
 
 
+def test_publish_names_the_people_of_each_card(synthetic: Path, tmp_path: Path) -> None:
+    export = _copy_chat(synthetic, tmp_path)
+    config = export.parent / "sarafan.toml"
+    assert "publish_authors = false" in config.read_text("utf-8")
+    config.write_text(
+        config.read_text("utf-8").replace("publish_authors = false", "publish_authors = true"),
+        "utf-8",
+    )
+    out = tmp_path / "docs"
+    result = CliRunner().invoke(app, ["publish", str(export), "--to-dir", str(out)])
+    assert result.exit_code == 0, result.output
+    assert "documents: 5 from 73 cards" in result.output
+    with Store.open(export.parent / ".sarafan" / "state.sqlite", 1000000001) as store:
+        names = {p.name or "deleted account" for p in store.load_pseudonyms()}
+    lines = [
+        line
+        for path in out.glob("*.md")
+        for line in path.read_text("utf-8").splitlines()
+        if line.startswith("People: ")
+    ]
+    assert len(lines) == 73
+    assert all(line.count(" (asked)") + line.count(" (reported)") == 1 for line in lines)
+    missing = [line for line in lines if not any(f"[{name}](" in line for name in names)]
+    assert not missing, (missing[:3], sorted(names)[:10])
+
+
 def test_publish_command_warns_about_failed_units(synthetic: Path, tmp_path: Path) -> None:
     export = _copy_chat(synthetic, tmp_path)
     with Store.open(export.parent / ".sarafan" / "state.sqlite", 1000000001) as store:
