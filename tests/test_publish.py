@@ -304,8 +304,13 @@ def test_timeout_keeps_the_source_pending_until_open_notebook_is_done(store: Sto
 
         # Its job still runs: deleting the source now would orphan the chunks.
         fake.job_statuses = ["completed"]
+        # Nor is the document uploaded once more while that upload may still land.
         report = _publisher(client, store).publish([_doc("Engine")])
-        assert report.created == ["Example Club — Engine"]
+        assert (report.created, report.left, report.waiting) == (
+            [],
+            ["Example Club — Engine"],
+            ["Engine"],
+        )
         assert (report.cleaned, report.adopted) == (0, 0)
         assert report.warnings == [
             f"source {second.source_id} of 'Engine' from an interrupted run may still be "
@@ -313,12 +318,17 @@ def test_timeout_keeps_the_source_pending_until_open_notebook_is_done(store: Sto
             "over"
         ]
         assert second.source_id in fake.sources
-        assert sorted(s.state for s in store.load_sources()) == ["live", "pending"]
+        assert [s.state for s in store.load_sources()] == ["pending"]
+        assert len(fake.jobs) == 1  # nothing embedded twice
 
         fake.jobs[second.embed_command].statuses = ["completed"]
+        fake.calls.clear()
         again = _publisher(client, store).publish([_doc("Engine")])
+        # The job is asked about once: a second ask could fail on its own.
+        assert sum(c.startswith("GET /commands/jobs/") for c in fake.calls) == 1
     # Its job finished with the current text: taken, not embedded once more.
     assert (again.adopted, again.cleaned, again.unchanged) == (1, 0, ["Example Club — Engine"])
+    assert len(fake.jobs) == 1
     [live] = store.load_sources()
     assert live.state == "live"
     assert list(fake.sources) == [live.source_id]

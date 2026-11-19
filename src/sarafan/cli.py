@@ -604,6 +604,11 @@ def _echo_publish_report(
             f"kept for now: {len(report.held)} documents that no longer exist; the first run "
             "after which every current document is published removes them"
         )
+    if report.waiting:
+        typer.echo(
+            f"still being embedded from an earlier run: {len(report.waiting)} documents, "
+            "not uploaded again; run the same command again later"
+        )
     if report.cleaned or report.adopted:
         typer.echo(
             f"unfinished sources of earlier runs: {report.cleaned} deleted, "

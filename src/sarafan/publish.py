@@ -27,7 +27,7 @@ from sarafan.config import DEFAULT_EMBED_TIMEOUT
 from sarafan.documents import Document
 from sarafan.errors import SarafanError
 from sarafan.models import PublishedSource
-from sarafan.opennotebook import Notebook, OpenNotebookClient, OpenNotebookError
+from sarafan.opennotebook import Job, Notebook, OpenNotebookClient, OpenNotebookError
 from sarafan.storage import Store
 
 DEFAULT_TIMEOUT = DEFAULT_EMBED_TIMEOUT
@@ -64,6 +64,9 @@ class PublishReport:
     # they turned out fully embedded with the current text.
     cleaned: int = 0
     adopted: int = 0
+    # Documents whose upload of an earlier run is still being embedded: not
+    # uploaded again (they are in `left` when they changed).
+    waiting: list[str] = field(default_factory=list)
     # Documents that no longer exist, kept while some current one is not published.
     held: list[str] = field(default_factory=list)
     stopped: str = ""  # why this run stopped uploading (embedding failed or stalled)
@@ -296,7 +299,7 @@ class OpenNotebookPublisher:
         changed = self._keep_unchanged(documents, selection, live, notebook, report)
         for document, existing in sorted(changed, key=lambda pair: publishing_order(pair[0])):
             published = len(report.created) + len(report.replaced)
-            if report.stopped or not selection.allows(published):
+            if report.stopped or document.key in report.waiting or not selection.allows(published):
                 report.left.append(document.title)
                 continue
             try:
@@ -382,51 +385,53 @@ class OpenNotebookPublisher:
         for source in self.store.load_sources():
             if source.state != "pending" or not selection.matches(prefix + source.document_key):
                 continue
-            busy = self._embedding_busy(source)
+            busy, job = self._embedding_busy(source)
+            fresh = (
+                current.get(source.document_key) == source.content_hash
+                and source.notebook_id == notebook.id
+            )
             if busy:
                 report.warnings.append(
                     f"source {source.source_id} of {source.document_key!r} from an interrupted "
                     f"run may still be being embedded ({busy}); it stays pending until a later "
                     "run finds that over"
                 )
-            elif (
-                current.get(source.document_key) == source.content_hash
-                and source.notebook_id == notebook.id
-                and self._embedded(source)
-            ):
+                if fresh:  # it may still become the document's source: no second upload
+                    report.waiting.append(source.document_key)
+            elif fresh and self._embedded(source, job):
                 self.store.save_source(source.model_copy(update={"state": "live"}))
                 report.adopted += 1
             else:
                 self._remove(source)
                 report.cleaned += 1
 
-    def _embedded(self, source: PublishedSource) -> bool:
-        """Whether the source's embedding job is known to have succeeded with chunks."""
+    def _embedded(self, source: PublishedSource, job: Job | None) -> bool:
+        """Whether the source's finished embedding job (`job`, None if open-notebook
+        forgot it) left chunks, without reporting a failure."""
         if not source.embed_command:
             return False
-        job = self.client.job(source.embed_command)
         if job is not None and (job.status != "completed" or job.success is not True):
             return False
         return bool(self.client.embedded_chunks(source.source_id))
 
-    def _embedding_busy(self, source: PublishedSource) -> str:
-        """Why the source's embedding job may still write chunks; "" if it cannot."""
+    def _embedding_busy(self, source: PublishedSource) -> tuple[str, Job | None]:
+        """Why the source's embedding job may still write chunks ("" if it cannot), and the job."""
         if not source.embed_command:
-            return ""  # embedding never started
+            return "", None  # embedding never started
         try:
             job = self.client.job(source.embed_command)
         except OpenNotebookError as exc:
             # A timeout or a restart says nothing about the job.
-            return f"job status unavailable: {exc}"
+            return f"job status unavailable: {exc}", None
         if job is not None:
-            return "" if job.status in _JOB_OVER else f"job {job.status}"
+            return ("" if job.status in _JOB_OVER else f"job {job.status}"), job
         # open-notebook no longer knows the job. Its chunks are written in one
         # bulk insert, so chunks on the source mean the job finished; a source
         # already gone has nothing left to delete.
         chunks = self.client.embedded_chunks(source.source_id)
         if chunks is None or chunks > 0:
-            return ""
-        return "open-notebook no longer knows its job, and it has no chunks yet"
+            return "", None
+        return "open-notebook no longer knows its job, and it has no chunks yet", None
 
     def _remove(self, source: PublishedSource) -> None:
         """Delete a source sarafan stored, then forget it (also if it was already gone)."""

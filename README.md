@@ -357,8 +357,9 @@ missing; several chats may share one).
   further document, keeps what is published, and says how many documents
   are done and left; run the same command later. This is how a quota or
   rate limit shows, whichever the provider. A source still being embedded
-  is left to open-notebook; a later run takes it if it ended up fully
-  embedded, and deletes it otherwise.
+  is left to open-notebook and its document is not uploaded again
+  meanwhile; a later run takes it if it ended up fully embedded, and deletes
+  it otherwise.
 - `publish` refuses while some windows have no cards for the current topics
   and model (`--partial` publishes anyway): a partial set would shrink the
   documents and delete topics that look empty.
