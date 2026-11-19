@@ -148,16 +148,28 @@ class OpenNotebookClient:
 
     def sources(self, notebook_id: str) -> list[tuple[str, str]]:
         """(id, title) of every source in a notebook, page by page."""
-        found: list[tuple[str, str]] = []
+        # Oldest first, so sources other chats add meanwhile land on later
+        # pages instead of shifting the rows already read; ids are deduplicated
+        # in case an update still moves a row.
+        found: dict[str, str] = {}
+        offset = 0
         while True:
             page = self._call(
                 "GET",
                 "/sources",
-                params={"notebook_id": notebook_id, "limit": PAGE_SIZE, "offset": len(found)},
+                params={
+                    "notebook_id": notebook_id,
+                    "limit": PAGE_SIZE,
+                    "offset": offset,
+                    "sort_by": "created",
+                    "sort_order": "asc",
+                },
             )
-            found += [(str(s["id"]), str(s.get("title") or "")) for s in page]
+            offset += len(page)
+            for item in page:
+                found.setdefault(str(item["id"]), str(item.get("title") or ""))
             if len(page) < PAGE_SIZE:
-                return found
+                return list(found.items())
 
     def processing_status(self, source_id: str) -> str | None:
         """queued, running, completed, failed, unknown; None if the source is gone."""

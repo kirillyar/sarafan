@@ -154,6 +154,7 @@ class FakeOpenNotebook:
         params = request.url.params
         limit, offset = int(params["limit"]), int(params["offset"])
         assert limit <= 100  # the server's maximum
+        assert (params["sort_by"], params["sort_order"]) == ("created", "asc")  # stable pages
         found = self.in_notebook(params["notebook_id"])[offset : offset + limit]
         return httpx.Response(200, json=[{"id": s.id, "title": s.title} for s in found])
 
