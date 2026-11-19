@@ -22,9 +22,10 @@ owner's credits.
 ## Summary for Sarafan
 
 1. Upload a document with `POST /api/sources/json`, `type: "text"`,
-   `embed: true`, `notebooks: [<id>]`, `async_processing: true`. The
-   `default_embedding_option` setting is ignored by the API; `embed` must be
-   sent explicitly (default `false`). **live + code**
+   `embed: false`, `notebooks: [<id>]`, `async_processing: true`; when
+   processing is done, start embedding with `POST /api/embed` and follow its
+   command id. The `default_embedding_option` setting is ignored by the API
+   (`embed` defaults to `false`). **live + code**
 2. Chunks are at most 400 tokens (`o200k_base`). Markdown documents are split
    at every `#`, `##` and `###` heading first, so a `##` card shorter than
    400 tokens becomes exactly one chunk. A card longer than 400 tokens is cut
@@ -146,11 +147,33 @@ Polling:
 In that flow, if embedding fails there is no status to read; the source
 simply stays at `embedded_chunks: 0`. **unverified** (not provoked).
 
-Alternative flow with a trackable job: create with `embed: false`, then
-`POST /api/embed` with `{"item_id": "source:...", "item_type": "source"}`.
-In both of its modes (`async_processing` true or false) the response carries
-the `command_id` of the `embed_source` job, which can be polled with
-`GET /api/commands/jobs/{id}` and reports failures. **code**, not run.
+Flow with a trackable job (the one Sarafan uses): create with
+`embed: false`, wait until processing is done, then `POST /api/embed` with
+`{"item_id": "source:...", "item_type": "source"}`. **live**
+
+- The response is `{"success": true, "message": "Source embedding job
+  submitted", "item_id": ..., "item_type": "source", "command_id":
+  "command:..."}`. **live**
+- `POST /api/embed` before processing has finished answers 500 `"Error
+  embedding content: Source ... has no text to vectorize"`: the text is not
+  stored yet. Wait for `GET /api/sources/{id}/status` to say `completed`
+  first. **live**
+- `GET /api/commands/jobs/{command_id}` then reports the embedding job:
+  `{"status": "completed", "result": {"success": true, "chunks_created": 1,
+  "source_id": ..., ...}, "error_message": ""}`; the one-chunk document took
+  0.8 s. After that `GET /api/sources/{id}` shows `embedded_chunks: 1`.
+  **live**
+- A permanent failure (source missing or without text, no chunks, count
+  mismatch) does **not** end in `status: "failed"`: the command catches it
+  and completes with `result.success: false` and `result.error_message`.
+  Transient errors are retried up to 5 times (exponential backoff 1-60 s)
+  and only then end as `failed`. **code** (`_embed_record` in
+  `/app/commands/embedding_commands.py`), not provoked live.
+- An unknown job id answers 500 `{"detail": "Failed to fetch job status"}`.
+  **live**
+- Deleting the source while its embedding job runs does not stop the job;
+  it completed and inserted its chunk, which may then be left without a
+  source. So a source is deleted only after its job has finished. **live**
 
 ### Retry
 
@@ -159,7 +182,9 @@ the API: text sources get `asset: {"file_path": null, "url": null}`, and retry
 answers 400 `"Source asset has no file_path or url"`. **live**. Recovery for
 Sarafan is delete and recreate. `POST /api/embed` with
 `{"item_id": "source:...", "item_type": "source"}` re-embeds an existing
-source (it deletes old chunks first, so it is idempotent). **code**, not run.
+source (it deletes old chunks first, so it is idempotent). **code**; the
+call itself is **live** (see above), a second call on one source was not
+tried.
 
 ## Source response
 
@@ -324,9 +349,13 @@ Request: `{"question": ..., "strategy_model": "model:...",
 
 ## Notes for the Sarafan client
 
-- Send `embed: true` on every create.
-- Wait for embedding by polling `GET /api/sources/{id}` until
-  `embedded_chunks > 0`, with a timeout; status endpoints are not enough.
-- Republishing a topic is delete + create; store the new source id.
+- Create with `embed: false`; poll `GET /api/sources/{id}/status` until
+  `completed` (`failed` is a failure); then `POST /api/embed` and poll
+  `GET /api/commands/jobs/{command_id}` until `completed` with
+  `result.success: true` (`failed`, `canceled`, or `success: false` is a
+  failure); confirm with `GET /api/sources/{id}` showing
+  `embedded_chunks > 0`. All with a timeout.
+- Republishing a topic is create, wait, then delete the old source; store
+  the new source id as soon as it exists.
 - Errors come as `{"detail": "..."}` with 400/404/500; request validation
   errors are FastAPI 422 with `detail` as a list.
