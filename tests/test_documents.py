@@ -13,6 +13,7 @@ from sarafan.documents import (
     build_documents,
     card_block,
     escape_headings,
+    merged_sources_lines,
     order_cards,
     participant_pattern,
     sources_line,
@@ -453,3 +454,51 @@ def test_sources_link_the_anchor_and_the_next_messages_and_name_the_rest() -> No
     assert sources_line(few, config) == (
         "Sources: [10](https://t.me/c/1234/10), [11](https://t.me/c/1234/11)"
     )
+
+
+def _merged(anchors: list[int], answer: str = "Most owners use 5W-30.") -> Card:
+    ids = sorted({i for a in anchors for i in (a, a + 1)})
+    return _card(anchors[0], answer=answer, message_ids=ids, merged_from=anchors)
+
+
+def test_merged_sources_keep_every_anchor_reachable_as_long_as_they_can() -> None:
+    config = _config()
+    lines = merged_sources_lines(_merged([10, 20, 30]), config)
+    link = "[{0}](https://t.me/c/1234/{0})".format
+    assert lines == [
+        f"Sources: {link(30)}, {link(20)}, {link(10)}",  # newest first
+        f"Sources: {link(30)}, {link(20)}; also 10",
+        f"Sources: {link(30)}; also 20, 10",
+        f"Sources: {link(30)}; also 20, +1 more",
+        f"Sources: {link(30)}, +2 more",
+    ]
+
+
+def test_merged_card_takes_the_fullest_sources_line_that_fits() -> None:
+    quarter = TokenCounter("a quarter of the characters", False, lambda text: len(text) // 4)
+    anchors = list(range(1000, 1300, 10))  # 30 merged cards
+    config = _config()
+    seen = []
+    for words in range(1, 400, 2):
+        block = card_block(_merged(anchors, "word " * words), config, "Engine", None, quarter)
+        line = block.splitlines()[-1]
+        assert line.startswith("Sources: [1290](")
+        seen.append(line)
+        if line != merged_sources_lines(_merged(anchors), config)[-1]:
+            assert quarter(block) <= CARD_TOKEN_LIMIT
+    assert seen[0].count("](") == 30  # short answer: every anchor a link
+    assert any("; also " in line and "more" not in line for line in seen)
+    assert any(line.endswith(" more") and "; also " in line for line in seen)
+    assert seen[-1] == "Sources: [1290](https://t.me/c/1234/1290), +29 more"
+
+
+def test_people_line_of_a_merged_card_names_the_askers_newest_first() -> None:
+    authors = {
+        10: Author("user1", "First Asker"),
+        11: Author("user9", "Someone Answering"),
+        20: Author("user2", "Second Asker"),
+        30: Author("user1", "First Asker"),
+    }
+    card = _merged([10, 20, 30])
+    line = card_block(card, _config(publish_authors=True), "Engine", authors).splitlines()[-1]
+    assert line == "People: First Asker (asked, 30), Second Asker (asked, 20)"

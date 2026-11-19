@@ -266,12 +266,11 @@ def _card_block(
     period = card.date_from.isoformat()
     if card.date_to != card.date_from:
         period += f" — {card.date_to.isoformat()}"
-    lines += [
-        "",
-        f"{_sentence(status)} +{card.confirmations}/-{card.objections}, {period}.",
-        sources_line(card, config),
-    ]
-    block = "\n".join(lines)
+    lines += ["", f"{_sentence(status)} +{card.confirmations}/-{card.objections}, {period}."]
+    if card.merged_from:
+        block = _first_fitting("\n".join(lines), merged_sources_lines(card, config), count)
+    else:
+        block = "\n".join([*lines, sources_line(card, config)])
     if authors is None:
         return block, False
     options = people_lines(card, authors)
@@ -293,16 +292,20 @@ def people_lines(card: Card, authors: Mapping[int, Author]) -> list[str]:
     Every stored message has an author; were the anchor's missing, the line
     would start with the next person, unmarked. The shorter lines leave the
     last people out as "+N more", down to the first person alone.
+
+    A merged card names who asked (or reported) each of the cards it was
+    merged from, newest first, each with the anchor of their card.
     """
+    askers = list(reversed(card.merged_from))
     first: dict[str, tuple[int, Author]] = {}
-    for message_id in [card.anchor_id, *card.message_ids]:
+    for message_id in askers or [card.anchor_id, *card.message_ids]:
         author = authors.get(message_id)
         if author is not None and author.key not in first:
             first[author.key] = (message_id, author)
     people = []
     for message_id, author in first.values():
         name = _MARKUP.sub(r"\\\1", _one_line(author.name or "") or "deleted account")
-        role = f"{_ROLE[card.kind]}, " if message_id == card.anchor_id else ""
+        role = f"{_ROLE[card.kind]}, " if askers or message_id == card.anchor_id else ""
         people.append(f"{name} ({role}{message_id})")
     if not people:
         return ["People: unknown"]
@@ -329,6 +332,40 @@ def sources_line(card: Card, config: ChatConfig) -> str:
     links = ", ".join(f"[{i}]({config.chat.message_link(i)})" for i in ids if i in linked)
     plain = ", ".join(str(i) for i in ids if i not in linked)
     return f"Sources: {links}" + (f"; also {plain}" if plain else "")
+
+
+def merged_sources_lines(card: Card, config: ChatConfig) -> list[str]:
+    """Sources lines of a merged card, fullest first: the anchors of its cards.
+
+    Newest first: every anchor as a link; then fewer links and the rest as
+    plain numbers; as a last resort the newest link, as many plain numbers
+    as there are, and "+N more" for the rest. Every message id stays in
+    storage; only the anchors are listed, one per merged card.
+    """
+    anchors = list(reversed(card.merged_from))
+    link = {i: f"[{i}]({config.chat.message_link(i)})" for i in anchors}
+    lines = []
+    for linked in range(len(anchors), 0, -1):
+        plain = anchors[linked:]
+        text = "Sources: " + ", ".join(link[i] for i in anchors[:linked])
+        lines.append(text + (f"; also {', '.join(str(i) for i in plain)}" if plain else ""))
+    for shown in range(len(anchors) - 2, -1, -1):
+        plain = anchors[1 : 1 + shown]
+        rest = len(anchors) - 1 - shown
+        text = f"Sources: {link[anchors[0]]}"
+        if plain:
+            text += f"; also {', '.join(str(i) for i in plain)}"
+        lines.append(f"{text}, +{rest} more")
+    return lines
+
+
+def _first_fitting(head: str, options: list[str], count: TokenCounter) -> str:
+    """`head` with the first option line that keeps it one chunk, or the last one."""
+    for line in options:
+        block = f"{head}\n{line}"
+        if count(block) <= CARD_TOKEN_LIMIT:
+            return block
+    return f"{head}\n{options[-1]}"
 
 
 def _sentence(text: str) -> str:
