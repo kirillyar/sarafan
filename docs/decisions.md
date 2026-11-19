@@ -180,3 +180,35 @@ and the check fails when a count it divides by falls to zero, so a metric
 cannot pass while measuring nothing.
 Result for prompt v2, three runs: recall 0.995 (spread 0.015), noise 0.090
 (0.014), topic match 0.820 (0.062).
+
+## 2026-11-19. Publishing: every finding was about deleting too much
+
+`sarafan publish` is the first stage that changes something outside the
+machine, and open-notebook cannot update a source in place: re-publishing
+is create, wait for embeddings, delete the old one. Tests passed at every
+step; review found six ways to damage the notebook, each reproduced before
+it was fixed.
+
+- A code fence inside a card stopped open-notebook from splitting by
+  headings until the end of the document: 5 cards became 2 search chunks.
+  Checked with the splitting function from the open-notebook container.
+- A source left by an interrupted run was deleted while its embedding job
+  was still writing chunks, leaving chunks in search that belong to no
+  source and that nothing can find again.
+- After a topic change and a card run stopped by the budget, publishing
+  rebuilt all documents from the finished part and deleted the sources of
+  topics that looked empty. It now refuses without `--partial`.
+- Two chats writing documents to one folder shared one file list, so the
+  second deleted the files of the first.
+- After a failed create, a source was taken over by its title alone, which
+  could adopt an old leftover with other text, or the owner's own source.
+  It is now taken only when its full text equals what was uploaded.
+- Any error while asking for an embedding job's status was read as "the job
+  is over". A busy server would have made us delete a source in the middle
+  of embedding.
+
+Decision kept through all of them: `sarafan` deletes only what it recorded
+creating, and when it cannot tell whether something is finished, it leaves
+it and says so.
+Also decided: a card that mentions a participant by username or full name
+is left out of documents by default and listed by id for the owner.
