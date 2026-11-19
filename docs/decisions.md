@@ -161,3 +161,22 @@ Known weakness: some cards repeat each other. Merging inside a window and
 across overlapping windows exists; the same question asked again elsewhere
 in the chat is not merged. A deduplication stage is planned after the full
 run, so that its effect on search can be measured rather than assumed.
+
+## 2026-11-19. One recording of an eval is not a measurement
+
+Tried: public evals on the synthetic chat (65 planted facts) with one
+recorded run per prompt version; CI replays it and fails on a metric drop.
+Found when the cache had to be recorded again for the same prompt: recall
+0.969 -> 1.000 and noise 0.030 -> 0.069. Nothing had changed but the run;
+this is the model's own variance, as large as the difference a prompt
+change would be judged by.
+Changed to: a prompt version is recorded three times, the mean and spread
+of every metric are stored, and `sarafan eval diff` compares means and
+marks a difference that lies inside the spread. CI still replays one
+committed recording, which is deterministic.
+Also tightened on the way: a card counts for a planted fact only if it
+relies on an answer message (a card built on the question alone is noise),
+and the check fails when a count it divides by falls to zero, so a metric
+cannot pass while measuring nothing.
+Result for prompt v2, three runs: recall 0.995 (spread 0.015), noise 0.090
+(0.014), topic match 0.820 (0.062).
