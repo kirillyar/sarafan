@@ -119,9 +119,9 @@ class ChatConfig(BaseModel):
     chat: ChatSection
     notebook: NonEmptyStr
     description: str = ""
-    # The chat's language, named in the card prompt (e.g. "Russian"); empty
+    # The chat's language, named in the card and topic prompts (e.g. "Russian"); empty
     # leaves the model to follow the messages.
-    language: str = ""
+    language: Annotated[str, StringConstraints(strip_whitespace=True)] = ""
     misc_title: NonEmptyStr = DEFAULT_MISC_TITLE
     topics: list[TopicSpec] = Field(default_factory=list)
     bots: list[Annotated[str, Field(pattern=r"^(user|channel)\d+$")]] = Field(default_factory=list)

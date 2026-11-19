@@ -119,8 +119,17 @@ def _existing_block(existing: list[TopicSpec]) -> str:
     return f"The current topic list (keep these titles unchanged):\n{lines}"
 
 
+def _in_language(language: str, fallback: str) -> str:
+    """Where titles and descriptions are to be written: the set language, or `fallback`."""
+    return f"in {language}" if language else fallback
+
+
 def portion_request(
-    portion: list[str], description: str, forum_titles: list[str], existing: list[TopicSpec]
+    portion: list[str],
+    description: str,
+    forum_titles: list[str],
+    existing: list[TopicSpec],
+    language: str = "",
 ) -> Request:
     instructions = "\n\n".join(
         part
@@ -129,7 +138,8 @@ def portion_request(
             "excerpts of consecutive messages from the chat. Propose topics that "
             "would group the practical questions and experiences discussed. A topic "
             "is a short title and a one-line description. Write titles and "
-            "descriptions in the language of the messages. Do not propose a "
+            f"descriptions {_in_language(language, 'in the language of the messages')}. "
+            "Do not propose a "
             "catch-all topic such as 'other': it always exists. Prefer topics that "
             "many discussions would fall into.",
             _chat_context(description, forum_titles),
@@ -156,6 +166,7 @@ def merge_request(  # noqa: PLR0913 - every argument shapes the prompt
     existing: list[TopicSpec],
     min_topics: int,
     max_topics: int,
+    language: str = "",
 ) -> Request:
     if existing:
         task = (
@@ -174,7 +185,8 @@ def merge_request(  # noqa: PLR0913 - every argument shapes the prompt
         for part in (
             "You help organise the knowledge of a group chat into topics. Several "
             "readers each proposed topics from part of the chat. " + task + " Write "
-            "titles and descriptions in the language of the proposals. Do not include a "
+            f"titles and descriptions {_in_language(language, 'in the language of the proposals')}"
+            ". Do not include a "
             "catch-all topic such as 'other': it always exists.",
             _chat_context(description, forum_titles),
             _existing_block(existing),
@@ -221,6 +233,7 @@ def propose_topics(  # noqa: PLR0913 - settings of one stage run
     description: str,
     existing: list[TopicSpec],
     misc_title: str,
+    language: str = "",
     sample_size: int = DEFAULT_SAMPLE,
     min_topics: int = DEFAULT_MIN_TOPICS,
     max_topics: int = DEFAULT_MAX_TOPICS,
@@ -244,7 +257,11 @@ def propose_topics(  # noqa: PLR0913 - settings of one stage run
     jobs = [
         (
             portion_request(
-                [render_window(w, messages) for w in portion], description, forum_titles, existing
+                [render_window(w, messages) for w in portion],
+                description,
+                forum_titles,
+                existing,
+                language,
             ),
             client.key(_hash([w.content_hash for w in portion]), PORTION_PROMPT_VERSION),
         )
@@ -263,6 +280,7 @@ def propose_topics(  # noqa: PLR0913 - settings of one stage run
             existing=existing,
             min_topics=min_topics,
             max_topics=max_topics,
+            language=language,
         )
         estimated += client.estimate(request, client.key("dry-run", MERGE_PROMPT_VERSION))
         return TopicsResult(existing, [], [], len(sample), len(portions), estimated)
@@ -286,6 +304,7 @@ def propose_topics(  # noqa: PLR0913 - settings of one stage run
         existing=existing,
         min_topics=min_topics,
         max_topics=max_topics,
+        language=language,
     )
     answer = client.ask(
         request,

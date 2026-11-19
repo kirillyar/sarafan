@@ -361,6 +361,7 @@ def topics(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
                 description=config.description,
                 existing=config.topics,
                 misc_title=config.misc_title,
+                language=config.language,
                 sample_size=sample,
                 min_topics=min_topics,
                 max_topics=max_topics,

@@ -285,11 +285,13 @@ script of the whole chat (counted over all its kept messages) or of its own
 window: a window full of Latin model names in a Cyrillic chat still gets
 Cyrillic cards, a chat in two languages keeps cards in both, and only a
 third script is sent back. `language = "Russian"` in `sarafan.toml` (written
-commented out by `init`) names the language in the prompt and makes the
-check strict: only the chat's script passes. Changing it sends every window
-again; leaving it empty keeps the prompt as it is. The wrong-language counts
-of `cards --sample` and the eval are always against the chat's script. It never writes
-dates or links: it names the messages it relies on, and Sarafan fills dates
+commented out by `init`) names the language in the card and topic prompts
+and makes the check strict: only the chat's script passes. Changing it sends
+every window again; leaving it empty keeps the prompts as they are. The
+wrong-language counts of `cards --sample` and the eval are always against
+the chat's script.
+
+The model never writes dates or links: it names the messages it relies on, and Sarafan fills dates
 and source links from them.
 
 Every card is anchored at its question message (or the first message of a

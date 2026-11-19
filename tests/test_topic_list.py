@@ -102,6 +102,23 @@ def test_prompts_carry_context() -> None:
     assert "Never rename a current topic" in merge.instructions
     assert "15 to 25 topics" in merge.instructions
     assert json.loads(merge.turns[0].text.removeprefix("Proposed topics:\n"))[0]["title"] == "Tyres"
+    assert "in the language of the messages" in fresh.instructions
+    assert "in the language of the proposals" in merge.instructions
+
+
+def test_prompts_name_the_language_when_it_is_set() -> None:
+    portion = portion_request(["user_1: hi"], "", [], [], "Russian")
+    assert "Write titles and descriptions in Russian. Do not propose" in portion.instructions
+    merge = merge_request(
+        [TopicProposal(title="Tyres", description="Sizes")],
+        description="",
+        forum_titles=[],
+        existing=[],
+        min_topics=15,
+        max_topics=25,
+        language="Russian",
+    )
+    assert "Write titles and descriptions in Russian. Do not include" in merge.instructions
 
 
 def test_apply_keeps_titles_merges_and_filters() -> None:

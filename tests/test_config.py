@@ -202,3 +202,4 @@ def test_language_is_written_commented_out_until_set(tmp_path: Path) -> None:
     write_config(path, named)
     assert '\nlanguage = "Russian"\n' in path.read_text("utf-8")
     assert load_config(path) == named
+    assert _config(language="   ").language == ""  # blank is unset
