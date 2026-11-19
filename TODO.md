@@ -173,30 +173,34 @@ itself. Episodes stay in the code as the measured baseline.
 
 Part A, after card extraction:
 
-- [ ] Extend the synthetic generator to 60-80 facts with hard cases: two
+- [x] Extend the synthetic generator to 60-80 facts with hard cases: two
   questions in one conversation, an answer refuted later, a question without
   an answer (no card expected).
-- [ ] Public set: the whole pipeline on the synthetic chat. Metrics against
+- [x] Public set: the whole pipeline on the synthetic chat. Metrics against
   the ground truth: recall (facts that got a card), noise (cards matching no
   fact), consensus match, topic match. A card matches a fact when it relies
   on the fact's messages; no LLM judge for now.
-- [ ] Runs in CI in replay mode from the committed cache; CI fails on a cache
+- [x] Runs in CI in replay mode from the committed cache; CI fails on a cache
   miss and when metrics drop below the values recorded in the repo.
-- [ ] Results table in README. Results are stored per prompt version and a
+- [x] Results table in README. Results are stored per prompt version and a
   command prints the difference between two versions.
-- [ ] Card metrics, stored per prompt version, in `synth/evaluate.py`:
+- [x] Card metrics, stored per prompt version, in `synth/evaluate.py`:
   wrong-language cards (per field); duplicates within a unit (extra cards
   matching an already matched fact, qa/experience pairs counted apart) and
   merged cards per matched fact; cards per window, empty share, empty share
   on windows without any fact message, noise cards by the role of the
   messages they rely on.
-- [ ] Evals run with a smaller window size in their config, so the synthetic
-  chat has enough windows for per-window numbers.
-- [ ] Generator hard cases: an experience report with a follow-up question
-  answered by the reporter (expected: exactly one `qa` card); "no card
-  expected" threads per category of the owner's card definition (wait for
-  it), each labelled with its category so leaks are reported per category.
-- [ ] Manual samples: 50 cards (faithfulness, noise), 50 windows without cards
+- [x] Evals run with a smaller window size in their config, so the synthetic
+  chat has enough windows for per-window numbers. Facts were spread so
+  evenly that no window missed all of them, so the chat also has a quiet
+  off-topic stretch: 2 of its 27 windows have no fact message.
+- [x] Generator hard case: an experience report with a follow-up question
+  answered by the reporter (expected: exactly one `qa` card).
+- [ ] "No card expected" threads per category of the owner's card
+  definition, each labelled with its category so leaks are reported per
+  category. Open: the owner kept the card definition as it is, so there are
+  no categories yet; asked the lead whether to drop this.
+- [x] Manual samples: 50 cards (faithfulness, noise), 50 windows without cards
   (losses), 50 merged duplicates (wrong merges). A command writes each
   sample to `.sarafan/`, the owner marks it, the command prints the totals.
 
