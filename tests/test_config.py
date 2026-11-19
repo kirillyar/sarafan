@@ -71,6 +71,8 @@ def test_round_trip(tmp_path: Path) -> None:
             {"title": "Tyres \\ wheels", "description": "Sizes, pressure, seasons"},
             "Größe und Gewicht",
         ],
+        topic_min_cards=3,
+        topic_max_cards=50,
     )
     path = tmp_path / "sarafan.toml"
     write_config(path, config)
@@ -82,6 +84,8 @@ def test_dump_has_comments_and_defaults() -> None:
     assert text.startswith("# ")
     assert 'misc_title = "Misc"' in text
     assert "topics = []" in text
+    assert "topic_min_cards = 10" in text
+    assert "topic_max_cards = 300" in text
 
 
 def test_missing_config(tmp_path: Path) -> None:
@@ -112,6 +116,7 @@ def test_invalid_toml(tmp_path: Path) -> None:
         ('notebook = "Cars"', 'notebook = "Cars"\nunknwon = "x"'),  # a typo must not pass
         ("topics = []", 'topics = [""]'),
         ('notebook = "Cars"', 'notebook = " "'),
+        ("topic_min_cards = 10", "topic_min_cards = 0"),
     ],
 )
 def test_invalid_values(tmp_path: Path, old: str, new: str) -> None:

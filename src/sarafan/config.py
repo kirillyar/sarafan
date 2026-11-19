@@ -30,6 +30,8 @@ DEFAULT_WINDOW_SIZE = 60
 DEFAULT_WINDOW_STEP = 40  # overlap of 20 messages
 DEFAULT_WINDOW_TOKENS = 12_000
 DEFAULT_LLM_CONCURRENCY = 8
+DEFAULT_TOPIC_MIN_CARDS = 10  # smaller topics go into the Misc document
+DEFAULT_TOPIC_MAX_CARDS = 300  # larger ones are split by year
 # The current Claude Haiku and its prices (USD per million tokens, prompts up
 # to 100K tokens; cache writes at the 5-minute TTL), checked on the Anthropic
 # pricing page in November 2026.
@@ -120,6 +122,8 @@ class ChatConfig(BaseModel):
     window_max_tokens: int = Field(default=DEFAULT_WINDOW_TOKENS, ge=1000)
     # The unit the card model reads.
     unit: Literal["windows", "episodes"] = "windows"
+    topic_min_cards: int = Field(default=DEFAULT_TOPIC_MIN_CARDS, ge=1)
+    topic_max_cards: int = Field(default=DEFAULT_TOPIC_MAX_CARDS, ge=1)
     llm: LLMSettings = Field(default_factory=LLMSettings)
 
     @model_validator(mode="after")
@@ -207,6 +211,12 @@ def dump_config(config: ChatConfig) -> str:
     doc.add("window_max_tokens", config.window_max_tokens)
     doc.add(tomlkit.comment("What the card model reads: windows (default) or episodes."))
     doc.add("unit", config.unit)
+    doc.add(tomlkit.comment("Documents: a topic with fewer cards than topic_min_cards goes into"))
+    doc.add(
+        tomlkit.comment("the Misc document; one with more than topic_max_cards is split by year.")
+    )
+    doc.add("topic_min_cards", config.topic_min_cards)
+    doc.add("topic_max_cards", config.topic_max_cards)
     doc.add(tomlkit.nl())
 
     chat = tomlkit.table()
