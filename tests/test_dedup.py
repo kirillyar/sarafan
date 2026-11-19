@@ -13,7 +13,7 @@ from pydantic import ValidationError
 from typer.testing import CliRunner
 
 from sarafan.cli import app
-from sarafan.config import ChatConfig, ChatSection
+from sarafan.config import ChatConfig, ChatSection, TopicSpec, load_config, write_config
 from sarafan.dedup import (
     GroupingAnswer,
     MergeAnswer,
@@ -468,6 +468,17 @@ def test_one_topic_is_run_alone_and_the_others_are_left_as_they_are(store: Store
         run_dedup(store, _client(store, provider), _config(), changed, topic="Brakes")
 
 
+def test_a_one_topic_run_retries_no_recheck_of_another_topic(store: Store) -> None:
+    cards = [*CARDS[:6], _card(70, "studs", topic="Tyres"), _card(80, "studs", topic="Tyres")]
+    run_dedup(store, _client(store, DedupProvider()), _config(), cards)
+    store.save_dedup_merge("Tyres", 0, status="unchecked", reason="recheck failed: x")
+    provider = DedupProvider()
+    run = run_dedup(store, _client(store, provider), _config(), cards, topic="Engine")
+    assert run.rechecked == 0
+    assert all("#studs" not in r.turns[0].text for r in provider.requests)
+    assert store.load_dedup()["Tyres"].groups[0].status == "unchecked"
+
+
 def test_results_of_topics_without_cards_are_forgotten(store: Store) -> None:
     _run(store, DedupProvider())
     client = _client(store, DedupProvider())
@@ -737,6 +748,57 @@ def test_dedup_command_and_publishing(
     assert "`sarafan dedup` has not run" in plain.stderr
 
 
+class TwoTopicProvider(ChatProvider):
+    """As ChatProvider, but cards about filters go to the Tyres topic."""
+
+    def complete(self, request: Request) -> Completion:
+        completion = super().complete(request)
+        if request.schema_name != "cards":
+            return completion
+        answer = json.loads(completion.text)
+        for card in answer["cards"]:
+            if "#filter" in card["question"]:
+                card["topic"] = "Tyres"
+        return Completion(json.dumps(answer), completion.usage)
+
+
+def test_dedup_command_runs_one_topic(
+    make_export: ExportFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("sarafan.llm.factory.make_provider", lambda settings: TwoTopicProvider())
+    workspace = _workspace(make_export, TAGGED_CHAT)
+    path = workspace.export.parent / "sarafan.toml"
+    topics = [TopicSpec(title="Engine"), TopicSpec(title="Tyres")]
+    write_config(path, load_config(path).model_copy(update={"topics": topics}))
+    export = str(workspace.export)
+    runner = CliRunner()
+    assert runner.invoke(app, ["cards", export]).exit_code == 0
+
+    def stored() -> dict[str, Any]:
+        with workspace.open_store() as store:
+            return store.load_dedup()
+
+    sample = runner.invoke(app, ["dedup", export, "--topic", "Engine", "--sample", "1"])
+    assert sample.exit_code == 0, sample.output
+    assert "topics: 1, unchanged 0, grouped 1" in sample.output
+    text = (workspace.state_dir / "dedup_sample.txt").read_text("utf-8")
+    assert text.startswith("=== Engine, group 0: merged")
+    assert "=== Tyres" not in text
+    assert set(stored()) == {"Engine"}  # Tyres not grouped
+
+    one = runner.invoke(app, ["dedup", export, "--topic", "Engine"])
+    assert one.exit_code == 0, one.output
+    assert "  Engine: " in one.output
+    assert "  Tyres: " not in one.output
+    assert set(stored()) == {"Engine"}
+
+    assert runner.invoke(app, ["dedup", export]).exit_code == 0  # the rest
+    tyres = stored()["Tyres"]
+    again = runner.invoke(app, ["dedup", export, "--topic", "Engine"])
+    assert again.exit_code == 0, again.output
+    assert stored()["Tyres"] == tyres  # untouched
+
+
 def test_dedup_command_compares_portion_sizes(
     make_export: ExportFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -766,6 +828,8 @@ def test_dedup_command_compares_portion_sizes(
     ) in compare.output
     assert "  cards before -> after: 5 -> 3" in compare.output
     assert "merged pairs: 2 at 400, 2 at 2, 2 shared" in compare.output
+    with workspace.open_store() as store:
+        assert store.load_dedup() == {}  # a comparison stores no results
     priced = runner.invoke(
         app, ["dedup", export, "--compare", "400,2", "--topic", "Engine", "--dry-run"]
     )
