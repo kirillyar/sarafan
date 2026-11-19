@@ -20,7 +20,10 @@ their own there, are kept only in the files written to disk.
 import datetime as dt
 import hashlib
 import json
+import math
 import re
+import unicodedata
+from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 
@@ -28,7 +31,6 @@ from sarafan.cards import CARD_TOKEN_LIMIT
 from sarafan.config import ChatConfig
 from sarafan.errors import SarafanError
 from sarafan.models import OTHER_TOPIC, Card, Pseudonym
-from sarafan.windows import estimate_tokens
 
 # Questions whose word stems overlap by at least this Jaccard share are
 # placed next to each other.
@@ -49,7 +51,35 @@ _WORD = re.compile(r"\w+")
 # Characters that would restyle a name or start a link in markdown.
 _MARKUP = re.compile(r"([\\`*_~\[\]<>])")
 _ROLE = {"qa": "asked", "experience": "reported"}
+LINKED_SOURCES = 5  # source messages of a card given as links, the anchor included
 _CONSENSUS = {"agreed": "Agreed", "disputed": "Disputed", "single": "Single report"}
+
+
+# open-notebook cuts chunks at 400 o200k tokens; tokenizer files are fetched
+# from the network, so sarafan estimates instead, by kind of character, in
+# characters per token. Fitted on the 146 synthetic cards (73, with and
+# without People lines) against o200k: the estimate was never below it, 9.7%
+# above on average and 19.3% at most. The flat 2.5 characters per token used
+# before was 4.8% below o200k on some cards and up to 28% above.
+CHARS_PER_TOKEN = {"cyrillic": 4.5, "latin": 3.0, "digit": 1.5, "other": 1.5, "url": 2.5}
+_URL = re.compile(r"https?://[^\s)]+")
+
+
+def chunk_tokens(text: str) -> int:
+    """A conservative estimate of the o200k tokens of a card block."""
+    counts = Counter({"url": sum(len(url) for url in _URL.findall(text))})
+    counts.update(_kind(char) for char in _URL.sub("", text))
+    return math.ceil(sum(count / CHARS_PER_TOKEN[kind] for kind, count in counts.items()))
+
+
+def _kind(char: str) -> str:
+    if char.isdigit():
+        return "digit"
+    if char.isascii() and char.isalpha():
+        return "latin"
+    if char.isalpha() and unicodedata.name(char, "").startswith("CYRILLIC"):
+        return "cyrillic"
+    return "other"  # spaces, punctuation, and letters of other scripts
 
 
 @dataclass(frozen=True)
@@ -207,7 +237,7 @@ def _document(  # noqa: PLR0913, PLR0917 - one document and what it is built fro
         content_hash=hashlib.sha256(stable.encode("utf-8")).hexdigest(),
         cards=len(cards),
     )
-    over = sum(estimate_tokens(block) > CARD_TOKEN_LIMIT for block in blocks)
+    over = sum(chunk_tokens(block) > CARD_TOKEN_LIMIT for block in blocks)
     return document, over, sum(trimmed for _, trimmed in built)
 
 
@@ -247,23 +277,21 @@ def _card_block(
     period = card.date_from.isoformat()
     if card.date_to != card.date_from:
         period += f" — {card.date_to.isoformat()}"
-    links = ", ".join(f"[{i}]({config.chat.message_link(i)})" for i in card.message_ids)
     lines += [
         "",
-        f"{_sentence(status)} Confirmations: {card.confirmations}, "
-        f"objections: {card.objections}. {period}.",
-        f"Sources: {links}",
+        f"{_sentence(status)} +{card.confirmations}/-{card.objections}, {period}.",
+        sources_line(card, config),
     ]
     block = "\n".join(lines)
     if authors is None:
         return block, False
     options = people_lines(card, authors)
-    if estimate_tokens(block) > CARD_TOKEN_LIMIT:
+    if chunk_tokens(block) > CARD_TOKEN_LIMIT:
         # Over one chunk without it already: the line changes nothing there.
         return f"{block}\n{options[0]}", False
     for line in options:
         # The same estimate that counts cards over the limit.
-        if estimate_tokens(f"{block}\n{line}") <= CARD_TOKEN_LIMIT:
+        if chunk_tokens(f"{block}\n{line}") <= CARD_TOKEN_LIMIT:
             return f"{block}\n{line}", line is not options[0]
     return block, True  # not even the asker fits: no line rather than two chunks
 
@@ -297,6 +325,24 @@ def people_lines(card: Card, authors: Mapping[int, Author]) -> list[str]:
         rest = len(people) - shown
         lines.append("People: " + ", ".join(people[:shown]) + (f", +{rest} more" if rest else ""))
     return lines
+
+
+def sources_line(card: Card, config: ChatConfig) -> str:
+    """Every message id of the card; links for the anchor and the next few.
+
+    A link costs about 20 tokens, so a card relying on many messages would
+    spend most of its chunk on them: the anchor and the LINKED_SOURCES - 1
+    messages after it (or before, when fewer follow) are links, the others
+    plain numbers.
+    """
+    ids = card.message_ids
+    at = ids.index(card.anchor_id)
+    after = ids[at + 1 : at + LINKED_SOURCES]
+    before = ids[max(0, at - (LINKED_SOURCES - 1 - len(after))) : at]
+    linked = {*before, card.anchor_id, *after}
+    links = ", ".join(f"[{i}]({config.chat.message_link(i)})" for i in ids if i in linked)
+    plain = ", ".join(str(i) for i in ids if i not in linked)
+    return f"Sources: {links}" + (f"; also {plain}" if plain else "")
 
 
 def _sentence(text: str) -> str:

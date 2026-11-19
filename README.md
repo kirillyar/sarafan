@@ -40,7 +40,7 @@ frame; with a full load add 0.2 at the rear.
 
 Conditions: summer tyres, factory 16-inch wheels
 
-Agreed. Confirmations: 3, objections: 0. 2024-05-12 — 2024-05-14.
+Agreed. +3/-0, 2024-05-12 — 2024-05-14.
 Sources: [1830](https://t.me/c/1000000001/1830), [1834](https://t.me/c/1000000001/1834), [1841](https://t.me/c/1000000001/1841)
 ```
 
@@ -342,7 +342,11 @@ missing; several chats may share one).
 - Each card is one `##` section under 400 tokens, which open-notebook keeps
   as one search chunk; it repeats the chat name and topic, because the
   document title reaches no chunk. Similar questions stand next to each
-  other, newest first.
+  other, newest first. A card ends with its consensus (`Agreed. +3/-0`:
+  confirmations and objections), its period and its sources: the question
+  and the next four messages as links, any others as plain message numbers.
+  Whether a card fits in one chunk is estimated by kind of character, never
+  below what open-notebook's tokenizer counts on the synthetic chat.
 - What open-notebook gets starts with the first card: every search chunk is
   a card. Files written with `--to-dir` also have a YAML frontmatter
   (chat, topic, period, card count) and a `#` title.

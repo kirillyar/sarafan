@@ -12,13 +12,14 @@ from sarafan.documents import (
     Document,
     build_documents,
     card_block,
+    chunk_tokens,
     escape_headings,
     order_cards,
     participant_pattern,
+    sources_line,
 )
 from sarafan.errors import SarafanError
 from sarafan.models import Card, Pseudonym
-from sarafan.windows import estimate_tokens
 
 GENERATED = dt.datetime(2026, 1, 2, 3, 4, 5, tzinfo=dt.UTC)
 
@@ -115,8 +116,7 @@ def test_document_layout() -> None:
         "",
         "Conditions: In winter.",
         "",
-        "Disputed: Whether 0W-30 is too thin. Confirmations: 2, objections: 1. "
-        "2024-03-01 — 2024-03-05.",
+        "Disputed: Whether 0W-30 is too thin. +2/-1, 2024-03-01 — 2024-03-05.",
         "Sources: [10](https://t.me/c/1234/10), [11](https://t.me/c/1234/11), "
         "[15](https://t.me/c/1234/15)",
     ]
@@ -345,7 +345,7 @@ def test_people_line_gives_way_before_the_card_outgrows_a_chunk() -> None:
     many = {i: Author(f"user{i}", f"Participant With A Long Name {i}") for i in range(10, 20)}
     ids = list(range(10, 20))
     plain_tokens = {
-        words: estimate_tokens(
+        words: chunk_tokens(
             card_block(_card(10, answer="word " * words, message_ids=ids), config, "Engine")
         )
         for words in range(60, 130)
@@ -355,7 +355,7 @@ def test_people_line_gives_way_before_the_card_outgrows_a_chunk() -> None:
         card = _card(10, answer="word " * words, message_ids=ids)
         block = card_block(card, config, "Engine", many)
         if tokens <= CARD_TOKEN_LIMIT:
-            assert estimate_tokens(block) <= CARD_TOKEN_LIMIT, words  # never crosses
+            assert chunk_tokens(block) <= CARD_TOKEN_LIMIT, words  # never crosses
         else:
             assert block.splitlines()[-1].startswith("People: "), words  # already over: kept
     # Just under the limit: the line shrinks to the asker, then goes.
@@ -402,3 +402,32 @@ def test_people_line_without_the_anchor_author_marks_nobody() -> None:
     authors = {11: Author("user2", "~~Struck~~")}
     line = card_block(_card(10), _config(), "Engine", authors).splitlines()[-1]
     assert line == "People: \\~\\~Struck\\~\\~ (11)"
+
+
+def test_sources_link_the_anchor_and_the_next_messages_and_name_the_rest() -> None:
+    config = _config()
+    card = _card(12, message_ids=[3, 5, 12, 13, 14, 20, 21, 30])
+    assert sources_line(card, config) == (
+        "Sources: [12](https://t.me/c/1234/12), [13](https://t.me/c/1234/13), "
+        "[14](https://t.me/c/1234/14), [20](https://t.me/c/1234/20), "
+        "[21](https://t.me/c/1234/21); also 3, 5, 30"
+    )
+    late = _card(30, message_ids=[3, 5, 12, 13, 14, 20, 21, 30])  # nothing after it
+    assert sources_line(late, config) == (
+        "Sources: [13](https://t.me/c/1234/13), [14](https://t.me/c/1234/14), "
+        "[20](https://t.me/c/1234/20), [21](https://t.me/c/1234/21), "
+        "[30](https://t.me/c/1234/30); also 3, 5, 12"
+    )
+    few = _card(10, message_ids=[10, 11])
+    assert sources_line(few, config) == (
+        "Sources: [10](https://t.me/c/1234/10), [11](https://t.me/c/1234/11)"
+    )
+
+
+def test_chunk_tokens_by_kind_of_character() -> None:
+    assert chunk_tokens("") == 0
+    assert chunk_tokens("\u0430" * 9) == 2  # Cyrillic: 4.5 characters per token
+    assert chunk_tokens("abcdef") == 2  # Latin: 3
+    assert chunk_tokens("123") == 2  # digits: 1.5
+    assert chunk_tokens("https://t.me/c/1/2") == 8  # a URL, 18 characters at 2.5
+    assert chunk_tokens("[1](https://t.me/c/1/2)") == 8 + 3  # brackets and the digit
