@@ -197,7 +197,8 @@ uv run sarafan windows chat/result.json
 uv run --env-file .env sarafan topics chat/result.json  # propose topics, copy them into sarafan.toml
 uv run --env-file .env sarafan cards chat/result.json --sample 1%   # look at cost and quality first
 uv run --env-file .env sarafan cards chat/result.json --budget 15
-uv run sarafan publish chat/result.json
+uv run sarafan publish chat/result.json --limit 3        # a quick first try: the 3 smallest documents
+uv run sarafan publish chat/result.json                  # the rest
 uv run sarafan eval private run chat/result.json        # after writing chat/eval_questions.toml
 ```
 
@@ -339,6 +340,22 @@ missing; several chats may share one).
   uploaded as a new source, and the old one is deleted only after the new
   one is embedded. Unchanged documents are left alone. Sarafan deletes only
   sources it recorded creating, never anything else in the notebook.
+- A large chat gives a hundred documents or more, and embedding them may
+  run into the embedding provider's daily quota. `--only TEXT` publishes
+  only documents whose title contains the text (any case), `--limit N` at
+  most N changed documents per run, smallest first;
+  `[publish] documents_per_run` in `sarafan.toml` sets that limit for every
+  run to open-notebook. Everything outside the selection stays exactly as
+  it is, and the next run continues with what is left. Sources of documents
+  that no longer exist are deleted only by a run that leaves nothing
+  selected unpublished, so a renamed topic never vanishes before its new
+  document is up.
+- When open-notebook reports a failed embedding, or one takes longer than
+  `[publish] embed_timeout` (900 seconds; `--timeout`), the run starts no
+  further document, keeps what is published, and says how many documents
+  are done and left; run the same command later. This is how a quota or
+  rate limit shows, whichever the provider. A source still being embedded
+  is deleted by a later run once open-notebook is done with it.
 - `publish` refuses while some windows have no cards for the current topics
   and model (`--partial` publishes anyway): a partial set would shrink the
   documents and delete topics that look empty.

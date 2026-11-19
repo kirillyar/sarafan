@@ -2,6 +2,7 @@
 
 import datetime as dt
 import json
+import re
 import shutil
 from collections.abc import Iterator
 from pathlib import Path
@@ -258,18 +259,23 @@ def test_failed_embedding_removes_the_new_source_and_keeps_the_old(store: Store)
         _publisher(client, store).publish([_doc("Engine")])
         [old] = store.load_sources()
         fake.job_success = False
-        with pytest.raises(SarafanError, match="embedding 'Example Club — Engine' failed"):
-            _publisher(client, store).publish([_doc("Engine", "0W-30")])
+        assert re.search(
+            "embedding 'Example Club — Engine' failed",
+            _publisher(client, store).publish([_doc("Engine", "0W-30")]).stopped,
+        )
         assert store.load_sources() == [old]
         assert old.source_id in fake.sources
         assert len(fake.sources) == 1  # the new one is deleted again
 
         fake.job_success, fake.job_statuses = True, ["queued", "failed"]
-        with pytest.raises(SarafanError, match="failed: failed"):
-            _publisher(client, store).publish([_doc("Engine", "0W-30")])
+        assert re.search(
+            "failed: failed", _publisher(client, store).publish([_doc("Engine", "0W-30")]).stopped
+        )
         fake.job_statuses, fake.processing = ["completed"], ["running", "failed"]
-        with pytest.raises(SarafanError, match="could not process"):
-            _publisher(client, store).publish([_doc("Engine", "0W-30")])
+        assert re.search(
+            "could not process",
+            _publisher(client, store).publish([_doc("Engine", "0W-30")]).stopped,
+        )
         assert store.load_sources() == [old]
         assert list(fake.sources) == [old.source_id]
 
@@ -277,16 +283,20 @@ def test_failed_embedding_removes_the_new_source_and_keeps_the_old(store: Store)
 def test_timeout_keeps_the_source_pending_until_open_notebook_is_done(store: Store) -> None:
     fake = FakeOpenNotebook(processing=["running"])
     with serve(fake), OpenNotebookClient(URL) as client:
-        with pytest.raises(SarafanError, match="gave up waiting for the processing"):
-            _publisher(client, store, timeout=5).publish([_doc("Engine")])
+        assert re.search(
+            "gave up waiting for the processing",
+            _publisher(client, store, timeout=5).publish([_doc("Engine")]).stopped,
+        )
         [first] = store.load_sources()
         assert (first.state, first.embed_command) == ("pending", "")
         assert first.source_id in fake.sources
 
         fake.processing = ["completed"]
         fake.job_statuses = ["running"]
-        with pytest.raises(SarafanError, match="gave up waiting for the embedding"):
-            _publisher(client, store, timeout=5).publish([_doc("Engine")])
+        assert re.search(
+            "gave up waiting for the embedding",
+            _publisher(client, store, timeout=5).publish([_doc("Engine")]).stopped,
+        )
         assert first.source_id in fake.deleted  # embedding never started: safe to delete
         [second] = store.load_sources()
         assert second.state == "pending"
@@ -394,8 +404,7 @@ def test_no_embedded_chunks_after_the_job_is_a_failure(store: Store) -> None:
         publisher = _publisher(client, store)
         real_chunks = client.embedded_chunks
         client.embedded_chunks = lambda source_id: 0  # type: ignore[method-assign]
-        with pytest.raises(SarafanError, match="no embedded chunks"):
-            publisher.publish([_doc("Engine")])
+        assert re.search("no embedded chunks", publisher.publish([_doc("Engine")]).stopped)
         client.embedded_chunks = real_chunks  # type: ignore[method-assign]
     assert store.load_sources() == []
     assert fake.sources == {}
@@ -490,6 +499,40 @@ def test_publish_command_to_open_notebook(
     assert all(s.chunks > 0 for s in fake.sources.values())
 
 
+def test_publish_command_in_parts(
+    synthetic: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    export = _copy_chat(synthetic, tmp_path)
+    monkeypatch.setenv("OPEN_NOTEBOOK_URL", URL)
+    monkeypatch.setattr("sarafan.publish.POLL_SECONDS", 0.0)
+    config = export.parent / "sarafan.toml"
+    text = config.read_text("utf-8")
+    assert "\n[publish]\n" in text
+    assert "embed_timeout = 900.0" in text
+    config.write_text(text.replace("[publish]\n", "[publish]\ndocuments_per_run = 2\n"), "utf-8")
+    fake = FakeOpenNotebook()
+    with serve(fake):
+        first = CliRunner().invoke(app, ["publish", str(export)])
+        assert first.exit_code == 0, first.output
+        assert ": 2 new, 0 changed, 0 unchanged" in first.output
+        assert "3 changed documents left (limit 2): run the same command again" in first.output
+        only = CliRunner().invoke(app, ["publish", str(export), "--only", "MISC", "--limit", "9"])
+        assert ": 1 new, 0 changed, 0 unchanged" in only.output
+        assert "left as they are: 4 documents outside --only 'MISC'" in only.output
+        fake.job_success = False
+        stopped = CliRunner().invoke(app, ["publish", str(export)])
+        assert stopped.exit_code == 1
+        assert "embedding " in stopped.output
+        assert " failed: Embedding count mismatch" in stopped.output
+        assert "Published 0 documents, 2 left" in stopped.output
+        assert "run the same command again later" in stopped.output
+        fake.job_success = True
+        rest = CliRunner().invoke(app, ["publish", str(export)])
+        assert ": 2 new, 0 changed, 3 unchanged" in rest.output
+        assert "left" not in rest.output
+    assert len(fake.sources) == 5
+
+
 def test_publish_command_errors(
     synthetic: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -524,7 +567,7 @@ def test_publish_command_interrupted(
 ) -> None:
     export = _copy_chat(synthetic, tmp_path)
 
-    def interrupt(self: FilePublisher, documents: object) -> None:
+    def interrupt(self: FilePublisher, documents: object, selection: object) -> None:
         raise KeyboardInterrupt
 
     monkeypatch.setattr(FilePublisher, "publish", interrupt)

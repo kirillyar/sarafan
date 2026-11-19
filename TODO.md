@@ -272,6 +272,12 @@ Part B, after publishing:
   (schema v11): a source is recorded as pending before sarafan waits for
   it, so an interrupted run's source is deleted by the next run. Cards
   naming a participant (`user_N`) are left out of documents.
+- [x] After the full run on chat B (104 documents, 21 MB, an embedding
+  provider with a daily quota): `publish --only TEXT` and `--limit N`
+  (smallest first; `[publish] documents_per_run`) publish part of the
+  documents and leave everything else as it is; a failed or stalled
+  embedding stops the run, keeps what is done and says what is left
+  (`[publish] embed_timeout`).
 - [x] `publish_authors` (off by default): every card names the people it
   relies on, linked to their messages, resolved locally at publish time.
 

@@ -88,10 +88,10 @@ from sarafan.private_eval import (
     RESULTS_FILE as PRIVATE_RESULTS_FILE,
 )
 from sarafan.publish import (
-    DEFAULT_TIMEOUT,
     FilePublisher,
     OpenNotebookPublisher,
     Publisher,
+    Selection,
     Waiter,
     run_notebook_check,
 )
@@ -493,7 +493,7 @@ def cards(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
 
 
 @app.command()
-def publish(
+def publish(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
     export: ExportPath,
     to_dir: Annotated[
         Path | None,
@@ -507,9 +507,28 @@ def publish(
         typer.Option(envvar="OPEN_NOTEBOOK_URL", help="open-notebook address."),
     ] = DEFAULT_URL,
     timeout: Annotated[
-        float,
-        typer.Option(help="Seconds to wait for one document to be embedded.", min=1),
-    ] = DEFAULT_TIMEOUT,
+        float | None,
+        typer.Option(
+            help="Seconds to wait for one document to be embedded "
+            "(default: [publish] embed_timeout in sarafan.toml).",
+            min=1,
+        ),
+    ] = None,
+    only: Annotated[
+        str | None,
+        typer.Option(
+            help="Publish only documents whose title contains this text (any case); "
+            "leave all others as they are."
+        ),
+    ] = None,
+    limit: Annotated[
+        int | None,
+        typer.Option(
+            help="Upload at most this many changed documents, smallest first "
+            "(default: [publish] documents_per_run for open-notebook); run again to continue.",
+            min=1,
+        ),
+    ] = None,
     partial: Annotated[
         bool,
         typer.Option(
@@ -522,11 +541,16 @@ def publish(
     """Build per-topic documents and publish them to open-notebook (or to files).
 
     Only changed documents are published again; sources of documents that no
-    longer exist are deleted, but only sources sarafan created itself.
+    longer exist are deleted, but only sources sarafan created itself, and
+    only by a run that leaves nothing selected unpublished. If embedding
+    fails or stalls (a quota, say), the run stops and the next one continues.
     The password, if open-notebook has one, comes from OPEN_NOTEBOOK_PASSWORD.
     """
     workspace = _open(export)
     config = workspace.config
+    if to_dir is None and limit is None:
+        limit = config.publish.documents_per_run
+    selection = Selection(only=only, limit=limit)
     try:
         with workspace.open_store() as store, contextlib.ExitStack() as stack:
             built = _documents(store, workspace, partial=partial)
@@ -541,9 +565,9 @@ def publish(
                     store,
                     notebook=config.notebook,
                     description=config.description,
-                    waiter=Waiter(timeout=timeout),
+                    waiter=Waiter(timeout=timeout or config.publish.embed_timeout),
                 )
-            report = publisher.publish(built.documents)
+            report = publisher.publish(built.documents, selection)
     except KeyboardInterrupt as exc:
         typer.echo(
             "interrupted; published documents are kept, a half-published one is deleted "
@@ -556,6 +580,7 @@ def publish(
     for warning in report.warnings:
         typer.echo(f"warning: {warning}", err=True)
     target = str(to_dir) if to_dir is not None else f"notebook {config.notebook!r} at {url}"
+    done = len(report.created) + len(report.replaced)
     typer.echo(
         f"published to {target}: {len(report.created)} new, {len(report.replaced)} changed, "
         f"{len(report.unchanged)} unchanged, {report.removed} removed"
@@ -564,6 +589,23 @@ def publish(
         typer.echo(f"  {title}")
     for name in report.removed_documents:
         typer.echo(f"  removed: {name}")
+    if report.outside:
+        typer.echo(f"left as they are: {report.outside} documents outside --only {only!r}")
+    if report.held:
+        typer.echo(
+            f"kept for now: {len(report.held)} documents that no longer exist; a run that "
+            "publishes everything selected removes them"
+        )
+    if report.stopped:
+        raise _fail(
+            f"stopped: {report.stopped}. Published {done} documents, {len(report.left)} left; "
+            "an embedding quota or rate limit may be used up: run the same command again later"
+        )
+    if report.left:
+        typer.echo(
+            f"{len(report.left)} changed documents left (limit {limit}): run the same command "
+            "again to continue"
+        )
 
 
 def _current_cards(store: Store, config: ChatConfig) -> tuple[list[Card], int, int, int]:

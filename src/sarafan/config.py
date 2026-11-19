@@ -38,6 +38,7 @@ DEFAULT_TOPIC_MAX_CARDS = 300  # larger ones are split by year
 DEFAULT_LLM_MODEL = "claude-haiku-5-5"
 DEFAULT_LLM_PRICES = Prices(input=0.10, output=0.50, cache_read=0.01, cache_write=0.125)
 MESSAGE_ID_PLACEHOLDER = "{message_id}"
+DEFAULT_EMBED_TIMEOUT = 900.0  # seconds to wait for one document to be embedded
 
 NonEmptyStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
@@ -75,6 +76,17 @@ class TopicSpec(BaseModel):
     @classmethod
     def _from_title(cls, value: object) -> object:
         return {"title": value} if isinstance(value, str) else value
+
+
+class PublishSettings(BaseModel):
+    """Publishing to open-notebook."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    # Changed documents uploaded per run, to stay under a daily embedding
+    # quota; None uploads all of them.
+    documents_per_run: int | None = Field(default=None, ge=1)
+    embed_timeout: float = Field(default=DEFAULT_EMBED_TIMEOUT, gt=0)
 
 
 class LLMSettings(BaseModel):
@@ -129,6 +141,7 @@ class ChatConfig(BaseModel):
     # Name the people whose messages a card relies on (local names, at publish time).
     publish_authors: bool = False
     llm: LLMSettings = Field(default_factory=LLMSettings)
+    publish: PublishSettings = Field(default_factory=PublishSettings)
 
     @model_validator(mode="after")
     def _check_join_window(self) -> Self:
@@ -227,7 +240,21 @@ def dump_config(config: ChatConfig) -> str:
     doc.add("chat", chat)
     doc.add(tomlkit.nl())
     doc.add("llm", _llm_table(config.llm))
+    doc.add(tomlkit.nl())
+    doc.add("publish", _publish_table(config.publish))
     return tomlkit.dumps(doc)
+
+
+def _publish_table(publish: PublishSettings) -> tomlkit.items.Table:
+    table = tomlkit.table()
+    table.add(tomlkit.comment("Upload at most this many changed documents per run (to stay under"))
+    table.add(tomlkit.comment("a daily embedding quota); the next run continues. Unlimited when"))
+    table.add(tomlkit.comment("left out, e.g. documents_per_run = 20."))
+    if publish.documents_per_run is not None:
+        table.add("documents_per_run", publish.documents_per_run)
+    table.add(tomlkit.comment("Seconds to wait for open-notebook to embed one document."))
+    table.add("embed_timeout", publish.embed_timeout)
+    return table
 
 
 def _add_document_settings(doc: tomlkit.TOMLDocument, config: ChatConfig) -> None:

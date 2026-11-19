@@ -178,3 +178,14 @@ def test_topics_accept_titles_and_tables(tmp_path: Path) -> None:
     ]
     write_config(path, load_config(path))
     assert '{title = "Engine", description = ""}' in path.read_text("utf-8")
+
+
+def test_publish_settings_round_trip(tmp_path: Path) -> None:
+    path = tmp_path / "sarafan.toml"
+    write_config(path, _config())
+    assert "\ndocuments_per_run =" not in path.read_text("utf-8")  # unlimited by default
+    limited = _config(publish={"documents_per_run": 20, "embed_timeout": 300.0})
+    write_config(path, limited)
+    assert load_config(path) == limited
+    with pytest.raises(ValueError, match="documents_per_run"):
+        _config(publish={"documents_per_run": 0})

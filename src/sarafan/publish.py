@@ -5,6 +5,12 @@ the target match it: new and changed documents are written, unchanged ones
 are left alone, and documents that no longer exist are removed. Removal only
 ever touches what sarafan wrote itself: sources whose ids are stored in the
 chat's state, or files listed in the publisher's own manifest.
+
+A `Selection` publishes part of it: documents whose title contains a text,
+and at most so many changed documents, smallest first. Everything outside
+the selection stays exactly as it is, and documents that no longer exist
+are removed only by a run that leaves no selected document unpublished, so
+a renamed topic never disappears before its new document is there.
 """
 
 import datetime as dt
@@ -17,13 +23,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
+from sarafan.config import DEFAULT_EMBED_TIMEOUT
 from sarafan.documents import Document
 from sarafan.errors import SarafanError
 from sarafan.models import PublishedSource
 from sarafan.opennotebook import Notebook, OpenNotebookClient, OpenNotebookError
 from sarafan.storage import Store
 
-DEFAULT_TIMEOUT = 900.0  # seconds to wait for one source to be embedded
+DEFAULT_TIMEOUT = DEFAULT_EMBED_TIMEOUT
 POLL_SECONDS = 2.0
 MANIFEST_FILE = ".sarafan-documents-{chat_id}.json"  # one per chat
 CHECK_DOCUMENT = """# Sarafan check
@@ -49,10 +56,38 @@ class PublishReport:
     # topic part of their titles in open-notebook.
     removed_documents: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    # Selected changed documents not published by this run (limit, or a stop).
+    left: list[str] = field(default_factory=list)
+    outside: int = 0  # documents outside the selection, left as they are
+    # Documents that no longer exist, kept until a run publishes everything selected.
+    held: list[str] = field(default_factory=list)
+    stopped: str = ""  # why this run stopped uploading (embedding failed or stalled)
+
+
+@dataclass(frozen=True)
+class Selection:
+    """Which documents a run publishes; the default is all of them."""
+
+    only: str | None = None  # a text the title contains, case-insensitive
+    limit: int | None = None  # changed documents at most, smallest first
+
+    def matches(self, title: str) -> bool:
+        return self.only is None or self.only.casefold() in title.casefold()
+
+    def allows(self, published: int) -> bool:
+        """Whether one more changed document may be published after `published`."""
+        return self.limit is None or published < self.limit
+
+
+def publishing_order(document: Document) -> tuple[int, str]:
+    """Smallest first, so a first try is quick; then by title."""
+    return len(document.upload.encode("utf-8")), document.title
 
 
 class Publisher(Protocol):
-    def publish(self, documents: Sequence[Document]) -> PublishReport: ...
+    def publish(
+        self, documents: Sequence[Document], selection: Selection = Selection()
+    ) -> PublishReport: ...
 
 
 # Files
@@ -75,39 +110,54 @@ class FilePublisher:
     def manifest_path(self) -> Path:
         return self.directory / MANIFEST_FILE.format(chat_id=self.chat_id)
 
-    def publish(self, documents: Sequence[Document]) -> PublishReport:
+    def publish(
+        self, documents: Sequence[Document], selection: Selection = Selection()
+    ) -> PublishReport:
         report = PublishReport()
         manifest_path = self.manifest_path
         try:
             self.directory.mkdir(parents=True, exist_ok=True)
             written = self._manifest(manifest_path)
             names = _file_names(documents)
+            selected = [d for d in documents if selection.matches(d.title)]
+            report.outside = len(documents) - len(selected)
             foreign = sorted(
-                name
-                for name in names.values()
-                if name not in written and (self.directory / name).exists()
+                names[d.key]
+                for d in selected
+                if names[d.key] not in written and (self.directory / names[d.key]).exists()
             )
             if foreign:
                 raise SarafanError(
                     f"{self.directory} already has files sarafan did not write for this chat: "
                     f"{', '.join(foreign)}; move them or choose another folder"
                 )
-            current: dict[str, str] = {}
-            for document in documents:
+            manifest = dict(written)
+            changed: list[Document] = []
+            for document in selected:
                 name = names[document.key]
-                path = self.directory / name
-                current[name] = document.content_hash
-                if written.get(name) == document.content_hash and path.exists():
+                if written.get(name) == document.content_hash and (self.directory / name).exists():
                     report.unchanged.append(document.title)
+                else:
+                    changed.append(document)
+            for document in sorted(changed, key=publishing_order):
+                if not selection.allows(len(report.created) + len(report.replaced)):
+                    report.left.append(document.title)
                     continue
+                name = names[document.key]
                 (report.replaced if name in written else report.created).append(document.title)
-                path.write_text(document.content, encoding="utf-8")
-            for name in sorted(set(written) - set(current)):
+                (self.directory / name).write_text(document.content, encoding="utf-8")
+                manifest[name] = document.content_hash
+            for name in sorted(set(written) - set(names.values())):
+                title = name.removesuffix(".md")
+                if report.left or not selection.matches(title):
+                    report.held.append(title)
+                    continue
                 (self.directory / name).unlink(missing_ok=True)
+                del manifest[name]
                 report.removed += 1
-                report.removed_documents.append(name.removesuffix(".md"))
+                report.removed_documents.append(title)
             manifest_path.write_text(
-                json.dumps(current, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+                json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
                 encoding="utf-8",
             )
         except OSError as exc:
@@ -206,7 +256,16 @@ class OpenNotebookPublisher:
             return found
         return self.client.create_notebook(self.notebook_name, self.description)
 
-    def publish(self, documents: Sequence[Document]) -> PublishReport:
+    def publish(
+        self, documents: Sequence[Document], selection: Selection = Selection()
+    ) -> PublishReport:
+        """Publish the selected documents.
+
+        An embedding that fails or stalls (a provider quota or rate limit
+        looks like either) stops the run: no further document is started,
+        published ones stay, and the unfinished source is handled as an
+        interrupted run's. The report says why and what is left.
+        """
         report = PublishReport(warnings=preflight(self.client))
         notebook = self.notebook()
         report.removed += self._remove_pending(report.warnings)
@@ -214,23 +273,61 @@ class OpenNotebookPublisher:
         for source in self.store.load_sources():
             if source.state == "live":
                 live.setdefault(source.document_key, []).append(source)
-        for document in documents:
-            existing = live.pop(document.key, [])
-            kept = next((s for s in existing if self._is_current(s, document, notebook)), None)
-            if kept is not None:
-                report.unchanged.append(document.title)
-            else:
+        changed = self._keep_unchanged(documents, selection, live, notebook, report)
+        for document, existing in sorted(changed, key=lambda pair: publishing_order(pair[0])):
+            published = len(report.created) + len(report.replaced)
+            if report.stopped or not selection.allows(published):
+                report.left.append(document.title)
+                continue
+            try:
                 self._create(document, notebook)
-                (report.replaced if existing else report.created).append(document.title)
+            except (EmbeddingFailed, WaitTimeout) as exc:
+                report.stopped = str(exc)
+                report.left.append(document.title)
+                continue
+            (report.replaced if existing else report.created).append(document.title)
             for source in existing:
-                if source is not kept:
-                    self._remove(source)
-        for key, sources in live.items():  # documents that no longer exist
+                self._remove(source)
+        # What is left in `live` belongs to documents that no longer exist.
+        prefix = documents[0].title.removesuffix(documents[0].key) if documents else ""
+        for key, sources in live.items():
+            if report.left or not selection.matches(prefix + key):
+                report.held.append(key)
+                continue
             for source in sources:
                 self._remove(source)
             report.removed += 1
             report.removed_documents.append(key)
         return report
+
+    def _keep_unchanged(
+        self,
+        documents: Sequence[Document],
+        selection: Selection,
+        live: dict[str, list[PublishedSource]],
+        notebook: Notebook,
+        report: PublishReport,
+    ) -> list[tuple[Document, list[PublishedSource]]]:
+        """The selected documents that need uploading, with their current sources.
+
+        Takes every document's sources out of `live`; unchanged selected
+        documents are reported and lose any extra source.
+        """
+        changed = []
+        for document in documents:
+            existing = live.pop(document.key, [])
+            if not selection.matches(document.title):
+                report.outside += 1
+                continue
+            kept = next((s for s in existing if self._is_current(s, document, notebook)), None)
+            if kept is None:
+                changed.append((document, existing))
+                continue
+            report.unchanged.append(document.title)
+            for source in existing:
+                if source is not kept:
+                    self._remove(source)
+        return changed
 
     def _is_current(self, source: PublishedSource, document: Document, notebook: Notebook) -> bool:
         return (
@@ -344,9 +441,10 @@ class OpenNotebookPublisher:
             self._remove(source)
             raise
         except WaitTimeout as exc:
-            raise SarafanError(
+            raise WaitTimeout(
                 f"{exc}; the source stays recorded, and a later run deletes it once "
-                "open-notebook is done with it"
+                "open-notebook is done with it",
+                exc.embedding,
             ) from exc
         self.store.save_source(source.model_copy(update={"state": "live"}))
 
