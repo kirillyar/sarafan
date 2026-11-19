@@ -1,0 +1,226 @@
+"""Per-topic markdown documents built from the merged cards.
+
+One document per topic, titled `<chat name> — <topic>`. Topics with fewer
+than `topic_min_cards` cards (and cards of the `other` topic) go into one
+`<chat name> — <Misc title>` document; a document above `topic_max_cards`
+is split by the year of its questions.
+
+open-notebook splits markdown at every `#`, `##` and `###` heading and
+keeps sections under 400 tokens whole (see `docs/open-notebook-api.md`), so
+each card is exactly one `##` block: no body line may start like a heading,
+and each card repeats the chat name and topic, since the document title
+reaches only the first chunk. Source links are built from the cards'
+message ids and the current link template, not taken from extraction time.
+"""
+
+import datetime as dt
+import hashlib
+import json
+import re
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, field
+
+from sarafan.cards import CARD_TOKEN_LIMIT
+from sarafan.config import ChatConfig
+from sarafan.errors import SarafanError
+from sarafan.models import OTHER_TOPIC, Card
+from sarafan.windows import estimate_tokens
+
+# Questions whose word stems overlap by at least this Jaccard share are
+# placed next to each other.
+SIMILAR_QUESTIONS = 0.5
+STEM_LENGTH = 5  # a crude stem: the start of a word, enough to tie word forms
+MIN_WORD_LENGTH = 3
+SOURCE_LABEL = "telegram"
+
+_PSEUDONYM = re.compile(r"\buser_\d+\b")
+# A line that a markdown splitter would read as a heading: up to three spaces,
+# then one to six `#` followed by a space or the end of the line.
+_HEADING_LIKE = re.compile(r"^(\s*)(#{1,6})(?=\s|$)")
+_WORD = re.compile(r"\w+")
+_CONSENSUS = {"agreed": "Agreed", "disputed": "Disputed", "single": "Single report"}
+
+
+@dataclass(frozen=True)
+class Document:
+    key: str  # the title without the chat name; unique within a chat
+    title: str
+    topic: str  # the topic title, or the Misc title
+    content: str  # markdown with YAML frontmatter, as published
+    content_hash: str  # of the content without its generation time
+    cards: int
+
+
+@dataclass
+class Documents:
+    documents: list[Document] = field(default_factory=list)
+    named: int = 0  # cards left out because they name a participant
+    over_limit: int = 0  # cards above CARD_TOKEN_LIMIT, published anyway
+
+
+def build_documents(
+    cards: Iterable[Card], config: ChatConfig, *, generated_at: dt.datetime
+) -> Documents:
+    result = Documents()
+    titles = {t.title for t in config.topics}
+    by_topic: dict[str, list[Card]] = {}
+    for card in cards:
+        if any(_PSEUDONYM.search(text) for text in _texts(card)):
+            result.named += 1
+            continue
+        by_topic.setdefault(card.topic, []).append(card)
+    misc: list[Card] = []
+    groups: list[tuple[str, list[Card]]] = []
+    for topic in sorted(by_topic):
+        found = by_topic[topic]
+        if topic == OTHER_TOPIC or topic not in titles or len(found) < config.topic_min_cards:
+            misc.extend(found)
+        else:
+            groups.append((topic, found))
+    if misc:
+        groups.append((config.misc_title, misc))
+    seen: dict[str, str] = {}
+    for topic, found in groups:
+        for key, part in _split_by_year(topic, found, config.topic_max_cards):
+            if key.casefold() in seen:
+                raise SarafanError(
+                    f"two documents would be titled {key!r} (topics {seen[key.casefold()]!r} "
+                    f"and {topic!r}); rename the Misc title or a topic in sarafan.toml"
+                )
+            seen[key.casefold()] = topic
+            document, over = _document(key, topic, part, config, generated_at)
+            result.documents.append(document)
+            result.over_limit += over
+    return result
+
+
+def _texts(card: Card) -> list[str]:
+    return [card.question, card.answer, card.conditions, card.dispute]
+
+
+def _split_by_year(topic: str, cards: list[Card], limit: int) -> list[tuple[str, list[Card]]]:
+    if len(cards) <= limit:
+        return [(topic, cards)]
+    years: dict[int, list[Card]] = {}
+    for card in cards:
+        years.setdefault(card.date_from.year, []).append(card)
+    return [(f"{topic} ({year})", years[year]) for year in sorted(years, reverse=True)]
+
+
+def _document(
+    key: str, topic: str, cards: list[Card], config: ChatConfig, generated_at: dt.datetime
+) -> tuple[Document, int]:
+    chat = config.chat.name
+    title = f"{chat} — {key}"
+    blocks = [card_block(card, config, topic) for card in order_cards(cards)]
+    period = (
+        f"{min(c.date_from for c in cards).isoformat()} — "
+        f"{max(c.date_to for c in cards).isoformat()}"
+    )
+    meta = {"source": SOURCE_LABEL, "chat": chat, "topic": topic, "period": period}
+    head = [f"{name}: {_yaml_string(value)}" for name, value in meta.items()]
+    head.append(f"cards: {len(cards)}")
+    body = "\n\n".join([f"# {_one_line(title)}", *blocks]) + "\n"
+    stable = "\n".join(head) + "\n" + body
+    stamp = f"generated_at: {_yaml_string(generated_at.isoformat(timespec='seconds'))}"
+    content = "---\n" + "\n".join([*head, stamp]) + "\n---\n\n" + body
+    document = Document(
+        key=key,
+        title=title,
+        topic=topic,
+        content=content,
+        content_hash=hashlib.sha256(stable.encode("utf-8")).hexdigest(),
+        cards=len(cards),
+    )
+    over = sum(estimate_tokens(block) > CARD_TOKEN_LIMIT for block in blocks)
+    return document, over
+
+
+def _yaml_string(value: str) -> str:
+    """A double-quoted scalar: JSON strings are valid YAML."""
+    return json.dumps(value, ensure_ascii=False)
+
+
+def card_block(card: Card, config: ChatConfig, topic: str) -> str:
+    """One card as one `##` section.
+
+    `topic` is the document's topic; in the Misc document a card names its
+    own topic when it has one.
+    """
+    label = card.topic if card.topic not in {OTHER_TOPIC, topic} else topic
+    lines = [
+        f"## {_one_line(card.question)}",
+        f"*{_one_line(config.chat.name)} · {_one_line(label)}*",
+        "",
+        escape_headings(card.answer),
+    ]
+    if card.conditions:
+        lines += ["", f"Conditions: {escape_headings(card.conditions)}"]
+    status = _CONSENSUS[card.consensus]
+    if card.dispute:
+        status += f": {escape_headings(card.dispute)}"
+    period = card.date_from.isoformat()
+    if card.date_to != card.date_from:
+        period += f" — {card.date_to.isoformat()}"
+    links = ", ".join(f"[{i}]({config.chat.message_link(i)})" for i in card.message_ids)
+    lines += [
+        "",
+        f"{_sentence(status)} Confirmations: {card.confirmations}, "
+        f"objections: {card.objections}. {period}.",
+        f"Sources: {links}",
+    ]
+    return "\n".join(lines)
+
+
+def _sentence(text: str) -> str:
+    return text if text.endswith((".", "!", "?", "…")) else f"{text}."
+
+
+def escape_headings(text: str) -> str:
+    """Escape every line that would start a heading, so a card stays one chunk."""
+    return "\n".join(_HEADING_LIKE.sub(r"\1\\\2", line) for line in text.strip().splitlines())
+
+
+def _one_line(text: str) -> str:
+    return " ".join(text.split())
+
+
+def order_cards(cards: Sequence[Card]) -> list[Card]:
+    """Newest first, with similar questions next to each other.
+
+    Cards whose questions share enough word stems form a group (transitively);
+    groups go newest first by their newest card, cards within a group too.
+    """
+    stems = [_stems(card.question) for card in cards]
+    parent = list(range(len(cards)))
+
+    def root(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for i in range(len(cards)):
+        for j in range(i + 1, len(cards)):
+            if _similar(stems[i], stems[j]):
+                parent[root(j)] = root(i)
+    groups: dict[int, list[Card]] = {}
+    for i, card in enumerate(cards):
+        groups.setdefault(root(i), []).append(card)
+    ordered = [sorted(group, key=_newest, reverse=True) for group in groups.values()]
+    ordered.sort(key=lambda group: _newest(group[0]), reverse=True)
+    return [card for group in ordered for card in group]
+
+
+def _newest(card: Card) -> tuple[dt.date, int]:
+    return card.date_from, card.anchor_id
+
+
+def _stems(text: str) -> frozenset[str]:
+    words = _WORD.findall(text.casefold())
+    return frozenset(w[:STEM_LENGTH] for w in words if len(w) >= MIN_WORD_LENGTH)
+
+
+def _similar(first: frozenset[str], second: frozenset[str]) -> bool:
+    union = first | second
+    return bool(union) and len(first & second) / len(union) >= SIMILAR_QUESTIONS
