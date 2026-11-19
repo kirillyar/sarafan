@@ -13,6 +13,7 @@ import pytest
 from pydantic import ValidationError
 from typer.testing import CliRunner
 
+import sarafan.cards as cards_module
 from sarafan.cards import (
     CARD_TOKEN_LIMIT,
     PROMPT_VERSION,
@@ -421,6 +422,20 @@ def test_sample_dry_run_and_budget(make_export: ExportFactory) -> None:
     assert 0 < stopped.extracted < 6
     assert len(results) == 3 + stopped.extracted  # finished units are kept
     assert client.summary.cost <= 0.09
+
+
+def test_a_changed_rendering_extracts_again(
+    make_export: ExportFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace = _workspace(make_export)
+    _extract(workspace, CardProvider())
+    original = cards_module.unit_turn
+    monkeypatch.setattr(cards_module, "unit_turn", lambda rendered: original(rendered) + " (v2)")
+    # The stored results and cached answers were for another turn text.
+    sample, merged, _, client = _extract(workspace, CardProvider(), sample=0.3, seed=7)
+    assert (sample.extracted, sample.reused) == (3, 0)
+    assert client.summary.requests == 3
+    assert {c.unit_id for c in merged} <= {u.unit_id for u, *_ in sample.samples}
 
 
 def _set_topics(workspace: Workspace, *titles: str) -> Workspace:

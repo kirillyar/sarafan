@@ -226,7 +226,8 @@ def foreign_script(text: str, script: str | None) -> str | None:
     return counts.most_common(1)[0][0]
 
 
-def card_request(config: ChatConfig, rendered: RenderedUnit) -> Request:
+def unit_turn(rendered: RenderedUnit) -> str:
+    """What the model is told about one unit: its messages and the language hint."""
     body = rendered.text
     script = rendered.script
     if script and script != "LATIN":
@@ -235,13 +236,17 @@ def card_request(config: ChatConfig, rendered: RenderedUnit) -> Request:
             f"\n\n(These messages are written mostly in {script.title()} script: write "
             "every card field in their language, not in English.)"
         )
+    return body
+
+
+def card_request(config: ChatConfig, rendered: RenderedUnit) -> Request:
     return Request(
         instructions=instructions(config),
-        turns=(Turn("user", body),),
+        turns=(Turn("user", unit_turn(rendered)),),
         schema=UnitAnswer.model_json_schema(),
         schema_name="cards",
         max_output_tokens=OUTPUT_TOKENS,
-        context={"script": script},
+        context={"script": rendered.script},
     )
 
 
@@ -254,6 +259,15 @@ def request_hash(client: LLMClient, config: ChatConfig) -> str:
     template = replace(card_request(config, RenderedUnit("", {}, frozenset(), None)), turns=())
     key = client.full_key(template, client.key("", ""))
     return hashlib.sha256(f"{key.model}\n{key.request_hash}".encode()).hexdigest()
+
+
+def unit_request_hash(fingerprint: str, rendered: RenderedUnit) -> str:
+    """The request one unit is sent as: `request_hash` plus the unit's turn.
+
+    A stored result is reused only while this matches, so a change in how
+    units are rendered or hinted sends them again.
+    """
+    return hashlib.sha256(f"{fingerprint}\n{unit_turn(rendered)}".encode()).hexdigest()
 
 
 # From drafts to cards
@@ -410,20 +424,22 @@ def extract_cards(  # noqa: PLR0913 - one stage run with its options
         stored_cards.setdefault(candidate.unit_id, []).append(candidate)
     fingerprint = request_hash(client, config)
     run = CardsRun(units=len(units), selected=len(selected), sampling=sample is not None)
-    to_send: list[tuple[ReadUnit, RenderedUnit]] = []
+    to_send: list[tuple[ReadUnit, RenderedUnit, str]] = []
     for unit in selected:
         stored = results.get(unit.unit_id)
-        if stored and stored.status != "failed" and _up_to_date(stored, unit, fingerprint):
+        rendered = render_unit(unit, messages)
+        unit_hash = unit_request_hash(fingerprint, rendered)
+        if stored and stored.status != "failed" and _up_to_date(stored, unit, unit_hash):
             run.reused += 1
             if not dry_run:
                 kept = sorted(stored_cards.get(unit.unit_id, []), key=lambda c: c.position)
                 sized = [(c.card, c.tokens) for c in kept]
                 _tally(run, unit, messages, sized, stored.reason)
             continue
-        to_send.append((unit, render_unit(unit, messages)))
+        to_send.append((unit, rendered, unit_hash))
     jobs = [
         (card_request(config, rendered), client.key(unit.content_hash, f"cards-v{PROMPT_VERSION}"))
-        for unit, rendered in to_send
+        for unit, rendered, _ in to_send
     ]
     if dry_run:
         run.estimated_cost = client.estimate_all(jobs)
@@ -432,7 +448,7 @@ def extract_cards(  # noqa: PLR0913 - one stage run with its options
         # Answers come in completion order; every result is stored on its own
         # and the samples are sorted below, so the order leaves no trace.
         for index, answer in client.ask_all(jobs, UnitAnswer):
-            unit, rendered = to_send[index]
+            unit, rendered, unit_hash = to_send[index]
             run.extracted += 1
             _store_answer(
                 store,
@@ -442,7 +458,7 @@ def extract_cards(  # noqa: PLR0913 - one stage run with its options
                 answer,
                 config=config,
                 messages=messages,
-                fingerprint=fingerprint,
+                unit_hash=unit_hash,
             )
             if progress is not None:
                 progress(run.extracted, len(jobs), client.summary.cost)
@@ -455,11 +471,11 @@ def extract_cards(  # noqa: PLR0913 - one stage run with its options
     return run
 
 
-def _up_to_date(stored: UnitResult | None, unit: ReadUnit, fingerprint: str) -> bool:
+def _up_to_date(stored: UnitResult | None, unit: ReadUnit, unit_hash: str) -> bool:
     return (
         stored is not None
         and stored.content_hash == unit.content_hash
-        and stored.request_hash == fingerprint
+        and stored.request_hash == unit_hash
     )
 
 
@@ -472,7 +488,7 @@ def _store_answer(  # noqa: PLR0913 - one unit's answer with what it was read fr
     *,
     config: ChatConfig,
     messages: dict[int, StoredMessage],
-    fingerprint: str,
+    unit_hash: str,
 ) -> None:
     if isinstance(answer, LLMError):  # refused, cut off, or invalid after retries
         run.failed += 1
@@ -481,7 +497,7 @@ def _store_answer(  # noqa: PLR0913 - one unit's answer with what it was read fr
             unit.unit_id,
             prompt_version=PROMPT_VERSION,
             content_hash=unit.content_hash,
-            request_hash=fingerprint,
+            request_hash=unit_hash,
             status="failed",
             reason=str(answer),
         )
@@ -495,7 +511,7 @@ def _store_answer(  # noqa: PLR0913 - one unit's answer with what it was read fr
         unit.unit_id,
         prompt_version=PROMPT_VERSION,
         content_hash=unit.content_hash,
-        request_hash=fingerprint,
+        request_hash=unit_hash,
         status="cards" if cards else "empty",
         reason=reason,
         cards=sized,
@@ -556,8 +572,14 @@ def merged_cards(store: Store, kind: UnitKind, fingerprint: str) -> list[CardCan
 def current_units(store: Store, kind: UnitKind, fingerprint: str) -> list[ReadUnit]:
     """Units whose stored result matches their content and the current request."""
     results = store.load_unit_results(kind, PROMPT_VERSION)
-    units = load_units(store, kind)
-    return [u for u in units if _up_to_date(results.get(u.unit_id), u, fingerprint)]
+    messages = {m.message_id: m for m in store.load_messages()}
+    return [
+        u
+        for u in load_units(store, kind)
+        if _up_to_date(
+            results.get(u.unit_id), u, unit_request_hash(fingerprint, render_unit(u, messages))
+        )
+    ]
 
 
 def write_sample(path: Path, run: CardsRun) -> None:

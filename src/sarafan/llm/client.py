@@ -303,8 +303,8 @@ class LLMClient:
         """A validated answer, from the cache or from the provider.
 
         The key is completed with a hash of the request itself, so a changed
-        instruction text, topic list, schema or provider option never reuses
-        an old answer.
+        instruction text, topic list, rendered turn, schema or provider option
+        never reuses an old answer.
         """
         key = self.full_key(request, key)
         cached = self._cached(key, answer)
@@ -473,8 +473,9 @@ class LLMClient:
 
     def full_key(self, request: Request, key: CacheKey) -> CacheKey:
         """The cache key of `request`: `key` plus a hash of the request itself."""
+        turns = [[turn.role, turn.text] for turn in request.turns]
         payload = json.dumps(
-            [request.instructions, request.schema, self.provider.options()],
+            [request.instructions, turns, request.schema, self.provider.options()],
             ensure_ascii=False,
             sort_keys=True,
         )

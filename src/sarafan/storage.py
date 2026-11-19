@@ -300,7 +300,7 @@ SCHEMA_VERSION = len(MIGRATIONS)
 class UnitResult:
     unit_id: str
     content_hash: str
-    request_hash: str
+    request_hash: str  # the request the unit was sent as, its rendered turn included
     status: str  # "cards", "empty" or "failed"
     reason: str
 

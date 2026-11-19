@@ -191,8 +191,9 @@ another window holds it. When overlapping windows give a card for the same
 anchor, the one relying on more messages wins, ties going to the earlier
 window; all candidates stay stored. Results are kept per window and prompt
 version, so a rerun only sends new or changed windows (and retries failed
-ones); a new prompt version starts afresh. Changed topics, chat description
-or model also send every window again, so after adding a topic to
+ones); a new prompt version starts afresh. Changed topics, chat description,
+model or the way a window is rendered for the model also send every window
+again, so after adding a topic to
 `sarafan.toml` a rerun sorts the cards into it; until a window is sent
 again, its old cards are left out of the merged set.
 
@@ -329,14 +330,14 @@ message), and card fields in another script than their window.
 
 | Metric (better) | v2 |
 |---|---:|
-| recall (higher) | 0.969 |
-| noise (lower) | 0.030 |
-| consensus_match (higher) | 0.841 |
-| topic_match (higher) | 0.809 |
-| merged_per_fact (lower) | 1.032 |
-| duplicates_in_unit (lower) | 0.000 |
+| recall (higher) | 1.000 |
+| noise (lower) | 0.069 |
+| consensus_match (higher) | 0.846 |
+| topic_match (higher) | 0.800 |
+| merged_per_fact (lower) | 1.046 |
+| duplicates_in_unit (lower) | 0.010 |
 | kind_pairs (lower) | 0.000 |
-| cards_per_unit (lower) | 3.296 |
+| cards_per_unit (lower) | 3.593 |
 | empty_share (lower) | 0.074 |
 | empty_share_without_facts (higher) | 1.000 |
 | wrong_language (lower) | 0.000 |

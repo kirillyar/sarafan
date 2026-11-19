@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner
 
+import sarafan.cards as cards_module
 from sarafan.cards import PROMPT_VERSION
 from sarafan.cli import app
 from sarafan.errors import SarafanError
@@ -223,6 +224,17 @@ def test_public_eval_records_then_replays(tmp_path: Path) -> None:
 
     with pytest.raises(SarafanError, match="replay mode"):
         run_public_eval(tmp_path / "missing", tmp_path / "none.jsonl", provider=_provider())
+
+
+def test_a_changed_turn_misses_the_replay_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache = tmp_path / CACHE_FILE
+    run_public_eval(tmp_path / "live", cache, live=True, provider=_provider())
+    original = cards_module.unit_turn
+    monkeypatch.setattr(cards_module, "unit_turn", lambda rendered: original(rendered) + " (v2)")
+    with pytest.raises(SarafanError, match="replay mode"):
+        run_public_eval(tmp_path / "replay", cache, provider=_provider())
 
 
 def test_a_stopped_eval_keeps_the_paid_answers(tmp_path: Path) -> None:
