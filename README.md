@@ -283,5 +283,48 @@ mix conversations. With `--forum` the chat is a forum: topics
 are created first, posts in a topic carry the topic marker, real replies
 keep their parent, some messages stay in General, and the ground truth adds
 the topic of every message. The chat text is Russian, like the target
-chats; it lives in `src/sarafan/synth/templates_ru.toml`, the only file in
-the repository allowed to contain Russian.
+chats; it lives in `src/sarafan/synth/templates_ru.toml`. That file and the
+recorded model answers on this chat (`evals/public_cache.jsonl`) are the
+only files in the repository allowed to contain Russian.
+
+### Evals
+
+`sarafan eval run` builds the synthetic chat (seed 42) in a temporary
+folder with smaller windows (24 messages, step 16), extracts cards and
+scores them against the ground truth; no LLM judges the cards. A card
+matches a fact when it relies on the fact's question, answer or report
+message. The model answers come from `evals/public_cache.jsonl`, so the run
+is free and needs no key; CI runs it and fails on a missing answer or on a
+metric worse than the one recorded for the current prompt version in
+`evals/public_results.json`.
+
+```sh
+uv run sarafan eval run                    # replay and check against the record
+uv run --env-file .env sarafan eval run --live --save   # after a prompt change: record answers and results
+uv run sarafan eval diff 2 3               # metrics of two prompt versions side by side
+uv run sarafan eval table                  # all versions as the Markdown table below
+```
+
+Metrics: recall (facts that got a card; per hard case in the results
+file), noise (cards matching no fact; per message role in the results
+file), consensus and topic match (of the first card per found fact),
+merged cards per found fact, duplicates within a window (extra cards on a
+fact already matched there) and qa/experience pairs on one fact, cards per
+window, empty share (of all windows, and of windows without any fact
+message), and card fields in another script than their window.
+
+| Metric (better) | v2 |
+|---|---:|
+| recall (higher) | 0.969 |
+| noise (lower) | 0.030 |
+| consensus_match (higher) | 0.841 |
+| topic_match (higher) | 0.809 |
+| merged_per_fact (lower) | 1.032 |
+| duplicates_in_unit (lower) | 0.000 |
+| kind_pairs (lower) | 0.000 |
+| cards_per_unit (lower) | 3.296 |
+| empty_share (lower) | 0.074 |
+| empty_share_without_facts (higher) | 1.000 |
+| wrong_language (lower) | 0.000 |
+
+Prompt v2, `claude-haiku-5-5`, 65 facts, 27 windows (2 without a fact).
