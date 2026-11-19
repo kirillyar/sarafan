@@ -747,7 +747,12 @@ def _deduplicated(store: Store, config: ChatConfig, cards: list[Card], *, partia
         keep_apart=lambda card: mentions_participant(card, pattern),
     )
     if not applied.ran:
-        typer.echo("note: `sarafan dedup` has not run; publishing the cards unmerged", err=True)
+        why = (
+            f"dedup undone for {', '.join(applied.reset)}"
+            if applied.reset
+            else "`sarafan dedup` has not run"
+        )
+        typer.echo(f"note: {why}; publishing the cards unmerged", err=True)
         return applied
     if applied.stale:
         topics = len(topic_cards(cards))

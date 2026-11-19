@@ -394,6 +394,10 @@ def test_a_changed_topic_is_grouped_again_and_stale_until_then(store: Store) -> 
 def test_resetting_one_topic_keeps_the_others_merged(store: Store) -> None:
     oil = [_card(1, "oil"), _card(2, "oil")]
     tyres = [_card(3, "studs", topic="Tyres"), _card(4, "studs", topic="Tyres")]
+    # Without any result, a reset (or a typo) leaves no mark behind.
+    assert reset_topics(store, ["Engine", "Engnie"]) == 0
+    assert store.load_dedup() == {}
+    assert (_applied(store, cards=[*oil, *tyres]).ran, _applied(store).stale) == (False, [])
     client = _client(store, DedupProvider())
     run_dedup(store, client, _config(), [*oil, *tyres])
     assert _applied(store, cards=[*oil, *tyres]).merged == 2
@@ -404,6 +408,11 @@ def test_resetting_one_topic_keeps_the_others_merged(store: Store) -> None:
     run = run_dedup(store, _client(store, DedupProvider()), _config(), [*oil, *tyres])
     assert (run.reused, run.grouped) == (1, 1)  # the next run groups it again
     assert _applied(store, cards=[*oil, *tyres]).merged == 2
+    # Marks alone are no result: with every topic reset nothing is stale.
+    assert reset_topics(store, ["Engine", "Tyres", "Engnie"]) == 2
+    applied = _applied(store, cards=[*oil, *tyres, _card(5, "x", topic="Brakes")])
+    assert (applied.ran, applied.stale, applied.reset) == (False, [], ["Engine", "Tyres"])
+    assert set(store.load_dedup()) == {"Engine", "Tyres"}
     assert reset_topics(store, None) == 2
     assert store.load_dedup() == {}
 
@@ -655,7 +664,7 @@ def test_dedup_command_and_publishing(
     )
     again = runner.invoke(app, ["publish", export, "--to-dir", out])
     assert again.exit_code == 0, again.output
-    assert "dedup: 0 merged cards in place of 0; undone for Engine" in again.output
+    assert "note: dedup undone for Engine; publishing the cards unmerged" in again.stderr
     assert "documents: 1 from 5 cards" in again.output
     everything = runner.invoke(app, ["dedup", export, "--reset"])
     assert "publish uses the original cards until" in everything.output

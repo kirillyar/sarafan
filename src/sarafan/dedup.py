@@ -587,7 +587,9 @@ def apply_dedup(
     content of the others is not lost with it.
     """
     by_topic = topic_cards(cards)
-    applied = Applied(cards=[], ran=bool(stored))
+    # Marks of reset topics alone are no dedup result.
+    ran = any(result.request_hash != RESET_MARK for result in stored.values())
+    applied = Applied(cards=[], ran=ran)
     for topic in sorted(by_topic):
         found = by_topic[topic]
         result = stored.get(topic)
@@ -596,7 +598,7 @@ def apply_dedup(
             applied.cards.extend(found)
             continue
         if result is None or not is_current(result, found, fingerprint) or not result.complete:
-            if stored:
+            if ran:
                 applied.stale.append(topic)
             applied.cards.extend(found)
             continue
@@ -814,8 +816,9 @@ def reset_topics(store: Store, topics: list[str] | None) -> int:
     if topics is None:
         return store.delete_dedup()
     with store.transaction():
-        forgotten = store.delete_dedup(topics)
-        for topic in topics:
+        had = [t for t in topics if t in store.load_dedup()]
+        forgotten = store.delete_dedup(had)
+        for topic in had:  # a topic without results (or a typo) gets no mark
             store.save_dedup_topic(
                 topic,
                 prompt_version=PROMPT_VERSION,
