@@ -5,11 +5,12 @@ searchable knowledge documents and uploads them to
 [open-notebook](https://github.com/lfnovo/open-notebook).
 
 Stages, each runnable on its own and idempotent:
-prefilter → episode assembly → LLM card extraction → document build and publish.
+prefilter → windows → LLM card extraction → document build and publish.
 
-The unit of processing is a discussion episode (question plus replies), not a
-single message. Cards record opinions, not facts: they keep dates, source
-message links, and confirmation/objection counts.
+The model reads overlapping windows of consecutive messages with their reply
+threads as context (`docs/decisions.md` says why); episodes stay as a measured
+baseline (`unit = "episodes"`). Cards record opinions, not facts: they keep
+dates, source message links, and confirmation/objection counts.
 
 ## Workspace and CLI
 
@@ -19,7 +20,7 @@ message links, and confirmation/objection counts.
   title). State lives in `.sarafan/` in the same folder, so chats run in
   parallel.
 - Every other command takes the same export path and reads `sarafan.toml`.
-- `sarafan topics` proposes a topic list from a sample of episodes; the owner
+- `sarafan topics` proposes a topic list from a sample of windows; the owner
   edits it into `sarafan.toml`. Topics are per chat.
 
 ## Documents
