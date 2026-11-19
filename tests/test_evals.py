@@ -1,15 +1,36 @@
 """Card metrics against a ground truth, and the public eval on the synthetic chat."""
 
 import datetime as dt
+import json
+from pathlib import Path
 from typing import Any
 
 import pytest
+from typer.testing import CliRunner
 
+from sarafan.cards import PROMPT_VERSION
+from sarafan.cli import app
+from sarafan.errors import SarafanError
+from sarafan.evals import (
+    CACHE_FILE,
+    EVAL_SEED,
+    EVAL_WINDOW_SIZE,
+    RESULTS_FILE,
+    eval_config,
+    load_results,
+    metrics_of,
+    regressions,
+    run_public_eval,
+    save_results,
+)
 from sarafan.models import Card, StoredMessage
 from sarafan.storage import CardCandidate
+from sarafan.synth import write
 from sarafan.synth.evaluate import card_quality, match_fact
-from sarafan.synth.generator import GroundTruth, MessageRole, PlantedFact
+from sarafan.synth.generator import GroundTruth, MessageRole, PlantedFact, load_templates
 from sarafan.units import ReadUnit
+from sarafan.workspace import init_workspace, open_workspace
+from tests.test_cards import CardProvider
 
 START = dt.datetime(2024, 3, 1, 10, tzinfo=dt.UTC)
 # "Most owners use 5W-30 and change it often." in Russian, spelled with escapes.
@@ -175,3 +196,118 @@ def test_card_quality_of_nothing() -> None:
     quality = card_quality(TRUTH, [], [], [], messages={}, topic_titles=TITLES)
     assert quality.metrics()["recall"] == 0.0
     assert quality.metrics()["noise"] == 0.0
+
+
+# The public eval with a fake model
+
+
+def _provider() -> CardProvider:
+    return CardProvider()
+
+
+def test_public_eval_records_then_replays(tmp_path: Path) -> None:
+    cache = tmp_path / "evals" / CACHE_FILE
+    provider = _provider()
+    live = run_public_eval(tmp_path / "live", cache, live=True, provider=provider)
+    assert live.quality.facts == 65
+    assert live.quality.units == len(provider.requests)  # one request per window
+    assert live.quality.found > 0
+    assert live.summary.requests == len(provider.requests)
+    recorded = cache.read_text("utf-8").splitlines()
+    assert len(recorded) == live.quality.units  # only the answers this run used
+
+    silent = _provider()
+    replay = run_public_eval(tmp_path / "replay", cache, provider=silent)
+    assert silent.requests == []
+    assert replay.quality == live.quality
+
+    with pytest.raises(SarafanError, match="replay mode"):
+        run_public_eval(tmp_path / "missing", tmp_path / "none.jsonl", provider=_provider())
+
+
+def test_a_stopped_eval_keeps_the_paid_answers(tmp_path: Path) -> None:
+    cache = tmp_path / CACHE_FILE
+    with pytest.raises(SarafanError, match="stopped early"):
+        run_public_eval(tmp_path / "w", cache, live=True, budget=0.0, provider=_provider())
+    assert cache.read_text("utf-8") == ""
+
+
+def test_eval_config_uses_the_generator_topics(tmp_path: Path) -> None:
+    export, _ = write(EVAL_SEED, tmp_path)
+    init_workspace(export)
+    config = eval_config(open_workspace(export).config)
+    titles = {t.title for t in config.topics}
+    assert titles == {t for k, t in load_templates().forum_topics.items() if k != "offtopic"}
+    assert (config.window_size, config.unit) == (EVAL_WINDOW_SIZE, "windows")
+
+
+def test_results_per_prompt_version(tmp_path: Path) -> None:
+    path = tmp_path / RESULTS_FILE
+    assert load_results(path) == {}
+    save_results(path, 3, {"model": "m", "metrics": {"recall": 0.5, "noise": 0.2}})
+    save_results(path, 2, {"model": "m", "metrics": {"recall": 0.6, "noise": 0.1}})
+    assert list(load_results(path)) == ["2", "3"]
+    before, after = metrics_of(load_results(path), 2), metrics_of(load_results(path), 3)
+    assert regressions(before, after) == [("recall", 0.6, 0.5), ("noise", 0.1, 0.2)]
+    assert regressions(after, before) == []
+    assert regressions({"recall": 0.5}, {"recall": 0.5, "new": 1.0}) == []
+    with pytest.raises(SarafanError, match="no recorded eval results for prompt version 9"):
+        metrics_of(load_results(path), 9)
+    path.write_text('{"2": {"metrics": 1}}', "utf-8")
+    with pytest.raises(SarafanError, match="have no metrics"):
+        metrics_of(load_results(path), 2)
+    path.write_text("[]", "utf-8")
+    with pytest.raises(SarafanError, match="not a results file"):
+        load_results(path)
+
+
+def test_eval_commands(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("sarafan.evals.make_provider", lambda settings: _provider())
+    monkeypatch.chdir(tmp_path)
+    runner = CliRunner()
+
+    missing = runner.invoke(app, ["eval", "run"])
+    assert missing.exit_code == 1
+    assert "run `sarafan eval run --live` to record answers" in missing.output
+
+    unrecorded = runner.invoke(app, ["eval", "run", "--live"])
+    assert unrecorded.exit_code == 1, unrecorded.output
+    assert "sent: " in unrecorded.output
+    assert "no recorded results for prompt v" in unrecorded.output
+
+    saved = runner.invoke(app, ["eval", "run", "--save", "--keep", "kept"])
+    assert saved.exit_code == 0, saved.output
+    assert (tmp_path / "kept" / "result.json").exists()
+    assert "found by case: follow_up " in saved.output
+    results = json.loads((tmp_path / "evals" / RESULTS_FILE).read_text("utf-8"))
+    version = str(PROMPT_VERSION)
+    assert results[version]["counts"]["facts"] == 65
+
+    checked = runner.invoke(app, ["eval", "run"])
+    assert checked.exit_code == 0, checked.output
+    assert "no metric is worse than recorded" in checked.output
+
+    results["1"] = results[version] | {
+        "metrics": results[version]["metrics"] | {"recall": 0.0, "old_only": 1.0}
+    }
+    results[version]["metrics"]["recall"] = 1.0  # a record the replay cannot reach
+    (tmp_path / "evals" / RESULTS_FILE).write_text(json.dumps(results), "utf-8")
+    failed = runner.invoke(app, ["eval", "run"])
+    assert failed.exit_code == 1
+    assert "worse: recall 1.0000 -> " in failed.output
+
+    diff = runner.invoke(app, ["eval", "diff", "1", version])
+    assert diff.exit_code == 0, diff.output
+    assert "recall" in diff.output
+    assert "+1.0000" in diff.output
+    assert "old_only" in diff.output
+    assert runner.invoke(app, ["eval", "diff", "1", "9"]).exit_code == 1
+
+    table = runner.invoke(app, ["eval", "table"]).output
+    assert f"| Metric (better) | v1 | v{version} |" in table
+    assert "| recall (higher) | 0.000 | 1.000 |" in table
+
+    (tmp_path / "kept2").mkdir()
+    (tmp_path / "kept2" / "x").write_text("x")
+    assert "is not empty" in runner.invoke(app, ["eval", "run", "--keep", "kept2"]).output
+    assert runner.invoke(app, ["eval", "table", "--dir", "nowhere"]).exit_code == 1

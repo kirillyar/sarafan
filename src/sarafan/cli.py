@@ -4,6 +4,8 @@ Every command takes the path to a Telegram export (`result.json`); the
 workspace (`sarafan.toml` and `.sarafan/`) lives next to it.
 """
 
+import contextlib
+import tempfile
 import time
 from collections import Counter
 from pathlib import Path
@@ -31,6 +33,17 @@ from sarafan.episodes import (
     write_sample,
 )
 from sarafan.errors import SarafanError
+from sarafan.evals import (
+    CACHE_FILE,
+    RESULTS_FILE,
+    better_direction,
+    load_results,
+    metrics_of,
+    regressions,
+    result_record,
+    run_public_eval,
+    save_results,
+)
 from sarafan.llm.check import run_check
 from sarafan.llm.client import BudgetExceeded
 from sarafan.llm.factory import make_client
@@ -593,3 +606,138 @@ def llm_check(
     )
     if not all(r.valid for r in results):
         raise typer.Exit(code=1)
+
+
+# Evals on the synthetic chat
+
+eval_app = typer.Typer(
+    help="The public eval: card extraction on the synthetic chat against its ground truth.",
+    no_args_is_help=True,
+)
+app.add_typer(eval_app, name="eval")
+
+EvalsDir = Annotated[
+    Path,
+    typer.Option("--dir", help="Folder with the committed answer cache and the recorded results."),
+]
+
+
+@eval_app.command("run")
+def eval_run(
+    evals_dir: EvalsDir = Path("evals"),
+    live: Annotated[
+        bool,
+        typer.Option(
+            "--live",
+            help="Ask the model for answers the cache lacks and record them (costs money).",
+        ),
+    ] = False,
+    save: Annotated[
+        bool,
+        typer.Option(
+            "--save", help="Record the results for the current prompt version instead of checking."
+        ),
+    ] = False,
+    budget: Budget = None,
+    keep: Annotated[
+        Path | None,
+        typer.Option(help="Build the chat in this new folder and keep it, to look at the cards."),
+    ] = None,
+) -> None:
+    """Run the eval (from the committed answers by default) and check it against the record."""
+    results_path = evals_dir / RESULTS_FILE
+    with contextlib.ExitStack() as stack:
+        if keep is None:
+            workdir = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        elif keep.exists() and any(keep.iterdir()):
+            raise _fail(f"{keep} is not empty")
+        else:
+            workdir = keep
+        try:
+            run = run_public_eval(
+                workdir,
+                evals_dir / CACHE_FILE,
+                live=live,
+                budget=budget,
+                progress=ProgressLine("eval: windows"),
+            )
+        except KeyboardInterrupt as exc:
+            raise _interrupted("answers") from exc
+        except SarafanError as exc:
+            hint = (
+                "; run `sarafan eval run --live` to record answers" if "replay" in str(exc) else ""
+            )
+            raise _fail(f"{exc}{hint}") from exc
+    quality, metrics = run.quality, run.quality.metrics()
+    typer.echo(
+        f"public eval: prompt v{CARDS_PROMPT_VERSION}, {run.model}, {quality.facts} facts, "
+        f"{quality.units} windows, {quality.cards} merged cards"
+    )
+    if live:
+        summary = run.summary
+        typer.echo(f"sent: {summary.requests} requests, cost ${summary.cost:.4f}")
+    results = load_results(results_path)
+    recorded = results.get(str(CARDS_PROMPT_VERSION))
+    before = metrics_of(results, CARDS_PROMPT_VERSION) if recorded is not None else {}
+    typer.echo(f"{'metric':<28}{'recorded':>10}{'now':>10}  better")
+    for name, value in metrics.items():
+        old = f"{before[name]:.4f}" if name in before else "-"
+        typer.echo(f"{name:<28}{old:>10}{value:>10.4f}  {better_direction(name)}")
+    cases = ", ".join(f"{c} {f}/{t}" for c, (f, t) in quality.found_by_case.items())
+    typer.echo(f"found by case: {cases}")
+    noise = ", ".join(f"{r} {n}" for r, n in quality.noise_by_role.items()) or "none"
+    typer.echo(f"noise by role: {noise}")
+    if save:
+        save_results(results_path, CARDS_PROMPT_VERSION, result_record(run))
+        typer.echo(f"saved the results of prompt v{CARDS_PROMPT_VERSION} to {results_path}")
+        return
+    if recorded is None:
+        raise _fail(
+            f"no recorded results for prompt v{CARDS_PROMPT_VERSION} in {results_path}; "
+            "record them with `sarafan eval run --live --save`"
+        )
+    worse = regressions(before, metrics)
+    for name, old_value, new_value in worse:
+        typer.echo(f"worse: {name} {old_value:.4f} -> {new_value:.4f}", err=True)
+    if worse:
+        raise _fail(f"{len(worse)} metrics are worse than recorded")
+    typer.echo("no metric is worse than recorded")
+
+
+@eval_app.command("diff")
+def eval_diff(
+    old: Annotated[int, typer.Argument(help="Prompt version to compare from.")],
+    new: Annotated[int, typer.Argument(help="Prompt version to compare to.")],
+    evals_dir: EvalsDir = Path("evals"),
+) -> None:
+    """Print the recorded metrics of two prompt versions side by side."""
+    results = load_results(evals_dir / RESULTS_FILE)
+    try:
+        before, after = metrics_of(results, old), metrics_of(results, new)
+    except SarafanError as exc:
+        raise _fail(str(exc)) from exc
+    typer.echo(f"{'metric':<28}{'v' + str(old):>10}{'v' + str(new):>10}{'change':>10}")
+    worse = {name for name, _, _ in regressions(before, after)}
+    for name in sorted(before.keys() | after.keys(), key=list(after | before).index):
+        a, b = before.get(name), after.get(name)
+        change = f"{b - a:+.4f}" if a is not None and b is not None else ""
+        mark = "  worse" if name in worse else ""
+        left = f"{a:.4f}" if a is not None else "-"
+        right = f"{b:.4f}" if b is not None else "-"
+        typer.echo(f"{name:<28}{left:>10}{right:>10}{change:>10}{mark}")
+
+
+@eval_app.command("table")
+def eval_table(evals_dir: EvalsDir = Path("evals")) -> None:
+    """Print the recorded results of every prompt version as a Markdown table."""
+    results = load_results(evals_dir / RESULTS_FILE)
+    if not results:
+        raise _fail(f"no recorded results in {evals_dir / RESULTS_FILE}")
+    versions = sorted(results, key=int)
+    columns = {v: metrics_of(results, int(v)) for v in versions}
+    names = list(columns[versions[-1]])
+    typer.echo("| Metric (better) | " + " | ".join(f"v{v}" for v in versions) + " |")
+    typer.echo("|---|" + "---:|" * len(versions))
+    for name in names:
+        cells = [f"{columns[v][name]:.3f}" if name in columns[v] else "-" for v in versions]
+        typer.echo(f"| {name} ({better_direction(name)}) | " + " | ".join(cells) + " |")

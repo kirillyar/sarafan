@@ -564,6 +564,7 @@ class FileCache:
     def __init__(self, path: Path) -> None:
         self.path = path
         self._entries: dict[CacheKey, str] = {}
+        self._used: set[CacheKey] = set()  # read or written since loading
         if path.exists():
             for line in path.read_text("utf-8").splitlines():
                 if line.strip():
@@ -577,12 +578,18 @@ class FileCache:
                     self._entries[key] = row["response"]
 
     def get(self, key: CacheKey) -> str | None:
-        return self._entries.get(key)
+        found = self._entries.get(key)
+        if found is not None:
+            self._used.add(key)
+        return found
 
     def put(self, key: CacheKey, response: str) -> None:
         self._entries[key] = response
+        self._used.add(key)
 
-    def save(self) -> None:
+    def save(self, *, only_used: bool = False) -> None:
+        """Write the file; with `only_used`, just the answers read or added since loading."""
+        entries = {k: v for k, v in self._entries.items() if not only_used or k in self._used}
         lines = [
             json.dumps(
                 {
@@ -595,7 +602,7 @@ class FileCache:
                 ensure_ascii=False,
                 sort_keys=True,
             )
-            for key, response in sorted(self._entries.items())
+            for key, response in sorted(entries.items())
         ]
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.path.write_text("".join(f"{line}\n" for line in lines), "utf-8")
