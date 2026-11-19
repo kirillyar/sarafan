@@ -26,6 +26,7 @@ from sarafan.publish import (
     run_notebook_check,
 )
 from sarafan.storage import Store
+from sarafan.tokens import chunk_counter
 from tests.opennotebook_fake import URL, FakeJob, FakeOpenNotebook, serve
 
 CHAT_ID = 1234
@@ -712,7 +713,12 @@ def test_publish_names_the_people_of_each_card(synthetic: Path, tmp_path: Path) 
         for line in path.read_text("utf-8").splitlines()
         if line.startswith("People: ")
     ]
-    assert len(lines) == 73
+    counter = chunk_counter()
+    assert f"(tokens counted {counter.name})" in result.output
+    if counter.exact:
+        assert len(lines) == 73  # the synthetic cards are small: every one has room
+    else:  # the bound leaves the line out of the cards it cannot prove fit
+        assert 0 < len(lines) < 73
     assert all(line.count(" (asked, ") + line.count(" (reported, ") == 1 for line in lines)
     missing = [line for line in lines if not any(f"{name} (" in line for name in names)]
     assert not missing, (missing[:3], sorted(names)[:10])
