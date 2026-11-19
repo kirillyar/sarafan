@@ -319,7 +319,8 @@ The model answers differ from run to run, so recording a prompt version
 for replay and is the bar CI checks, and all of them give each metric's mean
 and spread (max minus min). `eval diff` compares means and marks a change no
 larger than the spread of either version as `within spread`: noise, not a
-difference between the prompts.
+difference between the prompts. A metric missing from some of the runs (a
+share of nothing there) gets no mean and is shown as incomplete.
 
 ```sh
 uv run sarafan eval run                    # replay and check against the record
