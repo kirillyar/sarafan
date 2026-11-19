@@ -32,6 +32,7 @@ from sarafan.dedup import (
     run_dedup,
     write_sample,
 )
+from sarafan.errors import SarafanError
 from sarafan.llm.client import LLMClient
 from sarafan.llm.providers import ProviderError
 from sarafan.llm.types import Completion, LLMError, Prices, Request, Usage
@@ -427,6 +428,46 @@ def test_a_merged_card_kept_apart_leaves_its_cards_alone(store: Store) -> None:
     assert {c.anchor_id for c in applied.cards} == {10, 20, 30, 40, 60, 70, 80}
 
 
+class SplittingProvider(DedupProvider):
+    """Merges only the first two cards of a group of three or more."""
+
+    def complete(self, request: Request) -> Completion:
+        completion = super().complete(request)
+        if request.schema_name != "merges":
+            return completion
+        answer = json.loads(completion.text)
+        for merge in answer["merges"]:
+            merge["cards"] = merge["cards"][:2]
+        return Completion(json.dumps(answer), completion.usage)
+
+
+def test_verdicts_of_the_merge_step(store: Store) -> None:
+    run, _ = _run(store, SplittingProvider(keep_tag="filter"))
+    v = run.verdicts
+    # oil (10, 30, 60): two merged, one left apart; filter (20, 50): kept apart.
+    assert (v.groups, v.whole, v.split, v.kept, v.waiting) == (2, 0, 1, 1, 0)
+    assert (v.grouped_cards, v.left_apart, v.merged_cards) == (5, 3, 1)
+    assert v.merged_pairs == {frozenset({10, 30})}
+
+
+def test_one_topic_is_run_alone_and_the_others_are_left_as_they_are(store: Store) -> None:
+    _run(store, DedupProvider())
+    before = store.load_dedup()["Tyres"]
+    changed = [_card(10, "oil", answer="A newer answer."), *CARDS[1:]]
+    provider = DedupProvider()
+    run = run_dedup(store, _client(store, provider), _config(), changed, topic="Engine")
+    assert (run.topics, run.grouped, run.reused) == (1, 1, 0)
+    assert [c.topic for c in run.counts] == ["Engine"]
+    assert all("#studs" not in r.turns[0].text for r in provider.requests)
+    assert store.load_dedup()["Tyres"] == before  # untouched, still current
+    assert _applied(store, cards=changed).stale == []
+    # A topic run never forgets other topics, even without their cards.
+    run_dedup(store, _client(store, provider), _config(), changed[:6], topic="Engine")
+    assert set(store.load_dedup()) == {"Engine", "Tyres"}
+    with pytest.raises(SarafanError, match="no current cards in topic 'Brakes'"):
+        run_dedup(store, _client(store, provider), _config(), changed, topic="Brakes")
+
+
 def test_results_of_topics_without_cards_are_forgotten(store: Store) -> None:
     _run(store, DedupProvider())
     client = _client(store, DedupProvider())
@@ -591,6 +632,11 @@ def test_compare_portions_counts_pairs(store: Store) -> None:
     assert result.only == (0, 0)
     assert result.largest_recheck == (0, 3)
     assert result.capped == (0, 0)
+    # The merge step takes every group whole at both sizes.
+    for verdicts in result.verdicts:
+        assert (verdicts.groups, verdicts.whole, verdicts.split, verdicts.kept) == (2, 2, 0, 0)
+        assert (verdicts.grouped_cards, verdicts.left_apart, verdicts.merged_cards) == (5, 0, 2)
+    assert result.shared_merged_pairs == 4
     with pytest.raises(LLMError, match="portion size 400"):
         compare_portions(_client(store, BrokenGrouping()), _config(), CARDS[6:], (400, 2))
 
@@ -652,7 +698,12 @@ def test_dedup_command_and_publishing(
     sample = runner.invoke(app, ["dedup", export, "--sample", "1"])
     assert sample.exit_code == 0, sample.output
     assert "dedup: grouping: 1/1 done" in sample.stderr
-    assert "wrote 1 groups to" in sample.output
+    for line in (
+        "wrote 1 groups to",
+        "merge step on the sample: 1 groups answered: merged whole 1",
+        "merge step: 1 groups answered: merged whole 1, split 0, kept apart 0; 1 waiting",
+    ):
+        assert line in sample.output
     assert (workspace.state_dir / "dedup_sample.txt").read_text("utf-8").startswith("=== Engine")
     stale = runner.invoke(app, ["publish", export, "--to-dir", out])
     assert stale.exit_code == 1
@@ -709,10 +760,16 @@ def test_dedup_command_compares_portion_sizes(
         compare.output
     )
     assert "portion size 2: " in compare.output
+    assert (
+        "  merge step at 400: 2 groups answered: merged whole 2, split 0, kept apart 0; "
+        "0 waiting or failing; of 4 grouped cards 0 left apart, the rest in 2 merged cards"
+    ) in compare.output
+    assert "  cards before -> after: 5 -> 3" in compare.output
+    assert "merged pairs: 2 at 400, 2 at 2, 2 shared" in compare.output
     priced = runner.invoke(
         app, ["dedup", export, "--compare", "400,2", "--topic", "Engine", "--dry-run"]
     )
-    assert "before rechecks (nothing sent)" in priced.output
+    assert "before rechecks and merges (nothing sent)" in priced.output
 
 
 def test_publish_warns_about_failed_and_held_back_merges(

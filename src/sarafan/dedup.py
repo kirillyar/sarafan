@@ -44,6 +44,7 @@ from sarafan.cards import (
 )
 from sarafan.config import ChatConfig
 from sarafan.documents import card_block
+from sarafan.errors import SarafanError
 from sarafan.llm.client import BudgetExceeded, CacheKey, LLMClient, Progress
 from sarafan.llm.providers import ProviderError
 from sarafan.llm.types import LLMError, Request, Turn
@@ -620,6 +621,51 @@ def apply_dedup(
 FAILING = frozenset({"failed", "unchecked"})
 
 
+@dataclass
+class Verdicts:
+    """What the merge step made of the groups the grouping step proposed."""
+
+    groups: int = 0  # groups with a merge answer
+    whole: int = 0  # merged into one card, every card of the group in it
+    split: int = 0  # merged, but not whole: several cards, or some cards left out
+    kept: int = 0  # nothing merged
+    waiting: int = 0  # no answer yet, or failing
+    grouped_cards: int = 0  # cards of the groups with an answer
+    left_apart: int = 0  # of those: cards no merged card took
+    merged_cards: int = 0
+    merged_pairs: frozenset[frozenset[int]] = frozenset()  # pairs of cards in one merged card
+
+    def add(self, members: Sequence[int], merged: Sequence[Card] | None) -> None:
+        """One group's verdict; `merged` None: no answer (pending or failing)."""
+        if merged is None:
+            self.waiting += 1
+            return
+        self.groups += 1
+        self.grouped_cards += len(members)
+        taken = {i for card in merged for i in card.merged_from}
+        self.left_apart += len(set(members) - taken)
+        self.merged_cards += len(merged)
+        if not merged:
+            self.kept += 1
+        elif len(merged) == 1 and taken == set(members):
+            self.whole += 1
+        else:
+            self.split += 1
+        self.merged_pairs = self.merged_pairs | {
+            frozenset(pair)
+            for card in merged
+            for pair in itertools.combinations(card.merged_from, 2)
+        }
+
+
+def verdicts_of(groups: Iterable[DedupGroup]) -> Verdicts:
+    verdicts = Verdicts()
+    for group in groups:
+        answered = group.status in {"merged", "kept"}
+        verdicts.add(group.member_ids, [c for c, _ in group.cards] if answered else None)
+    return verdicts
+
+
 # The stage
 
 
@@ -662,6 +708,8 @@ class DedupRun:
     projected_cost: float | None = None  # dry run: merges of topics not grouped yet
     stopped: str = ""
     samples: list[tuple[str, DedupGroup, list[Card]]] = field(default_factory=list)
+    verdicts: Verdicts = field(default_factory=Verdicts)  # current topics in scope
+    sample_verdicts: Verdicts | None = None  # the sampled groups
 
 
 def run_dedup(  # noqa: PLR0913 - one stage run with its options
@@ -673,6 +721,7 @@ def run_dedup(  # noqa: PLR0913 - one stage run with its options
     sample: int | None = None,
     seed: int = 0,
     dry_run: bool = False,
+    topic: str | None = None,
     progress: Callable[[str], Progress] | None = None,
 ) -> DedupRun:
     """Group every topic whose result is not current, then merge every group not merged yet.
@@ -680,20 +729,22 @@ def run_dedup(  # noqa: PLR0913 - one stage run with its options
     `cards`: the current cards of the chat (one per anchor). Results of
     topics that no longer have cards are forgotten after a full run. With
     `sample`, every topic is grouped but only a seeded `sample` of the
-    groups is merged, and those groups go into `samples`. Every answer is
-    stored as it arrives, so an interrupted run continues where it stopped.
+    groups is merged, and those groups go into `samples`. With `topic`, only
+    that topic is grouped and merged; the others are left as they are. Every
+    answer is stored as it arrives, so an interrupted run continues where it
+    stopped.
     """
     fingerprint = request_hash(client, config)
-    by_topic = topic_cards(cards)
+    by_topic = _scope(cards, topic)
     stored = store.load_dedup()
     run = DedupRun(topics=len(by_topic))
     pending: list[TopicGrouping] = []
-    for topic in sorted(by_topic):
-        if is_current(stored.get(topic), by_topic[topic], fingerprint):
+    for name in sorted(by_topic):
+        if is_current(stored.get(name), by_topic[name], fingerprint):
             run.reused += 1
         else:
-            batches_ = batches(by_topic[topic], config.dedup.portion_size)
-            pending.append(TopicGrouping(topic, by_topic[topic], batches_))
+            batches_ = batches(by_topic[name], config.dedup.portion_size)
+            pending.append(TopicGrouping(name, by_topic[name], batches_))
     if dry_run:
         return _estimate(client, config, run, pending, stored, by_topic, fingerprint)
     try:
@@ -715,11 +766,40 @@ def run_dedup(  # noqa: PLR0913 - one stage run with its options
             run.unchecked += len(grouping.unchecked)
     if not run.stopped:
         _merge(store, client, config, run, by_topic, fingerprint, sample, seed, progress)
-    if sample is None and not run.stopped:
+    if sample is None and topic is None and not run.stopped:
         store.delete_dedup([t for t in store.load_dedup() if t not in by_topic])
-    run.counts = topic_counts(store.load_dedup(), by_topic, fingerprint)
-    run.still_failing = sum(c.failed for c in run.counts)
+    _sum_up(run, store.load_dedup(), by_topic, fingerprint, sampled=sample is not None)
     return run
+
+
+def _scope(cards: Sequence[Card], topic: str | None) -> dict[str, list[Card]]:
+    """The cards by topic, or only those of `topic`."""
+    by_topic = topic_cards(cards)
+    if topic is None:
+        return by_topic
+    if topic not in by_topic:
+        raise SarafanError(f"no current cards in topic {topic!r}")
+    return {topic: by_topic[topic]}
+
+
+def _sum_up(
+    run: DedupRun,
+    final: Mapping[str, DedupTopic],
+    by_topic: Mapping[str, list[Card]],
+    fingerprint: str,
+    *,
+    sampled: bool,
+) -> None:
+    run.counts = topic_counts(final, by_topic, fingerprint)
+    run.still_failing = sum(c.failed for c in run.counts)
+    run.verdicts = verdicts_of(
+        group
+        for name, result in final.items()
+        if name in by_topic and is_current(result, by_topic[name], fingerprint)
+        for group in result.groups
+    )
+    if sampled:
+        run.sample_verdicts = verdicts_of(group for _, group, _ in run.samples)
 
 
 def _unchecked(
@@ -960,26 +1040,35 @@ class Comparison:
     """Grouping of one topic at two portion sizes: counts only."""
 
     sizes: tuple[int, int]
-    requests: tuple[int, int]
+    requests: tuple[int, int]  # grouping requests, rechecks included; one merge per group
     groups: tuple[int, int]
     grouped_cards: tuple[int, int]
     pairs: tuple[int, int]  # pairs of cards put in one group
     only: tuple[int, int]  # pairs one size found and the other did not
     largest_recheck: tuple[int, int]  # cards of the largest joined group grouped again
     capped: tuple[int, int]  # joined groups above RECHECK_CAP, split back
+    verdicts: tuple[Verdicts, Verdicts]  # of the merge step on each size's groups
+    shared_merged_pairs: int  # pairs of cards both sizes ended up merging
 
 
-def compare_portions(
+def compare_portions(  # noqa: PLR0913 - the topic, the sizes and how to run them
     client: LLMClient,
     config: ChatConfig,
     cards: Sequence[Card],
     sizes: tuple[int, int],
     *,
+    script: str | None = None,
     progress: Callable[[str], Progress] | None = None,
 ) -> Comparison:
-    """Group one topic's cards at two portion sizes; nothing is stored but the answers."""
+    """Group one topic's cards at two portion sizes and merge each size's groups.
+
+    Nothing is stored but the answers. `script`: the chat's, for the
+    language check of the merge answers.
+    """
     results = []
     capped: list[int] = []
+    verdicts: list[Verdicts] = []
+    by_anchor = {card.anchor_id: card for card in cards}
     for size in sizes:
         grouping = TopicGrouping("", list(cards), batches(cards, size))
         requests = group_topics(
@@ -994,6 +1083,19 @@ def compare_portions(
             for group in grouping.groups
             for pair in itertools.combinations(group, 2)
         }
+        groups = [by_date(by_anchor[i] for i in members) for members in grouping.groups]
+        jobs = [(merge_request(config, g, script), _key(client, g, "merge")) for g in groups]
+        found = Verdicts()
+        line = progress(f"dedup: {size}, merging") if progress else None
+        for done, (index, answer) in enumerate(client.ask_all(jobs, MergeAnswer), start=1):
+            members = [card.anchor_id for card in groups[index]]
+            if isinstance(answer, LLMError):
+                found.add(members, None)
+            else:
+                found.add(members, [merged_card(d, groups[index]) for d in answer.merges])
+            if line is not None:
+                line(done, len(jobs), client.summary.cost)
+        verdicts.append(found)
         results.append((requests, grouping.groups, pairs, grouping.largest_recheck))
         capped.append(grouping.capped)
     (r1, g1, p1, l1), (r2, g2, p2, l2) = results
@@ -1006,6 +1108,8 @@ def compare_portions(
         only=(len(p1 - p2), len(p2 - p1)),
         largest_recheck=(l1, l2),
         capped=(capped[0], capped[1]),
+        verdicts=(verdicts[0], verdicts[1]),
+        shared_merged_pairs=len(verdicts[0].merged_pairs & verdicts[1].merged_pairs),
     )
 
 

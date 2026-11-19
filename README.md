@@ -387,17 +387,24 @@ each judged on its own.
 - `--sample 50` groups every topic but merges only a seeded 50 groups and
   writes them with their cards to `.sarafan/dedup_sample.txt` (real chat
   text, local only); a later full run merges the rest.
+- `--topic T` groups and merges only that topic and leaves the others as
+  they are; a later run without it continues with the rest. With
+  `--sample` it tries one topic for cents.
 - `--dry-run`, `--budget`, `[llm] concurrency` and resuming work as in
   `cards`. The dry run prices grouping exactly and merging from the groups
   already known; for topics not grouped yet it assumes a fifth of the cards
-  repeat.
+  repeat. Rechecks are not in the estimate.
 - The output gives per topic the cards before and after, the groups and
-  how many cards were merged into how many.
+  how many cards were merged into how many, and what the merge step made of
+  the groups (for the sample too): merged whole, split, kept apart, and how
+  many grouped cards it left apart.
 - `--compare 400,100 --topic T` groups one topic at two portion sizes and
-  prints, as counts only, the groups, grouped cards and card pairs of each,
-  the pairs each size found that the other missed (how much recall a long
-  list costs the model), and the largest joined group grouped again in one
-  request. A full run reports that largest recheck too.
+  merges each size's groups, nothing stored but the answers. It prints, as
+  counts only, the groups, grouped cards and card pairs of each size, the
+  pairs each found that the other missed (how much recall a long list
+  costs the model), the largest joined group grouped again in one request,
+  the merge step's verdicts and the cards before and after for each, and
+  how many merged pairs the two sizes share.
 
 ### Manual review
 

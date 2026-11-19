@@ -19,6 +19,7 @@ from sarafan.cards import (
     CARD_TOKEN_LIMIT,
     TEXT_FIELDS,
     card_tokens,
+    chat_script,
     current_units,
     extract_cards,
     merged_cards,
@@ -33,6 +34,7 @@ from sarafan.dedup import (
     RECHECK_CAP,
     Applied,
     DedupRun,
+    Verdicts,
     apply_dedup,
     batches,
     compare_portions,
@@ -808,7 +810,11 @@ def dedup(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
         ),
     ] = False,
     topic: Annotated[
-        str | None, typer.Option(help="The topic for --reset or --compare (its exact title).")
+        str | None,
+        typer.Option(
+            help="Only this topic (its exact title): group and merge it, or --reset or "
+            "--compare it; the other topics are left as they are."
+        ),
     ] = None,
     compare: Annotated[
         str | None,
@@ -866,7 +872,9 @@ def dedup(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
                 raise SarafanError("no cards; run `sarafan cards` first")
             if sizes is not None:
                 assert topic is not None
-                _compare(client, config, topic_cards(cards).get(topic, []), topic, sizes, dry_run)
+                script = chat_script(store.load_messages())
+                found = topic_cards(cards).get(topic, [])
+                _compare(client, config, found, topic, sizes, dry_run=dry_run, script=script)
                 return
             run = run_dedup(
                 store,
@@ -876,6 +884,7 @@ def dedup(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
                 sample=sample,
                 seed=seed,
                 dry_run=dry_run,
+                topic=topic,
                 progress=ProgressLine,
             )
     except KeyboardInterrupt as exc:
@@ -905,13 +914,15 @@ def _portion_sizes(value: str) -> tuple[int, int]:
     return first, second
 
 
-def _compare(  # noqa: PLR0913, PLR0917 - the comparison and how to run it
+def _compare(  # noqa: PLR0913 - the comparison and how to run it
     client: LLMClient,
     config: ChatConfig,
     cards: list[Card],
     topic: str,
     sizes: tuple[int, int],
+    *,
     dry_run: bool,
+    script: str | None,
 ) -> None:
     if len(cards) < 2:  # noqa: PLR2004 - nothing to group
         raise SarafanError(f"topic {topic!r} has fewer than two current cards")
@@ -925,9 +936,9 @@ def _compare(  # noqa: PLR0913, PLR0917 - the comparison and how to run it
             )
             for size in sizes
         )
-        typer.echo(f"estimated cost: ${cost:.4f} before rechecks (nothing sent)")
+        typer.echo(f"estimated cost: ${cost:.4f} before rechecks and merges (nothing sent)")
         return
-    result = compare_portions(client, config, cards, sizes, progress=ProgressLine)
+    result = compare_portions(client, config, cards, sizes, script=script, progress=ProgressLine)
     typer.echo(f"topic: {len(cards)} cards")
     for n in (0, 1):
         typer.echo(
@@ -937,6 +948,15 @@ def _compare(  # noqa: PLR0913, PLR0917 - the comparison and how to run it
             f"largest recheck {result.largest_recheck[n]} cards, "
             f"{result.capped[n]} groups above {RECHECK_CAP} split back"
         )
+        _echo_verdicts(f"  merge step at {result.sizes[n]}", result.verdicts[n])
+        v = result.verdicts[n]
+        after = len(cards) - v.grouped_cards + v.left_apart + v.merged_cards
+        typer.echo(f"  cards before -> after: {len(cards)} -> {after}")
+    typer.echo(
+        f"merged pairs: {len(result.verdicts[0].merged_pairs)} at {result.sizes[0]}, "
+        f"{len(result.verdicts[1].merged_pairs)} at {result.sizes[1]}, "
+        f"{result.shared_merged_pairs} shared"
+    )
     summary = client.summary
     typer.echo(
         f"requests: {summary.requests} (cached {summary.cache_hits}), cost ${summary.cost:.4f}"
@@ -982,6 +1002,9 @@ def _echo_dedup(run: DedupRun, cost: float) -> None:
             "again to retry them",
             err=True,
         )
+    _echo_verdicts("merge step", run.verdicts)
+    if run.sample_verdicts is not None:
+        _echo_verdicts("merge step on the sample", run.sample_verdicts)
     if not run.counts:
         return
     typer.echo("per topic: cards before -> after (groups, merged cards from cards, failed)")
@@ -993,6 +1016,14 @@ def _echo_dedup(run: DedupRun, cost: float) -> None:
     before = sum(c.before for c in run.counts)
     after = sum(c.after for c in run.counts)
     typer.echo(f"total: {before} -> {after} cards in {len(run.counts)} current topics")
+
+
+def _echo_verdicts(label: str, v: Verdicts) -> None:
+    typer.echo(
+        f"{label}: {v.groups} groups answered: merged whole {v.whole}, split {v.split}, "
+        f"kept apart {v.kept}; {v.waiting} waiting or failing; of {v.grouped_cards} grouped "
+        f"cards {v.left_apart} left apart, the rest in {v.merged_cards} merged cards"
+    )
 
 
 @app.command()
