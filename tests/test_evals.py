@@ -38,7 +38,13 @@ from tests.test_cards import CardProvider
 
 START = dt.datetime(2024, 3, 1, 10, tzinfo=dt.UTC)
 # "Most owners use 5W-30 and change it often." in Russian, spelled with escapes.
-RUSSIAN = "Большинство владельцев льют 5W-30 и часто меняют."
+# "Most owners pour 5W-30 and change it often."
+RUSSIAN = (
+    "\u0411\u043e\u043b\u044c\u0448\u0438\u043d\u0441\u0442\u0432\u043e "
+    "\u0432\u043b\u0430\u0434\u0435\u043b\u044c\u0446\u0435\u0432 "
+    "\u043b\u044c\u044e\u0442 5W-30 \u0438 \u0447\u0430\u0441\u0442\u043e "
+    "\u043c\u0435\u043d\u044f\u044e\u0442."
+)
 
 
 def _fact(fact_id: str, ids: list[int], **fields: Any) -> PlantedFact:

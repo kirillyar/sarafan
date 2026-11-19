@@ -13,6 +13,7 @@ from typer.testing import CliRunner
 
 from sarafan.cards import PROMPT_VERSION
 from sarafan.cli import app
+from sarafan.config import load_config
 from sarafan.documents import Document, Documents, build_documents
 from sarafan.errors import SarafanError
 from sarafan.evals import CACHE_FILE, run_public_eval
@@ -506,7 +507,8 @@ def test_publish_command_to_open_notebook(
         result = CliRunner().invoke(app, ["publish", str(export)])
     assert result.exit_code == 0, result.output
     assert "warning: open-notebook has no default chat model" in result.output
-    assert f"published to notebook 'Клуб владельцев Аврора Стриж' at {URL}: 5 new" in result.output
+    notebook = load_config(export.parent / "sarafan.toml").notebook  # the generated chat's name
+    assert f"published to notebook {notebook!r} at {URL}: 5 new" in result.output
     assert len(fake.sources) == 5
     assert all(s.chunks > 0 for s in fake.sources.values())
 
