@@ -160,6 +160,18 @@ def preflight(client: OpenNotebookClient) -> list[str]:
     return []
 
 
+def find_notebook(client: OpenNotebookClient, name: str) -> Notebook | None:
+    """The one notebook with this name, None if there is none; several are an error."""
+    found = [n for n in client.notebooks() if n.name == name]
+    if len(found) > 1:
+        ids = ", ".join(n.id for n in found)
+        raise SarafanError(
+            f"{len(found)} open-notebook notebooks are named {name!r} ({ids}); "
+            "rename all but one, or set another notebook name in sarafan.toml"
+        )
+    return found[0] if found else None
+
+
 class OpenNotebookPublisher:
     """Documents as text sources in one open-notebook notebook.
 
@@ -189,15 +201,9 @@ class OpenNotebookPublisher:
 
     def notebook(self) -> Notebook:
         """The notebook with the configured name, created if missing."""
-        found = [n for n in self.client.notebooks() if n.name == self.notebook_name]
-        if len(found) > 1:
-            ids = ", ".join(n.id for n in found)
-            raise SarafanError(
-                f"{len(found)} open-notebook notebooks are named {self.notebook_name!r} ({ids}); "
-                "rename all but one, or set another notebook name in sarafan.toml"
-            )
-        if found:
-            return found[0]
+        found = find_notebook(self.client, self.notebook_name)
+        if found is not None:
+            return found
         return self.client.create_notebook(self.notebook_name, self.description)
 
     def publish(self, documents: Sequence[Document]) -> PublishReport:
