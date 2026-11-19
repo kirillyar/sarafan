@@ -46,8 +46,8 @@ _PSEUDONYM = re.compile(r"\buser_\d+\b")
 # which it stops splitting at headings: both after any leading whitespace.
 _HEADING_LIKE = re.compile(r"^(\s*)(#{1,6}(?=\s|$)|```|~~~)")
 _WORD = re.compile(r"\w+")
-# Characters that would end or restyle the text of a markdown link.
-_LINK_TEXT = re.compile(r"([\\`*_~\[\]<>])")
+# Characters that would restyle a name or start a link in markdown.
+_MARKUP = re.compile(r"([\\`*_~\[\]<>])")
 _ROLE = {"qa": "asked", "experience": "reported"}
 _CONSENSUS = {"agreed": "Agreed", "disputed": "Disputed", "single": "Single report"}
 
@@ -244,17 +244,23 @@ def card_block(
         f"Sources: {links}",
     ]
     if authors is not None:
-        lines.append(people_line(card, config, authors))
+        room = CARD_TOKEN_LIMIT - estimate_tokens("\n".join(lines)) - 1
+        lines.append(people_line(card, authors, room))
     return "\n".join(lines)
 
 
-def people_line(card: Card, config: ChatConfig, authors: Mapping[int, Author]) -> str:
-    """`People: ` and each person once, linked to their first message in the card.
+def people_line(card: Card, authors: Mapping[int, Author], room: int | None = None) -> str:
+    """`People: ` and each person once, with the number of their first message.
 
+    The number points into the card's Sources line, which already links
+    every message: a link per person would cost a card about as much again
+    as the Sources line and push long cards over one search chunk.
     The author of the anchor (who asked, or reported) comes first and is
     marked as such; the others follow in the order of their first message.
     Every stored message has an author; were the anchor's missing, the line
-    would start with the next person, unmarked.
+    would start with the next person, unmarked. When the line needs more
+    than `room` tokens, the last people give way to "+N more", down to the
+    first person, so the line does not push a card over one search chunk.
     """
     first: dict[str, tuple[int, Author]] = {}
     for message_id in [card.anchor_id, *card.message_ids]:
@@ -263,12 +269,18 @@ def people_line(card: Card, config: ChatConfig, authors: Mapping[int, Author]) -
             first[author.key] = (message_id, author)
     people = []
     for message_id, author in first.values():
-        name = _LINK_TEXT.sub(r"\\\1", _one_line(author.name or "") or "deleted account")
-        person = f"[{name}]({config.chat.message_link(message_id)})"
-        if message_id == card.anchor_id:
-            person += f" ({_ROLE[card.kind]})"
-        people.append(person)
-    return "People: " + (", ".join(people) or "unknown")
+        name = _MARKUP.sub(r"\\\1", _one_line(author.name or "") or "deleted account")
+        role = f"{_ROLE[card.kind]}, " if message_id == card.anchor_id else ""
+        people.append(f"{name} ({role}{message_id})")
+    if not people:
+        return "People: unknown"
+    shown = len(people)
+    while True:
+        rest = len(people) - shown
+        line = "People: " + ", ".join(people[:shown]) + (f", +{rest} more" if rest else "")
+        if room is None or shown == 1 or estimate_tokens(line) <= room:
+            return line
+        shown -= 1
 
 
 def _sentence(text: str) -> str:

@@ -367,11 +367,13 @@ missing; several chats may share one).
   name) are left out and listed by id; `publish_mentions = true` publishes
   them.
 - `publish_authors = true` adds to every card a line naming the people whose
-  messages it relies on, each linked to their first message in the card,
-  the one who asked (or reported) first: `People: [Jane Doe](link) (asked),
-  [John Roe](link)`. The names come from the local database at publish
-  time; the model never sees them and nothing is extracted again. The
-  export has display names only, no usernames.
+  messages it relies on, each with the number of their first message in the
+  card (linked in the Sources line), the one who asked (or reported) first:
+  `People: Jane Doe (asked, 1830), John Roe (1834)`. When the line would
+  take a card over one search chunk, the last names give way to `+N more`.
+  The names come from the local database at publish time; the model never
+  sees them and nothing is extracted again. The export has display names
+  only, no usernames.
 - `publish_mentions` and `publish_authors` are off by default because the
   documents may be embedded or stored by third-party services (the
   embedding provider of open-notebook, for one).

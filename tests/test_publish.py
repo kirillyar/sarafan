@@ -713,8 +713,8 @@ def test_publish_names_the_people_of_each_card(synthetic: Path, tmp_path: Path) 
         if line.startswith("People: ")
     ]
     assert len(lines) == 73
-    assert all(line.count(" (asked)") + line.count(" (reported)") == 1 for line in lines)
-    missing = [line for line in lines if not any(f"[{name}](" in line for name in names)]
+    assert all(line.count(" (asked, ") + line.count(" (reported, ") == 1 for line in lines)
+    missing = [line for line in lines if not any(f"{name} (" in line for name in names)]
     assert not missing, (missing[:3], sorted(names)[:10])
 
 

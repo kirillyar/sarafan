@@ -5,6 +5,7 @@ from typing import Any
 
 import pytest
 
+from sarafan.cards import CARD_TOKEN_LIMIT
 from sarafan.config import ChatConfig, ChatSection
 from sarafan.documents import (
     Author,
@@ -17,6 +18,7 @@ from sarafan.documents import (
 )
 from sarafan.errors import SarafanError
 from sarafan.models import Card, Pseudonym
+from sarafan.windows import estimate_tokens
 
 GENERATED = dt.datetime(2026, 1, 2, 3, 4, 5, tzinfo=dt.UTC)
 
@@ -314,16 +316,12 @@ def test_people_line_names_the_asker_first_then_the_others() -> None:
     card = _card(12, message_ids=[10, 11, 12, 14])
     block = card_block(card, _config(publish_authors=True), "Engine", AUTHORS)
     assert block.splitlines()[-1] == (
-        "People: [Test Driver](https://t.me/c/1234/12) (asked), "
-        "[Second \\[Owner\\]\\_\\*](https://t.me/c/1234/11), "
-        "[deleted account](https://t.me/c/1234/14)"
+        "People: Test Driver (asked, 12), Second \\[Owner\\]\\_\\* (11), deleted account (14)"
     )
+    assert "Sources: [10](https://t.me/c/1234/10), [11]" in block  # the numbers' links
     report = _card(11, kind="experience", message_ids=[10, 11, 15])  # 15: author unknown
     line = card_block(report, _config(), "Engine", AUTHORS).splitlines()[-1]
-    assert line.startswith(
-        "People: [Second \\[Owner\\]\\_\\*](https://t.me/c/1234/11) (reported), "
-    )
-    assert line.endswith(", [Test Driver](https://t.me/c/1234/10)")
+    assert line == "People: Second \\[Owner\\]\\_\\* (reported, 11), Test Driver (10)"
     assert card_block(_card(30), _config(), "Engine", {}).endswith("\nPeople: unknown")
 
 
@@ -335,23 +333,35 @@ def test_authors_only_with_publish_authors() -> None:
         cards, _config(publish_authors=True), generated_at=GENERATED, authors=AUTHORS
     ).documents[0]
     assert named.upload.count("\nPeople: ") == 2  # every card, also in what is uploaded
-    assert "[Test Driver](https://t.me/c/1234/10) (asked)" in named.content
+    assert "\nPeople: Test Driver (asked, 10), Second" in named.content
     assert named.upload.count("\n## ") == 1  # still one `##` block per card
     assert named.content_hash != plain.documents[0].content_hash
     with pytest.raises(ValueError, match="needs the authors"):
         build_documents(cards, _config(publish_authors=True), generated_at=GENERATED)
 
 
-def test_people_line_counts_in_the_card_size() -> None:
-    long_name = {10: Author("user1", "Name " * 400)}
+def test_people_line_gives_way_before_the_card_outgrows_a_chunk() -> None:
     config = _config(publish_authors=True)
-    built = build_documents(
-        [_card(10), _card(20)], config, generated_at=GENERATED, authors=long_name
-    )
+    many = {i: Author(f"user{i}", f"Participant With A Long Name {i}") for i in range(10, 20)}
+    card = _card(10, answer="word " * 80, message_ids=list(range(10, 20)))
+    block = card_block(card, config, "Engine", many)
+    line = block.splitlines()[-1]
+    assert line.startswith("People: Participant With A Long Name 10 (asked, 10), ")
+    assert line.endswith(", Participant With A Long Name 13 (13), +6 more")
+    assert estimate_tokens(block) <= CARD_TOKEN_LIMIT
+    # A card already near the limit keeps only the asker.
+    long = _card(10, answer="word " * 100, message_ids=list(range(10, 20)))
+    line = card_block(long, config, "Engine", many).splitlines()[-1]
+    assert line == "People: Participant With A Long Name 10 (asked, 10), +9 more"
+    # A short card names everyone; a huge single name still stays (asker kept).
+    short = card_block(_card(10, message_ids=[10, 11]), config, "Engine", many)
+    assert short.endswith("(asked, 10), Participant With A Long Name 11 (11)")
+    huge = {10: Author("user1", "Name " * 400)}
+    built = build_documents([_card(10), _card(20)], config, generated_at=GENERATED, authors=huge)
     assert built.over_limit == 1
 
 
 def test_people_line_without_the_anchor_author_marks_nobody() -> None:
     authors = {11: Author("user2", "~~Struck~~")}
     line = card_block(_card(10), _config(), "Engine", authors).splitlines()[-1]
-    assert line == "People: [\\~\\~Struck\\~\\~](https://t.me/c/1234/11)"
+    assert line == "People: \\~\\~Struck\\~\\~ (11)"
