@@ -209,9 +209,21 @@ def test_chat_threads_do_not_repeat(demo: tuple[dict[str, Any], GroundTruth]) ->
     for message in truth.messages:
         if message.role in {"offtopic", "argument"}:
             chains.setdefault(message.thread_id, []).append(texts[message.message_id])
-    assert len(chains) == len(load_templates().offtopic) + len(load_templates().arguments)
+    templates = load_templates()
+    assert len(chains) == len(templates.offtopic) + len(templates.quiet) + len(templates.arguments)
     lines = [line for chain in chains.values() for line in chain]
     assert len(set(lines)) == len(lines)  # no line repeats anywhere
+
+
+@pytest.mark.parametrize("forum_mode", [False, True])
+def test_quiet_stretch_has_no_fact(forum_mode: bool) -> None:
+    _, truth = generate(42, forum=forum_mode)
+    quiet_lines = sum(len(chain) for chain in load_templates().quiet)
+    longest = run = 0
+    for message in truth.messages:
+        run = run + 1 if message.fact_id is None else 0
+        longest = max(longest, run)
+    assert longest >= quiet_lines
 
 
 @pytest.fixture(scope="module")

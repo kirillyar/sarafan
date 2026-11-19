@@ -262,8 +262,9 @@ questions and answers (65 facts) hidden among greetings, off-topic talk,
 arguments, unanswered questions, stickers, photos, bot posts and service
 messages; conversations interleave and some replies have no reply link.
 Hard cases: a second question by the same person in the same conversation,
-an answer refuted much later, and an experience report whose author answers
-a follow-up question (one card expected). It uses templates, not an LLM, so
+an answer refuted much later, an experience report whose author answers
+a follow-up question (one card expected), and a long stretch of off-topic
+talk without any fact (no card expected from windows over it). It uses templates, not an LLM, so
 the same seed always gives the same files:
 
 ```sh

@@ -6,7 +6,8 @@ questions, stickers, photos, bot posts and service messages. Conversations
 are interleaved, and some replies have no reply link. Hard cases: a second
 question asked in the same conversation, an answer refuted much later, and
 an experience report whose author answers a follow-up question (one qa card
-expected). No LLM is involved: text comes from the templates in
+expected), and a quiet stretch of off-topic talk with no fact in it (windows
+over it should give no card). No LLM is involved: text comes from the templates in
 `templates_ru.toml`, so the same seed always gives the same bytes. The
 format follows docs/telegram-export-format.md.
 """
@@ -116,6 +117,8 @@ class Templates(BaseModel):
     thanks: list[str]
     greetings: list[str]
     offtopic: list[list[str]]
+    # Off-topic chains told together in one stretch, far from any fact.
+    quiet: list[list[str]]
     arguments: list[list[str]]
     unanswered: list[list[str]]  # a question and maybe a bump, never answered
     facts: list[FactTemplate]
@@ -393,15 +396,18 @@ class Generator:
         threads += [self.chain_thread("unanswered", lines) for lines in self.templates.unanswered]
         threads += [self.single_noise() for _ in range(len(self.templates.facts) * 5)]
         self.rng.shuffle(threads)
-        for thread_id, thread in enumerate(threads):
+        quiet = [self.chain_thread("offtopic", lines) for lines in self.templates.quiet]
+        self.rng.shuffle(quiet)
+        for thread_id, thread in enumerate(threads + quiet):
             for message in thread:
                 message.thread_id = thread_id
         if not self.forum:
-            return self._interleave(threads, late)
+            return self._interleave(threads, late, quiet)
         # Forum mode draws extra random numbers only here, after everything
         # the default mode draws, and puts the topics first.
-        topics = self._place_in_topics(threads, first_thread_id=len(threads) + 1)
-        return topics + self._interleave(threads, late)
+        everything = threads + quiet
+        topics = self._place_in_topics(everything, first_thread_id=len(everything) + 1)
+        return topics + self._interleave(threads, late, quiet)
 
     def _place_in_topics(self, threads: list[list[Planned]], first_thread_id: int) -> list[Planned]:
         admin = self.people[0]
@@ -429,7 +435,36 @@ class Generator:
                 message.topic = topic
         return list(topics.values())
 
-    def _interleave(self, threads: list[list[Planned]], late: list[Planned]) -> list[Planned]:
+    def _interleave(
+        self, threads: list[list[Planned]], late: list[Planned], quiet: list[list[Planned]]
+    ) -> list[Planned]:
+        # Two halves mixed apart, so the quiet stretch can go between them
+        # without cutting a conversation in two.
+        middle = len(threads) // 2
+        result = self._mix(threads[:middle])
+        second = self._mix(threads[middle:])
+        result += second
+        # Late refutations: well after their answer, in its conversation and topic.
+        for objection in late:
+            answer = objection.reply_to
+            assert answer is not None
+            objection.thread_id, objection.topic = answer.thread_id, answer.topic
+            at = result.index(answer) + self.rng.randint(*LATE_OBJECTION_GAP)
+            result.insert(min(at, len(result)), objection)
+        # The quiet stretch, after the late refutations so none lands in it.
+        at = result.index(second[0])
+        result[at:at] = self._mix(quiet)
+        # Pin one answer near the end, as admins do with useful messages.
+        answers = [m for m in result if m.role == "answer"]
+        admin = self.people[0]
+        pinned = self.rng.choice(answers)
+        pin = Planned("service", admin, extra={"action": "pin_message", "pin": pinned})
+        pin.thread_id = len(threads) + len(quiet)
+        result.append(pin)
+        return result
+
+    def _mix(self, threads: list[list[Planned]]) -> list[Planned]:
+        """Threads interleaved, a few active at a time, each in its own order."""
         pending = list(threads)
         active: list[list[Planned]] = []
         result: list[Planned] = []
@@ -440,20 +475,6 @@ class Generator:
             result.append(thread.pop(0))
             if not thread:
                 active.remove(thread)
-        # Late refutations: well after their answer, in its conversation and topic.
-        for objection in late:
-            answer = objection.reply_to
-            assert answer is not None
-            objection.thread_id, objection.topic = answer.thread_id, answer.topic
-            at = result.index(answer) + self.rng.randint(*LATE_OBJECTION_GAP)
-            result.insert(min(at, len(result)), objection)
-        # Pin one answer near the end, as admins do with useful messages.
-        answers = [m for m in result if m.role == "answer"]
-        admin = self.people[0]
-        pinned = self.rng.choice(answers)
-        pin = Planned("service", admin, extra={"action": "pin_message", "pin": pinned})
-        pin.thread_id = len(threads)
-        result.append(pin)
         return result
 
 
