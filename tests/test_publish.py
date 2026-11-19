@@ -34,12 +34,13 @@ MANIFEST = MANIFEST_FILE.format(chat_id=CHAT_ID)
 
 def _doc(key: str, text: str = "5W-30") -> Document:
     title = f"Example Club — {key}"
-    content = f"# {title}\n\n## Which oil?\n{text}\n\n## Which tyres?\nAny.\n"
+    upload = f"## Which oil?\n{text}\n\n## Which tyres?\nAny.\n"
     return Document(
         key=key,
         title=title,
         topic=key,
-        content=content,
+        content=f"# {title}\n\n{upload}",
+        upload=upload,
         content_hash=f"hash of {key} {text}",
         cards=2,
     )
@@ -93,6 +94,7 @@ def test_chats_share_a_folder_without_touching_each_others_files(tmp_path: Path)
         title="Other Club — Engine",
         topic="Engine",
         content="# Other Club — Engine\n",
+        upload="",
         content_hash="h",
         cards=1,
     )
@@ -667,7 +669,7 @@ def test_a_create_cut_off_after_the_server_stored_it_is_found_by_title_and_text(
         assert report.replaced == ["Example Club — Engine"]
         [new] = store.load_sources()
         assert new.source_id not in {old.source_id, owners}
-        assert fake.sources[new.source_id].content == _doc("Engine", "0W-30").content
+        assert fake.sources[new.source_id].content == _doc("Engine", "0W-30").upload
         assert old.source_id in fake.deleted
         assert owners in fake.sources
         assert broken in fake.sources
@@ -686,7 +688,7 @@ def test_a_create_cut_off_after_the_server_stored_it_is_found_by_title_and_text(
 
         # Two unrecorded sources with the same title and text: touch neither.
         fake.processing = ["completed"]
-        fake.add_source(notebook_id, "Example Club — Engine", _doc("Engine", "5W-30").content)
+        fake.add_source(notebook_id, "Example Club — Engine", _doc("Engine", "5W-30").upload)
         fake.lost_creates = 1
         before = set(fake.sources)
         with pytest.raises(SarafanError, match="2 unrecorded sources with its title and text"):

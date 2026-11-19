@@ -281,7 +281,8 @@ class FakeOpenNotebook:
         status = self._next(job.statuses)
         result: dict[str, Any] | None = None
         if status == "completed":
-            chunks = self.sources[job.source_id].content.count("\n## ") if job.success else 0
+            content = self.sources[job.source_id].content
+            chunks = sum(c.startswith("## ") for c in chunks_of(content)) if job.success else 0
             if job.success and job.source_id in self.sources:
                 self.sources[job.source_id].chunks = max(chunks, 1)
             result = {

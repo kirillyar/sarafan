@@ -310,11 +310,11 @@ class OpenNotebookPublisher:
             self.waiter.until_processed(self.client, source_id, document.title)
         except EmbeddingFailed, WaitTimeout:
             return False
-        return self.client.full_text(source_id) == document.content
+        return self.client.full_text(source_id) == document.upload
 
     def _create(self, document: Document, notebook: Notebook) -> None:
         try:
-            source_id = self.client.create_source(notebook.id, document.title, document.content)
+            source_id = self.client.create_source(notebook.id, document.title, document.upload)
         except OpenNotebookError:
             # The server may have stored the source before the call broke off.
             found = self._find_created(notebook, document)

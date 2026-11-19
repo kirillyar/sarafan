@@ -118,6 +118,10 @@ def test_document_layout() -> None:
         "[15](https://t.me/c/1234/15)",
     ]
     assert block in body
+    upload = _build([card, _card(20)])["Engine"].upload
+    assert upload.startswith("## Question number 20?\n")  # no frontmatter, no title
+    assert upload.endswith(block + "\n")
+    assert body == f"# Example Club — Engine\n\n{upload}"
 
 
 def test_links_follow_the_current_template() -> None:

@@ -241,7 +241,8 @@ Part B, after publishing:
   processing, and a permanent failure completes with `success: false`.
 - [x] One source per topic, titled `<chat name> — <topic>`; markdown with
   YAML frontmatter (source, chat, topic, period, cards, generated_at);
-  newest first.
+  newest first. Uploads to open-notebook carry only the cards (the
+  frontmatter was a search chunk of its own); files keep the frontmatter.
 - [x] Chunking rules of open-notebook (see `docs/open-notebook-api.md`): one
   card is exactly one `##` block; no `###` and no line starting with `# `
   inside a card (escape or strip); each card repeats chat name and topic in

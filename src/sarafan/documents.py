@@ -11,6 +11,10 @@ each card is exactly one `##` block: no body line may start like a heading,
 and each card repeats the chat name and topic, since the document title
 reaches only the first chunk. Source links are built from the cards'
 message ids and the current link template, not taken from extraction time.
+
+What open-notebook gets has no preamble: it starts with the first card, so
+every search chunk is a card. A YAML frontmatter and a `#` title, chunks of
+their own there, are kept only in the files written to disk.
 """
 
 import datetime as dt
@@ -32,6 +36,9 @@ SIMILAR_QUESTIONS = 0.5
 STEM_LENGTH = 5  # a crude stem: the start of a word, enough to tie word forms
 MIN_WORD_LENGTH = 3
 SOURCE_LABEL = "telegram"
+# Part of every content hash: a change in what is uploaded re-publishes.
+# 2: uploads without frontmatter and title.
+DOCUMENT_FORMAT = 2
 
 _PSEUDONYM = re.compile(r"\buser_\d+\b")
 # A line that a markdown splitter would read as a heading (one to six `#`
@@ -47,8 +54,9 @@ class Document:
     key: str  # the title without the chat name; unique within a chat
     title: str
     topic: str  # the topic title, or the Misc title
-    content: str  # markdown with YAML frontmatter, as published
-    content_hash: str  # of the content without its generation time
+    content: str  # markdown with YAML frontmatter and a title, as written to files
+    upload: str  # the cards alone, as uploaded to open-notebook
+    content_hash: str  # of both, without the generation time
     cards: int
 
 
@@ -159,8 +167,9 @@ def _document(
     meta = {"source": SOURCE_LABEL, "chat": chat, "topic": topic, "period": period}
     head = [f"{name}: {_yaml_string(value)}" for name, value in meta.items()]
     head.append(f"cards: {len(cards)}")
-    body = "\n\n".join([f"# {_one_line(title)}", *blocks]) + "\n"
-    stable = "\n".join(head) + "\n" + body
+    upload = "\n\n".join(blocks) + "\n"
+    body = f"# {_one_line(title)}\n\n{upload}"
+    stable = f"format: {DOCUMENT_FORMAT}\n" + "\n".join(head) + "\n" + body
     stamp = f"generated_at: {_yaml_string(generated_at.isoformat(timespec='seconds'))}"
     content = "---\n" + "\n".join([*head, stamp]) + "\n---\n\n" + body
     document = Document(
@@ -168,6 +177,7 @@ def _document(
         title=title,
         topic=topic,
         content=content,
+        upload=upload,
         content_hash=hashlib.sha256(stable.encode("utf-8")).hexdigest(),
         cards=len(cards),
     )

@@ -323,7 +323,9 @@ Vector response, grouped by source **live**:
   exactly the k nearest chunks; insights are cut separately and could add up
   to k more. **code**
 - The YAML frontmatter of a document is a chunk of its own and comes back in
-  search results like a card. **live**
+  search results like a card. **live**. Sarafan therefore uploads documents
+  without frontmatter or title: 5 synthetic documents with 73 cards gave
+  exactly 73 chunks, and search returned only cards. **live**
 - Insights and notes appear in the same list (notes have `id: "note:..."`).
   **code**
 

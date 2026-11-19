@@ -307,8 +307,11 @@ missing; several chats may share one).
   year.
 - Each card is one `##` section under 400 tokens, which open-notebook keeps
   as one search chunk; it repeats the chat name and topic, because the
-  document title reaches only the first chunk. Similar questions stand next
-  to each other, newest first.
+  document title reaches no chunk. Similar questions stand next to each
+  other, newest first.
+- What open-notebook gets starts with the first card: every search chunk is
+  a card. Files written with `--to-dir` also have a YAML frontmatter
+  (chat, topic, period, card count) and a `#` title.
 - open-notebook cannot change a source's text, so a changed document is
   uploaded as a new source, and the old one is deleted only after the new
   one is embedded. Unchanged documents are left alone. Sarafan deletes only
@@ -429,9 +432,8 @@ and the public eval use the synthetic chat.
 - **Names.** The model sees pseudonyms and cards naming a known participant
   are held back, but a participant mentioned by a nickname the export does
   not know can reach a card.
-- **open-notebook specifics.** A changed document is re-uploaded and
-  re-embedded as a whole; the document's frontmatter is a search chunk of
-  its own and can take a place in the top results.
+- **Whole documents.** open-notebook cannot change a source's text, so a
+  document with one changed card is re-uploaded and re-embedded as a whole.
 - Telegram Desktop JSON exports only; no Telegram API client, no channels,
   no schedule: runs are started by hand.
 
