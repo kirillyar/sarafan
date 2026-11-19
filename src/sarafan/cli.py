@@ -39,6 +39,7 @@ from sarafan.evals import (
     RESULTS_FILE,
     EvalRun,
     better_direction,
+    incomplete_of,
     load_results,
     mean_and_spread,
     metrics_of,
@@ -737,10 +738,12 @@ def _echo_eval(done: list[EvalRun], before: dict[str, float], *, live: bool) -> 
     noise = ", ".join(f"{r} {n}" for r, n in quality.noise_by_role.items()) or "none"
     typer.echo(f"noise by role: {noise}")
     if len(done) > 1:
-        mean, spread = mean_and_spread(done)
+        summary = mean_and_spread(done)
         typer.echo(f"over {len(done)} runs:")
-        for name, value in mean.items():
-            typer.echo(f"{name:<28}mean {value:.4f}  spread {spread[name]:.4f}")
+        for name, value in summary.mean.items():
+            typer.echo(f"{name:<28}mean {value:.4f}  spread {summary.spread[name]:.4f}")
+        for name, present in summary.incomplete.items():
+            typer.echo(f"{name:<28}incomplete: in {present} of {len(done)} runs, no mean")
 
 
 @eval_app.command("diff")
@@ -756,17 +759,22 @@ def eval_diff(
         spread = metrics_of(results, old, "spread")
         for name, value in metrics_of(results, new, "spread").items():
             spread[name] = max(spread.get(name, 0.0), value)
+        incomplete = {
+            name: version for version in (old, new) for name in incomplete_of(results, version)
+        }
     except SarafanError as exc:
         raise _fail(str(exc)) from exc
     typer.echo(
         f"{'metric':<28}{'v' + str(old):>10}{'v' + str(new):>10}{'change':>10}{'spread':>10}"
     )
     worse = {name for name, _, _ in regressions(before, after)}
-    for name in list(before | after):
+    for name in list(before | after | dict.fromkeys(incomplete, 0.0)):
         a, b = before.get(name), after.get(name)
         change = b - a if a is not None and b is not None else None
         width = spread.get(name, 0.0)
-        if change is not None and change and abs(change) <= width:
+        if name in incomplete:
+            mark = f"  incomplete in v{incomplete[name]}"
+        elif change is not None and change and abs(change) <= width:
             mark = "  within spread"
         elif name in worse:
             mark = "  worse"
@@ -788,12 +796,17 @@ def eval_table(evals_dir: EvalsDir = Path("evals")) -> None:
     versions = sorted(results, key=int)
     means = {v: metrics_of(results, int(v), "mean") for v in versions}
     spreads = {v: metrics_of(results, int(v), "spread") for v in versions}
-    names = list(means[versions[-1]])
+    incomplete = {v: incomplete_of(results, int(v)) for v in versions}
+    names = list(means[versions[-1]] | incomplete[versions[-1]])
     typer.echo("| Metric (better) | " + " | ".join(f"v{v}" for v in versions) + " |")
     typer.echo("|---|" + "---:|" * len(versions))
     for name in names:
         cells = [
-            f"{means[v][name]:.3f} ({spreads[v].get(name, 0.0):.3f})" if name in means[v] else "-"
+            f"{means[v][name]:.3f} ({spreads[v].get(name, 0.0):.3f})"
+            if name in means[v]
+            else "incomplete"
+            if name in incomplete[v]
+            else "-"
             for v in versions
         ]
         typer.echo(f"| {name} ({better_direction(name)}) | " + " | ".join(cells) + " |")

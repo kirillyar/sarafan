@@ -164,15 +164,31 @@ def record_runs(  # noqa: PLR0913 - the options of one recording
     return done
 
 
-def mean_and_spread(runs: list[EvalRun]) -> tuple[dict[str, float], dict[str, float]]:
-    """Per metric: the mean over the runs and the spread (max minus min)."""
+@dataclass(frozen=True)
+class RunsSummary:
+    """Per metric over several runs: the mean and the spread (max minus min).
+
+    A metric missing from some runs (a share of nothing in them) is left out
+    of both and listed in `incomplete` with the number of runs that have it:
+    a mean over the other runs would hide that it was missing.
+    """
+
+    mean: dict[str, float]
+    spread: dict[str, float]
+    incomplete: dict[str, int]
+
+
+def mean_and_spread(runs: list[EvalRun]) -> RunsSummary:
     values: dict[str, list[float]] = {}
     for run in runs:
         for name, value in run.quality.metrics().items():
             values.setdefault(name, []).append(value)
-    mean = {name: round(sum(v) / len(v), 4) for name, v in values.items()}
-    spread = {name: round(max(v) - min(v), 4) for name, v in values.items()}
-    return mean, spread
+    complete = {name: v for name, v in values.items() if len(v) == len(runs)}
+    return RunsSummary(
+        mean={name: round(sum(v) / len(v), 4) for name, v in complete.items()},
+        spread={name: round(max(v) - min(v), 4) for name, v in complete.items()},
+        incomplete={name: len(v) for name, v in values.items() if name not in complete},
+    )
 
 
 def result_record(runs: list[EvalRun]) -> dict[str, object]:
@@ -181,13 +197,17 @@ def result_record(runs: list[EvalRun]) -> dict[str, object]:
     """
     run = runs[0]
     quality = run.quality
-    mean, spread = mean_and_spread(runs)
-    return {
+    summary = mean_and_spread(runs)
+    record: dict[str, object] = {
         "model": run.model,
         "metrics": quality.metrics(),
         "runs": len(runs),
-        "mean": mean,
-        "spread": spread,
+        "mean": summary.mean,
+        "spread": summary.spread,
+    }
+    if summary.incomplete:
+        record["incomplete"] = summary.incomplete
+    record |= {
         "found_by_case": {case: list(pair) for case, pair in quality.found_by_case.items()},
         "noise_by_role": quality.noise_by_role,
         "wrong_language": quality.wrong_language,
@@ -200,6 +220,16 @@ def result_record(runs: list[EvalRun]) -> dict[str, object]:
             "candidates": quality.candidates,
         },
     }
+    return record
+
+
+def incomplete_of(results: dict[str, dict[str, object]], version: int) -> dict[str, int]:
+    """Metrics missing from some recorded runs of a version: name -> runs with it."""
+    record = results.get(str(version), {})
+    incomplete = record.get("incomplete", {})
+    if not isinstance(incomplete, dict):
+        raise SarafanError(f"eval results of prompt version {version} have a bad incomplete")
+    return {str(k): int(v) for k, v in incomplete.items()}
 
 
 def save_results(path: Path, version: int, record: dict[str, object]) -> None:

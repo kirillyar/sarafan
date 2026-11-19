@@ -23,6 +23,7 @@ from sarafan.evals import (
     mean_and_spread,
     metrics_of,
     regressions,
+    result_record,
     run_public_eval,
     save_results,
 )
@@ -344,6 +345,7 @@ def test_eval_commands(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     }
     results[version]["mean"] = {"recall": 0.9, "noise": 0.12}
     results[version]["spread"] = {"recall": 0.01, "noise": 0.01}
+    results[version]["incomplete"] = {"old_only": 2}
     results[version]["metrics"]["recall"] = 1.0  # a record the replay cannot reach
     (tmp_path / "evals" / RESULTS_FILE).write_text(json.dumps(results), "utf-8")
     failed = runner.invoke(app, ["eval", "run"])
@@ -356,12 +358,13 @@ def test_eval_commands(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert "+0.4000" in lines["recall"]
     assert "within" not in lines["recall"]
     assert lines["noise"].endswith("within spread")  # +0.02, runs of v1 spread 0.05
-    assert "old_only" in diff.output
+    assert lines["old_only"].endswith(f"incomplete in v{version}")
     assert runner.invoke(app, ["eval", "diff", "1", "9"]).exit_code == 1
 
     table = runner.invoke(app, ["eval", "table"]).output
     assert f"| Metric (better) | v1 | v{version} |" in table
     assert "| recall (higher) | 0.500 (0.020) | 0.900 (0.010) |" in table
+    assert "| old_only (lower) | 1.000 (0.000) | incomplete |" in table
 
     (tmp_path / "kept2").mkdir()
     (tmp_path / "kept2" / "x").write_text("x")
@@ -399,9 +402,14 @@ def test_mean_and_spread_over_runs(tmp_path: Path) -> None:
     cache = tmp_path / CACHE_FILE
     run = run_public_eval(tmp_path / "w", cache, live=True, provider=_provider())
     worse = dataclasses.replace(run, quality=dataclasses.replace(run.quality, found=0))
-    mean, spread = mean_and_spread([run, worse])
+    summary = mean_and_spread([run, worse])
     recall = run.quality.metrics()["recall"]
-    assert mean["recall"] == pytest.approx(recall / 2, abs=1e-4)
-    assert spread["recall"] == pytest.approx(recall, abs=1e-4)
-    assert "consensus_match" in mean  # present in one run only: its own value, no spread
-    assert spread["consensus_match"] == 0.0
+    assert summary.mean["recall"] == pytest.approx(recall / 2, abs=1e-4)
+    assert summary.spread["recall"] == pytest.approx(recall, abs=1e-4)
+    # A share of nothing in one run: no mean over the other run alone.
+    assert "consensus_match" not in summary.mean
+    assert "consensus_match" not in summary.spread
+    assert summary.incomplete == {"consensus_match": 1, "topic_match": 1, "merged_per_fact": 1}
+    record = result_record([run, worse])
+    assert record["incomplete"] == summary.incomplete
+    assert "incomplete" not in result_record([run, run])
