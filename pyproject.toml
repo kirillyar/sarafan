@@ -3,6 +3,8 @@ name = "sarafan"
 version = "0.1.0"
 description = "Turn a Telegram chat export into searchable knowledge documents for open-notebook"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.15"
 dependencies = [
     "anthropic>=2.10.0",

@@ -278,7 +278,7 @@ Part B, after publishing:
   key, no open-notebook); requirements; public evals table; final numbers of
   private evals; processing cost (messages, episodes, cards, price per chat
   and per thousand messages); limitations.
-- [ ] MIT license file.
+- [x] MIT license file.
 - [ ] Optional, last: a short terminal recording of the demo.
 
 ### 15. Card deduplication
