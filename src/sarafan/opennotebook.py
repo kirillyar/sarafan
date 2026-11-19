@@ -14,6 +14,7 @@ from sarafan.errors import SarafanError
 
 DEFAULT_URL = "http://localhost:5055"
 REQUEST_TIMEOUT = 60.0
+PAGE_SIZE = 100  # the most GET /api/sources returns at once
 
 
 class OpenNotebookError(SarafanError):
@@ -129,6 +130,19 @@ class OpenNotebookClient:
             },
         )
         return str(data["id"])
+
+    def sources(self, notebook_id: str) -> list[tuple[str, str]]:
+        """(id, title) of every source in a notebook, page by page."""
+        found: list[tuple[str, str]] = []
+        while True:
+            page = self._call(
+                "GET",
+                "/sources",
+                params={"notebook_id": notebook_id, "limit": PAGE_SIZE, "offset": len(found)},
+            )
+            found += [(str(s["id"]), str(s.get("title") or "")) for s in page]
+            if len(page) < PAGE_SIZE:
+                return found
 
     def processing_status(self, source_id: str) -> str | None:
         """queued, running, completed, failed, unknown; None if the source is gone."""

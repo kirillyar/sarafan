@@ -358,8 +358,10 @@ Request: `{"question": ..., "strategy_model": "model:...",
 - Republishing a topic is create, wait, then delete the old source; store
   the new source id as soon as it exists.
 - If the create call itself is cut off (timeout, dropped connection) after
-  the server stored the source, the client never learns its id: such a
-  source stays in the notebook and in text search until deleted by hand.
-  **unverified**, inferred from the API having no idempotency key.
+  the server stored the source, the client never learns its id: the API
+  has no idempotency key. **unverified**. Sarafan then lists the notebook's
+  sources (`GET /api/sources?notebook_id=...`, pages of 100) and takes the
+  one source with the document's title that it has not recorded; with
+  several it stops and touches none.
 - Errors come as `{"detail": "..."}` with 400/404/500; request validation
   errors are FastAPI 422 with `detail` as a list.

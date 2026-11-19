@@ -49,6 +49,10 @@ class FakeOpenNotebook:
     job_statuses: list[str] = field(default_factory=lambda: ["running", "completed"])
     job_success: bool = True
     deleted: list[str] = field(default_factory=list)
+    # Creates that store the source and then break off without an answer.
+    lost_creates: int = 0
+    # Creates that fail with 500 before storing anything.
+    failed_creates: int = 0
     calls: list[str] = field(default_factory=list)
     _ids: Iterator[int] = field(default_factory=lambda: itertools.count(1))
 
@@ -88,6 +92,7 @@ class FakeOpenNotebook:
             ("POST", "/notebooks", self._create_notebook),
             ("DELETE", r"/notebooks/([^/]+)", self._delete_notebook),
             ("POST", "/sources/json", self._create_source),
+            ("GET", "/sources", self._list_sources),
             ("GET", r"/sources/([^/]+)/status", self._status),
             ("GET", r"/sources/([^/]+)", self._get_source),
             ("DELETE", r"/sources/([^/]+)", self._delete_source),
@@ -139,7 +144,17 @@ class FakeOpenNotebook:
             200, json={"message": "Notebook deleted successfully", "deleted_sources": 0}
         )
 
+    def _list_sources(self, request: httpx.Request) -> httpx.Response:
+        params = request.url.params
+        limit, offset = int(params["limit"]), int(params["offset"])
+        assert limit <= 100  # the server's maximum
+        found = self.in_notebook(params["notebook_id"])[offset : offset + limit]
+        return httpx.Response(200, json=[{"id": s.id, "title": s.title} for s in found])
+
     def _create_source(self, request: httpx.Request) -> httpx.Response:
+        if self.failed_creates:
+            self.failed_creates -= 1
+            return httpx.Response(500, json={"detail": "Error creating source"})
         body = json.loads(request.content)
         assert body["type"] == "text"
         assert body["embed"] is False
@@ -155,6 +170,9 @@ class FakeOpenNotebook:
             list(self.processing),
         )
         self.sources[source.id] = source
+        if self.lost_creates:
+            self.lost_creates -= 1
+            raise httpx.ReadTimeout("timed out", request=request)
         return httpx.Response(
             200,
             json={

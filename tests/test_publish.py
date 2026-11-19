@@ -576,3 +576,33 @@ def test_publish_command_warns_about_failed_units(synthetic: Path, tmp_path: Pat
     result = CliRunner().invoke(app, ["publish", str(export), "--to-dir", str(tmp_path / "d")])
     assert result.exit_code == 0, result.output
     assert "warning: 1 windows failed in `sarafan cards`" in result.output
+
+
+def test_a_create_cut_off_after_the_server_stored_it_is_found_by_title(store: Store) -> None:
+    fake = FakeOpenNotebook()
+    notebook_id = fake.add_notebook(NOTEBOOK)
+    for n in range(100):  # a full page of other sources: the lookup pages on
+        fake.add_source(notebook_id, f"Other source {n}")
+    with serve(fake), OpenNotebookClient(URL) as client:
+        _publisher(client, store).publish([_doc("Engine")])
+        [old] = store.load_sources()
+        fake.lost_creates = 1
+        report = _publisher(client, store).publish([_doc("Engine", "0W-30")])
+        assert report.replaced == ["Example Club — Engine"]
+        [new] = store.load_sources()
+        assert new.source_id != old.source_id
+        assert "0W-30" in fake.sources[new.source_id].content
+        assert old.source_id in fake.deleted
+        assert len(fake.in_notebook(notebook_id)) == 101
+
+        fake.failed_creates = 1  # nothing stored: the error stands
+        with pytest.raises(SarafanError, match="500: Error creating source"):
+            _publisher(client, store).publish([_doc("Engine", "5W-40")])
+        assert store.load_sources() == [new]
+
+        # Two unrecorded sources with the title: touch neither.
+        fake.add_source(notebook_id, "Example Club — Engine")
+        fake.lost_creates = 1
+        with pytest.raises(SarafanError, match="2 unrecorded sources with that title"):
+            _publisher(client, store).publish([_doc("Engine", "5W-40")])
+        assert store.load_sources() == [new]

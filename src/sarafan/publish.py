@@ -264,8 +264,26 @@ class OpenNotebookPublisher:
         self.client.delete_source(source.source_id)
         self.store.forget_source(source.source_id)
 
+    def _find_created(self, notebook: Notebook, title: str) -> str | None:
+        """A source with this title in our notebook that sarafan has not recorded."""
+        known = {s.source_id for s in self.store.load_sources()}
+        found = [i for i, t in self.client.sources(notebook.id) if t == title and i not in known]
+        if len(found) > 1:
+            raise SarafanError(
+                f"creating {title!r} failed, and the notebook has {len(found)} unrecorded "
+                f"sources with that title ({', '.join(found)}); delete them by hand"
+            )
+        return found[0] if found else None
+
     def _create(self, document: Document, notebook: Notebook) -> None:
-        source_id = self.client.create_source(notebook.id, document.title, document.content)
+        try:
+            source_id = self.client.create_source(notebook.id, document.title, document.content)
+        except OpenNotebookError:
+            # The server may have stored the source before the call broke off.
+            found = self._find_created(notebook, document.title)
+            if found is None:
+                raise
+            source_id = found
         source = PublishedSource(
             chat_id=self.store.chat_id,
             source_id=source_id,
