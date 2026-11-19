@@ -14,7 +14,7 @@ import random
 import re
 import unicodedata
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal, Self
@@ -77,15 +77,8 @@ class CardDraft(BaseModel):
         validation context and is skipped without it (e.g. when a cached
         answer is read back). A field mostly in either script passes.
         """
-        context = info.context or {}
-        script, window_script = context.get("script"), context.get("window_script")
-        for name in TEXT_FIELDS:
-            if _PSEUDONYM.search(getattr(self, name)):
-                raise PydanticCustomError(
-                    "card_names",
-                    "{name} names a participant; describe them without names",
-                    {"name": name},
-                )
+        texts = {name: getattr(self, name) for name in TEXT_FIELDS}
+        check_names(texts)
         if not self.question.strip() or not self.answer.strip():
             raise PydanticCustomError("card_empty", "question and answer must not be empty")
         if (self.consensus == "disputed") != bool(self.dispute.strip()):
@@ -96,21 +89,42 @@ class CardDraft(BaseModel):
             raise PydanticCustomError(
                 "card_counts", "confirmations and objections cannot be negative"
             )
-        if isinstance(script, str):
-            for name in TEXT_FIELDS:
-                other = foreign_script(
-                    getattr(self, name),
-                    script,
-                    window_script if isinstance(window_script, str) else None,
-                )
-                if other is not None:
-                    raise PydanticCustomError(
-                        "card_language",
-                        "{name} is written in {other} script; write it in the language of "
-                        "the messages ({script} script), not in English",
-                        {"name": name, "other": other.title(), "script": script.title()},
-                    )
+        check_language(texts, info.context)
         return self
+
+
+def check_names(texts: Mapping[str, str]) -> None:
+    """No text field may name a participant by their pseudonym."""
+    for name, text in texts.items():
+        if _PSEUDONYM.search(text):
+            raise PydanticCustomError(
+                "card_names",
+                "{name} names a participant; describe them without names",
+                {"name": name},
+            )
+
+
+def check_language(texts: Mapping[str, str], context: Mapping[str, object] | None) -> None:
+    """Every text field mostly in the chat's script, or the unit's (`window_script`).
+
+    Needs the chat's script (`script`) in the validation context and is
+    skipped without it (e.g. when a cached answer is read back).
+    """
+    context = context or {}
+    script, window_script = context.get("script"), context.get("window_script")
+    if not isinstance(script, str):
+        return
+    for name, text in texts.items():
+        other = foreign_script(
+            text, script, window_script if isinstance(window_script, str) else None
+        )
+        if other is not None:
+            raise PydanticCustomError(
+                "card_language",
+                "{name} is written in {other} script; write it in the language of "
+                "the messages ({script} script), not in English",
+                {"name": name, "other": other.title(), "script": script.title()},
+            )
 
 
 class UnitAnswer(BaseModel):
