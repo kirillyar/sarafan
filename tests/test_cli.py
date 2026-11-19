@@ -13,7 +13,6 @@ runner = CliRunner()
 USAGE_ERROR = 2
 
 COMMANDS = ["init", "prefilter", "episodes", "topics", "cards", "publish", "stats"]
-STUBS = ["publish"]
 NEED_CONFIG = [c for c in COMMANDS if c != "init"]
 
 
@@ -64,15 +63,6 @@ def test_init_error_is_reported(make_export: ExportFactory) -> None:
     assert result.exit_code == 1
     assert "error: chat type public_supergroup needs --username" in result.output
     assert not (export.parent / "sarafan.toml").exists()
-
-
-@pytest.mark.parametrize("command", STUBS)
-def test_stub_command_reports_not_implemented(command: str, make_export: ExportFactory) -> None:
-    export = make_export()
-    assert runner.invoke(app, ["init", str(export)]).exit_code == 0
-    result = runner.invoke(app, [command, str(export)])
-    assert result.exit_code == 1
-    assert f"sarafan {command}: not implemented yet" in result.output
 
 
 @pytest.mark.parametrize("command", NEED_CONFIG)

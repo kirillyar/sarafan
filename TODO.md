@@ -222,43 +222,48 @@ Part B, after publishing:
 
 ### 13. open-notebook client, documents, publishing
 
-- [ ] `httpx` client; tests on recorded responses with `respx`; a live check
-  is a separate local command, not part of CI.
-- [ ] Preflight in `sarafan publish`: stop with a clear message if
+- [x] `httpx` client; tests on recorded responses with `respx`; a live check
+  is a separate local command, not part of CI (`sarafan notebook-check`).
+- [x] Preflight in `sarafan publish`: stop with a clear message if
   open-notebook is unreachable or has no embedding model; warn if no chat
   model.
-- [ ] One notebook per subject. Notebook names are not unique in
+- [x] One notebook per subject. Notebook names are not unique in
   open-notebook and there is no lookup by name: list all notebooks, match by
   name on the client, create only if absent, fail if several match.
-- [ ] Upload with `POST /api/sources/json` (`type: "text"`, `notebooks: [id]`,
+- [x] Upload with `POST /api/sources/json` (`type: "text"`, `notebooks: [id]`,
   `async_processing: true`); embedding must be requested explicitly. A
   source is ready only when `GET /api/sources/{id}` shows
   `embedded_chunks > 0`. Upload with `embed: false` and start embedding with
   `POST /api/embed` (returns a command id, so embedding failure is
-  detectable); verify this live at the start of the task and fall back to
-  `embed: true` with a wait timeout if it does not work.
-- [ ] One source per topic, titled `<chat name> — <topic>`; markdown with
+  detectable); verified live, no fallback needed: embedding waits for
+  processing, and a permanent failure completes with `success: false`.
+- [x] One source per topic, titled `<chat name> — <topic>`; markdown with
   YAML frontmatter (source, chat, topic, period, cards, generated_at);
   newest first.
-- [ ] Chunking rules of open-notebook (see `docs/open-notebook-api.md`): one
+- [x] Chunking rules of open-notebook (see `docs/open-notebook-api.md`): one
   card is exactly one `##` block; no `###` and no line starting with `# `
   inside a card (escape or strip); each card repeats chat name and topic in
   one short line, because the document title reaches only the first chunk.
-- [ ] Source links in documents are rebuilt from the cards' `message_ids`
+- [x] Source links in documents are rebuilt from the cards' `message_ids`
   and the current `link_template`: stored card candidates keep the links of
   extraction time, and a changed template does not extract them again.
-- [ ] Similar questions are placed next to each other, each keeping its own
+- [x] Similar questions are placed next to each other, each keeping its own
   `##` block.
-- [ ] Topics with fewer than 10 cards go into one merged document; a topic
+- [x] Topics with fewer than 10 cards go into one merged document; a topic
   above 300 cards is split by year. Both values are in `sarafan.toml`.
-- [ ] Re-publishing creates the new source, waits for its embeddings, and
+- [x] Re-publishing creates the new source, waits for its embeddings, and
   only then deletes the old one by the stored `source_id`. Only documents
   whose content hash changed are re-published.
-- [ ] Sources of documents that no longer exist (renamed topic, topic moved
+- [x] Sources of documents that no longer exist (renamed topic, topic moved
   to the merged document) are deleted, but only those created by `sarafan`
   according to the stored ids. Other sources in the notebook are never
   touched.
-- [ ] A file publisher (documents to disk) behind the same interface.
+- [x] A file publisher (documents to disk) behind the same interface; it
+  deletes only files listed in its own manifest.
+- [x] Published sources are stored by id with their notebook and state
+  (schema v11): a source is recorded as pending before sarafan waits for
+  it, so an interrupted run's source is deleted by the next run. Cards
+  naming a participant (`user_N`) are left out of documents.
 
 ### 14. Full run and README
 

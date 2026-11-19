@@ -225,7 +225,38 @@ uv run sarafan review write path/to/chat/result.json merges   # cards merged fro
 uv run sarafan review totals path/to/chat/result.json cards
 ```
 
-The last stage (`publish`) is a stub for now.
+`publish` turns the current cards into one markdown document per topic and
+uploads each as a text source to open-notebook, into the notebook named in
+`sarafan.toml` (created if missing; several chats may share one).
+
+```sh
+uv run sarafan publish path/to/chat/result.json                  # to open-notebook
+uv run sarafan publish path/to/chat/result.json --to-dir docs/   # to files instead
+```
+
+- A document is titled `<chat name> — <topic>`. Topics with fewer than
+  `topic_min_cards` cards (10) and cards of `other` go into one
+  `<chat name> — Misc` document (`misc_title`); a topic above
+  `topic_max_cards` (300) is split by year.
+- Each card is one `##` section under 400 tokens, which open-notebook keeps
+  as one search chunk; it repeats the chat name and topic, and links its
+  source messages with the current `link_template`. Similar questions stand
+  next to each other, newest first.
+- Only documents whose content changed are uploaded again. A new source
+  replaces the old one only after open-notebook has embedded it; sources of
+  documents that no longer exist are deleted. `sarafan` deletes only sources
+  it created itself (their ids are kept in `.sarafan/`), never anything else
+  in the notebook.
+- open-notebook is at `http://localhost:5055` unless `--url` or
+  `OPEN_NOTEBOOK_URL` says otherwise; a password goes in
+  `OPEN_NOTEBOOK_PASSWORD`. Publishing stops if open-notebook has no
+  embedding model and warns if it has no chat model.
+- Cards of windows not extracted with the current topics and model are left
+  out with a warning: run `cards` first.
+
+`uv run sarafan notebook-check` checks the whole flow against a live
+open-notebook: it uploads one tiny invented document to a new notebook,
+waits for its embeddings, and deletes both.
 
 ## LLM settings
 

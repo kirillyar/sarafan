@@ -5,6 +5,8 @@ workspace (`sarafan.toml` and `.sarafan/`) lives next to it.
 """
 
 import contextlib
+import datetime as dt
+import os
 import tempfile
 import time
 from collections import Counter
@@ -16,6 +18,7 @@ import typer
 from sarafan.cards import (
     CARD_TOKEN_LIMIT,
     TEXT_FIELDS,
+    current_units,
     extract_cards,
     merged_cards,
     request_hash,
@@ -24,6 +27,7 @@ from sarafan.cards import PROMPT_VERSION as CARDS_PROMPT_VERSION
 from sarafan.cards import SAMPLE_FILE_NAME as CARDS_SAMPLE_FILE
 from sarafan.cards import write_sample as write_cards_sample
 from sarafan.config import LLMSettings
+from sarafan.documents import Documents, build_documents
 from sarafan.episodes import (
     AssemblyParams,
     Evaluation,
@@ -51,8 +55,9 @@ from sarafan.evals import (
 )
 from sarafan.llm.check import run_check
 from sarafan.llm.client import BudgetExceeded
-from sarafan.llm.factory import make_client
+from sarafan.llm.factory import make_client, offline_provider
 from sarafan.llm.providers import ProviderError
+from sarafan.opennotebook import DEFAULT_URL, OpenNotebookClient
 from sarafan.prefilter import (
     FEW_WORDS,
     PrefilterStats,
@@ -60,6 +65,14 @@ from sarafan.prefilter import (
     prefilter_stats,
     run_prefilter,
     topic_stats,
+)
+from sarafan.publish import (
+    DEFAULT_TIMEOUT,
+    FilePublisher,
+    OpenNotebookPublisher,
+    Publisher,
+    Waiter,
+    run_notebook_check,
 )
 from sarafan.review import (
     DEFAULT_REVIEW_SIZE,
@@ -134,12 +147,6 @@ def _open(export: Path) -> Workspace:
     except SarafanError as exc:
         raise _fail(str(exc)) from exc
     return workspace
-
-
-def _not_implemented(command: str, export: Path) -> None:
-    _open(export)
-    typer.echo(f"sarafan {command}: not implemented yet", err=True)
-    raise typer.Exit(code=1)
 
 
 @app.command()
@@ -465,9 +472,95 @@ def cards(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
 
 
 @app.command()
-def publish(export: ExportPath) -> None:
-    """Build per-topic documents and upload them to open-notebook."""
-    _not_implemented("publish", export)
+def publish(
+    export: ExportPath,
+    to_dir: Annotated[
+        Path | None,
+        typer.Option(
+            "--to-dir",
+            help="Write the documents as files to this folder instead of open-notebook.",
+        ),
+    ] = None,
+    url: Annotated[
+        str,
+        typer.Option(envvar="OPEN_NOTEBOOK_URL", help="open-notebook address."),
+    ] = DEFAULT_URL,
+    timeout: Annotated[
+        float,
+        typer.Option(help="Seconds to wait for one document to be embedded.", min=1),
+    ] = DEFAULT_TIMEOUT,
+) -> None:
+    """Build per-topic documents and publish them to open-notebook (or to files).
+
+    Only changed documents are published again; sources of documents that no
+    longer exist are deleted, but only sources sarafan created itself.
+    The password, if open-notebook has one, comes from OPEN_NOTEBOOK_PASSWORD.
+    """
+    workspace = _open(export)
+    config = workspace.config
+    try:
+        with workspace.open_store() as store, contextlib.ExitStack() as stack:
+            built = _documents(store, workspace)
+            publisher: Publisher
+            if to_dir is not None:
+                publisher = FilePublisher(to_dir)
+            else:
+                password = os.environ.get("OPEN_NOTEBOOK_PASSWORD") or None
+                client = stack.enter_context(OpenNotebookClient(url, password=password))
+                publisher = OpenNotebookPublisher(
+                    client,
+                    store,
+                    notebook=config.notebook,
+                    description=config.description,
+                    waiter=Waiter(timeout=timeout),
+                )
+            report = publisher.publish(built.documents)
+    except KeyboardInterrupt as exc:
+        typer.echo(
+            "interrupted; published documents are kept, a half-published one is deleted "
+            f"by the next run; {RESUME_HINT}",
+            err=True,
+        )
+        raise typer.Exit(130) from exc
+    except SarafanError as exc:
+        raise _fail(str(exc)) from exc
+    for warning in report.warnings:
+        typer.echo(f"warning: {warning}", err=True)
+    target = str(to_dir) if to_dir is not None else f"notebook {config.notebook!r} at {url}"
+    typer.echo(
+        f"published to {target}: {len(report.created)} new, {len(report.replaced)} changed, "
+        f"{len(report.unchanged)} unchanged, {report.removed} removed"
+    )
+    for title in [*report.created, *report.replaced]:
+        typer.echo(f"  {title}")
+
+
+def _documents(store: Store, workspace: Workspace) -> Documents:
+    """The documents of the current cards, with warnings about what is left out."""
+    config = workspace.config
+    client = make_client(store, config.llm, stage="publish", provider=offline_provider(config.llm))
+    fingerprint = request_hash(client, config)
+    units = load_units(store, config.unit)
+    current = current_units(store, config.unit, fingerprint)
+    results = store.load_unit_results(config.unit, CARDS_PROMPT_VERSION)
+    failed = sum(results[u.unit_id].status == "failed" for u in current)
+    if len(current) < len(units) or failed:
+        typer.echo(
+            f"warning: {len(units) - len(current)} of {len(units)} {config.unit} have no "
+            f"current cards and {failed} failed; run `sarafan cards` to include them",
+            err=True,
+        )
+    cards = [c.card for c in merged_cards(store, config.unit, fingerprint)]
+    built = build_documents(cards, config, generated_at=dt.datetime.now(dt.UTC))
+    if not built.documents:
+        raise SarafanError("no cards to publish; run `sarafan cards` first")
+    if built.named:
+        typer.echo(f"warning: {built.named} cards name a participant and are left out", err=True)
+    typer.echo(
+        f"documents: {len(built.documents)} from {sum(d.cards for d in built.documents)} cards"
+        + (f", {built.over_limit} cards over {CARD_TOKEN_LIMIT} tokens" if built.over_limit else "")
+    )
+    return built
 
 
 @app.command()
@@ -619,6 +712,36 @@ def llm_check(
     )
     if not all(r.valid for r in results):
         raise typer.Exit(code=1)
+
+
+@app.command("notebook-check")
+def notebook_check(
+    url: Annotated[
+        str,
+        typer.Option(envvar="OPEN_NOTEBOOK_URL", help="open-notebook address."),
+    ] = DEFAULT_URL,
+    timeout: Annotated[
+        float,
+        typer.Option(help="Seconds to wait for the test document to be embedded.", min=1),
+    ] = 120.0,
+) -> None:
+    """Publish one tiny invented document to a new notebook, then delete both.
+
+    Checks the whole publishing flow against a live open-notebook (spends a
+    few embedding tokens). Touches nothing but what it creates.
+    """
+    password = os.environ.get("OPEN_NOTEBOOK_PASSWORD") or None
+    try:
+        with OpenNotebookClient(url, password=password) as client:
+            check = run_notebook_check(client, Waiter(timeout=timeout))
+    except SarafanError as exc:
+        raise _fail(str(exc)) from exc
+    for warning in check.warnings:
+        typer.echo(f"warning: {warning}", err=True)
+    typer.echo(
+        f"open-notebook at {url}: uploaded, embedded ({check.chunks} chunks) and deleted "
+        f"a test document in {check.seconds:.1f} s (notebook {check.notebook}, deleted)"
+    )
 
 
 # Evals on the synthetic chat

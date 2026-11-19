@@ -1,0 +1,324 @@
+"""Publishing documents: to open-notebook, or to files on disk.
+
+Both publishers take the full current set of documents of one chat and make
+the target match it: new and changed documents are written, unchanged ones
+are left alone, and documents that no longer exist are removed. Removal only
+ever touches what sarafan wrote itself: sources whose ids are stored in the
+chat's state, or files listed in the publisher's own manifest.
+"""
+
+import datetime as dt
+import json
+import re
+import time
+import uuid
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Protocol
+
+from sarafan.documents import Document
+from sarafan.errors import SarafanError
+from sarafan.models import PublishedSource
+from sarafan.opennotebook import Notebook, OpenNotebookClient
+from sarafan.storage import Store
+
+DEFAULT_TIMEOUT = 900.0  # seconds to wait for one source to be embedded
+POLL_SECONDS = 2.0
+MANIFEST_FILE = ".sarafan-documents.json"
+CHECK_DOCUMENT = """# Sarafan check
+
+## Which engine oil do owners use in winter?
+*Sarafan check · Engine*
+
+Most owners reported 0W-30 in winter; two confirmed it.
+"""
+
+_UNSAFE_FILE_CHARS = re.compile(r'[\x00-\x1f/\\:*?"<>|]')
+_JOB_FAILED = frozenset({"failed", "canceled", "cancelled"})
+
+
+@dataclass
+class PublishReport:
+    created: list[str] = field(default_factory=list)  # titles of new documents
+    replaced: list[str] = field(default_factory=list)  # titles of changed documents
+    unchanged: list[str] = field(default_factory=list)
+    removed: int = 0  # documents (or leftovers of interrupted runs) removed
+    warnings: list[str] = field(default_factory=list)
+
+
+class Publisher(Protocol):
+    def publish(self, documents: Sequence[Document]) -> PublishReport: ...
+
+
+# Files
+
+
+class FilePublisher:
+    """Documents as `<title>.md` files in one directory.
+
+    The directory keeps a manifest of the files written and their content
+    hashes; a later run rewrites only changed documents and deletes only
+    files the manifest lists.
+    """
+
+    def __init__(self, directory: Path) -> None:
+        self.directory = directory
+
+    def publish(self, documents: Sequence[Document]) -> PublishReport:
+        report = PublishReport()
+        manifest_path = self.directory / MANIFEST_FILE
+        try:
+            self.directory.mkdir(parents=True, exist_ok=True)
+            written = self._manifest(manifest_path)
+            names = _file_names(documents)
+            current: dict[str, str] = {}
+            for document in documents:
+                name = names[document.key]
+                path = self.directory / name
+                current[name] = document.content_hash
+                if written.get(name) == document.content_hash and path.exists():
+                    report.unchanged.append(document.title)
+                    continue
+                (report.replaced if name in written else report.created).append(document.title)
+                path.write_text(document.content, encoding="utf-8")
+            for name in sorted(set(written) - set(current)):
+                (self.directory / name).unlink(missing_ok=True)
+                report.removed += 1
+            manifest_path.write_text(
+                json.dumps(current, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
+        except OSError as exc:
+            raise SarafanError(f"cannot write documents to {self.directory}: {exc}") from exc
+        return report
+
+    @staticmethod
+    def _manifest(path: Path) -> dict[str, str]:
+        if not path.exists():
+            return {}
+        try:
+            data = json.loads(path.read_text("utf-8"))
+        except ValueError as exc:
+            raise SarafanError(f"{path} is not a sarafan manifest") from exc
+        if not isinstance(data, dict):
+            raise SarafanError(f"{path} is not a sarafan manifest")
+        # Only plain file names in this directory, whatever the file says.
+        return {
+            str(k): str(v)
+            for k, v in data.items()
+            if Path(str(k)).name == k and str(k).endswith(".md")
+        }
+
+
+def _file_names(documents: Sequence[Document]) -> dict[str, str]:
+    names: dict[str, str] = {}
+    seen: set[str] = set()
+    for document in documents:
+        name = _UNSAFE_FILE_CHARS.sub("_", document.title).strip(" .") + ".md"
+        if name.casefold() in seen:
+            raise SarafanError(f"two documents would be written to the same file {name!r}")
+        seen.add(name.casefold())
+        names[document.key] = name
+    return names
+
+
+# open-notebook
+
+
+def preflight(client: OpenNotebookClient) -> list[str]:
+    """Stop if open-notebook is unreachable or cannot embed; warnings otherwise."""
+    defaults = client.model_defaults()
+    if defaults.embedding is None:
+        raise SarafanError(
+            f"open-notebook at {client.url} has no default embedding model; "
+            "set one in its Models settings"
+        )
+    if defaults.chat is None:
+        return ["open-notebook has no default chat model: search works, chat and ask do not"]
+    return []
+
+
+class OpenNotebookPublisher:
+    """Documents as text sources in one open-notebook notebook.
+
+    A changed document gets a new source; the old one is deleted only after
+    the new one is embedded. Every created source is stored (as pending)
+    before it is waited for, so an interrupted run leaves nothing that a
+    later run cannot find and delete. Sources not created by sarafan are
+    never touched.
+    """
+
+    def __init__(  # noqa: PLR0913 - the target, and how to wait and timestamp
+        self,
+        client: OpenNotebookClient,
+        store: Store,
+        *,
+        notebook: str,
+        description: str = "",
+        waiter: Waiter | None = None,
+        now: Callable[[], dt.datetime] = lambda: dt.datetime.now(dt.UTC),
+    ) -> None:
+        self.client = client
+        self.store = store
+        self.notebook_name = notebook
+        self.description = description
+        self.waiter = waiter or Waiter()
+        self.now = now
+
+    def notebook(self) -> Notebook:
+        """The notebook with the configured name, created if missing."""
+        found = [n for n in self.client.notebooks() if n.name == self.notebook_name]
+        if len(found) > 1:
+            ids = ", ".join(n.id for n in found)
+            raise SarafanError(
+                f"{len(found)} open-notebook notebooks are named {self.notebook_name!r} ({ids}); "
+                "rename all but one, or set another notebook name in sarafan.toml"
+            )
+        if found:
+            return found[0]
+        return self.client.create_notebook(self.notebook_name, self.description)
+
+    def publish(self, documents: Sequence[Document]) -> PublishReport:
+        report = PublishReport(warnings=preflight(self.client))
+        notebook = self.notebook()
+        report.removed += self._remove_pending()
+        live: dict[str, list[PublishedSource]] = {}
+        for source in self.store.load_sources():
+            live.setdefault(source.document_key, []).append(source)
+        for document in documents:
+            existing = live.pop(document.key, [])
+            kept = next((s for s in existing if self._is_current(s, document, notebook)), None)
+            if kept is not None:
+                report.unchanged.append(document.title)
+            else:
+                self._create(document, notebook)
+                (report.replaced if existing else report.created).append(document.title)
+            for source in existing:
+                if source is not kept:
+                    self._remove(source)
+        for sources in live.values():  # documents that no longer exist
+            for source in sources:
+                self._remove(source)
+            report.removed += 1
+        return report
+
+    def _is_current(self, source: PublishedSource, document: Document, notebook: Notebook) -> bool:
+        return (
+            source.content_hash == document.content_hash
+            and source.notebook_id == notebook.id
+            and self.client.embedded_chunks(source.source_id) not in {None, 0}
+        )
+
+    def _remove_pending(self) -> int:
+        pending = [s for s in self.store.load_sources() if s.state == "pending"]
+        for source in pending:
+            self._remove(source)
+        return len(pending)
+
+    def _remove(self, source: PublishedSource) -> None:
+        """Delete a source sarafan stored, then forget it (also if it was already gone)."""
+        self.client.delete_source(source.source_id)
+        self.store.forget_source(source.source_id)
+
+    def _create(self, document: Document, notebook: Notebook) -> None:
+        source_id = self.client.create_source(notebook.id, document.title, document.content)
+        source = PublishedSource(
+            chat_id=self.store.chat_id,
+            source_id=source_id,
+            document_key=document.key,
+            notebook_id=notebook.id,
+            content_hash=document.content_hash,
+            state="pending",
+            published_at=self.now(),
+        )
+        self.store.save_source(source)
+        try:
+            self.waiter.until_embedded(self.client, source_id, document.title)
+        except EmbeddingFailed:
+            # The jobs on this source are over, so it can go without leaving chunks.
+            self._remove(source)
+            raise
+        except WaitTimeout as exc:
+            raise SarafanError(
+                f"{exc}; the source stays recorded and the next run deletes it and tries again"
+            ) from exc
+        self.store.save_source(source.model_copy(update={"state": "live"}))
+
+
+class EmbeddingFailed(SarafanError):
+    """open-notebook finished with a source and reported a failure."""
+
+
+class WaitTimeout(SarafanError):
+    """open-notebook was still busy with a source when the time was up."""
+
+
+@dataclass(frozen=True)
+class Waiter:
+    """Polls open-notebook until a new source is processed and embedded."""
+
+    timeout: float = DEFAULT_TIMEOUT
+    sleep: Callable[[float], None] = time.sleep
+    clock: Callable[[], float] = time.monotonic
+
+    def until_embedded(self, client: OpenNotebookClient, source_id: str, title: str) -> int:
+        """Wait for processing, start embedding, wait for it; the embedded chunks."""
+        deadline = self.clock() + self.timeout
+        while True:
+            status = client.processing_status(source_id)
+            if status == "completed":
+                break
+            if status is None or status == "failed":
+                raise EmbeddingFailed(
+                    f"open-notebook could not process {title!r} (status {status})"
+                )
+            self._pause(deadline, f"processing of {title!r}")
+        command = client.embed_source(source_id)
+        while True:
+            job = client.job(command)
+            if job.status == "completed":
+                if not job.success or job.chunks == 0:
+                    raise EmbeddingFailed(f"embedding {title!r} failed: {job.error or 'no chunks'}")
+                break
+            if job.status in _JOB_FAILED:
+                raise EmbeddingFailed(f"embedding {title!r} failed: {job.error or job.status}")
+            self._pause(deadline, f"embedding of {title!r}")
+        chunks = client.embedded_chunks(source_id)
+        if not chunks:
+            raise EmbeddingFailed(f"open-notebook reports no embedded chunks for {title!r}")
+        return chunks
+
+    def _pause(self, deadline: float, what: str) -> None:
+        if self.clock() >= deadline:
+            raise WaitTimeout(f"gave up waiting for the {what} after {self.timeout:.0f} s")
+        self.sleep(POLL_SECONDS)
+
+
+@dataclass(frozen=True)
+class NotebookCheck:
+    notebook: str
+    chunks: int
+    seconds: float
+    warnings: list[str]
+
+
+def run_notebook_check(client: OpenNotebookClient, waiter: Waiter) -> NotebookCheck:
+    """Publish one invented document into a new notebook, then delete both.
+
+    The live check of the whole flow (preflight, upload, processing,
+    embedding); it touches nothing but the notebook and source it creates.
+    """
+    warnings = preflight(client)
+    name = f"sarafan-check-{uuid.uuid4().hex[:8]}"
+    started = waiter.clock()
+    notebook = client.create_notebook(name, "Temporary notebook of `sarafan notebook-check`.")
+    try:
+        source_id = client.create_source(notebook.id, f"{name} — Engine", CHECK_DOCUMENT)
+        try:
+            chunks = waiter.until_embedded(client, source_id, f"{name} — Engine")
+        finally:
+            client.delete_source(source_id)
+    finally:
+        client.delete_notebook(notebook.id)
+    return NotebookCheck(name, chunks, waiter.clock() - started, warnings)

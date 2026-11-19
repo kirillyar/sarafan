@@ -1,0 +1,441 @@
+"""Publishing documents to files and to a fake open-notebook. All values are invented."""
+
+import datetime as dt
+import json
+import shutil
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from typer.testing import CliRunner
+
+from sarafan.cli import app
+from sarafan.documents import Document, Documents, build_documents
+from sarafan.errors import SarafanError
+from sarafan.evals import CACHE_FILE, run_public_eval
+from sarafan.models import PublishedSource
+from sarafan.opennotebook import OpenNotebookClient
+from sarafan.publish import (
+    MANIFEST_FILE,
+    FilePublisher,
+    OpenNotebookPublisher,
+    Waiter,
+    run_notebook_check,
+)
+from sarafan.storage import Store
+from tests.opennotebook_fake import URL, FakeOpenNotebook, serve
+
+CHAT_ID = 1234
+NOTEBOOK = "Cars"
+
+
+def _doc(key: str, text: str = "5W-30") -> Document:
+    title = f"Example Club — {key}"
+    content = f"# {title}\n\n## Which oil?\n{text}\n\n## Which tyres?\nAny.\n"
+    return Document(
+        key=key,
+        title=title,
+        topic=key,
+        content=content,
+        content_hash=f"hash of {key} {text}",
+        cards=2,
+    )
+
+
+# Files
+
+
+def test_file_publisher(tmp_path: Path) -> None:
+    out = tmp_path / "docs"
+    publisher = FilePublisher(out)
+    first = publisher.publish([_doc("Engine"), _doc("Tyres / wheels")])
+    assert first.created == ["Example Club — Engine", "Example Club — Tyres / wheels"]
+    engine = out / "Example Club — Engine.md"
+    assert engine.read_text("utf-8") == _doc("Engine").content
+    assert (out / "Example Club — Tyres _ wheels.md").exists()
+    (out / "notes.md").write_text("the owner's own file", "utf-8")
+
+    again = publisher.publish([_doc("Engine"), _doc("Tyres / wheels")])
+    assert (again.created, again.replaced, again.removed) == ([], [], 0)
+    assert len(again.unchanged) == 2
+
+    changed = publisher.publish([_doc("Engine", "0W-30")])
+    assert changed.replaced == ["Example Club — Engine"]
+    assert changed.removed == 1
+    assert "0W-30" in engine.read_text("utf-8")
+    assert not (out / "Example Club — Tyres _ wheels.md").exists()
+    assert (out / "notes.md").exists()  # not in the manifest, never touched
+    manifest = json.loads((out / MANIFEST_FILE).read_text("utf-8"))
+    assert manifest == {"Example Club — Engine.md": "hash of Engine 0W-30"}
+
+
+def test_file_publisher_ignores_paths_in_a_tampered_manifest(tmp_path: Path) -> None:
+    out = tmp_path / "docs"
+    out.mkdir()
+    outside = tmp_path / "keep.md"
+    outside.write_text("x", "utf-8")
+    (out / "keep.txt").write_text("x", "utf-8")
+    (out / MANIFEST_FILE).write_text(
+        json.dumps({"../keep.md": "h", "keep.txt": "h"}), encoding="utf-8"
+    )
+    FilePublisher(out).publish([_doc("Engine")])
+    assert outside.exists()
+    assert (out / "keep.txt").exists()
+
+
+def test_file_publisher_errors(tmp_path: Path) -> None:
+    (tmp_path / "file").write_text("x", "utf-8")
+    with pytest.raises(SarafanError, match="cannot write documents"):
+        FilePublisher(tmp_path / "file").publish([_doc("Engine")])
+    out = tmp_path / "docs"
+    out.mkdir()
+    (out / MANIFEST_FILE).write_text("[1, 2]", "utf-8")
+    with pytest.raises(SarafanError, match="not a sarafan manifest"):
+        FilePublisher(out).publish([_doc("Engine")])
+    (out / MANIFEST_FILE).write_text("{", "utf-8")
+    with pytest.raises(SarafanError, match="not a sarafan manifest"):
+        FilePublisher(out).publish([_doc("Engine")])
+    with pytest.raises(SarafanError, match="the same file"):
+        FilePublisher(tmp_path / "other").publish([_doc("A:B"), _doc("A/B")])
+
+
+# open-notebook
+
+
+@pytest.fixture
+def store(tmp_path: Path) -> Iterator[Store]:
+    with Store.open(tmp_path / "state.sqlite", CHAT_ID) as s:
+        yield s
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.sleeps = 0
+
+    def __call__(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps += 1
+        self.now += seconds
+
+
+def _publisher(
+    client: OpenNotebookClient, store: Store, *, timeout: float = 60.0
+) -> OpenNotebookPublisher:
+    clock = Clock()
+    return OpenNotebookPublisher(
+        client,
+        store,
+        notebook=NOTEBOOK,
+        description="Owners of one car model",
+        waiter=Waiter(timeout=timeout, sleep=clock.sleep, clock=clock),
+        now=lambda: dt.datetime(2026, 1, 1, tzinfo=dt.UTC),
+    )
+
+
+def _states(store: Store) -> dict[str, tuple[str, str]]:
+    return {s.source_id: (s.document_key, s.state) for s in store.load_sources()}
+
+
+def test_publish_creates_waits_and_records(store: Store) -> None:
+    fake = FakeOpenNotebook()
+    with serve(fake), OpenNotebookClient(URL) as client:
+        report = _publisher(client, store).publish([_doc("Engine"), _doc("Tyres")])
+    assert report.created == ["Example Club — Engine", "Example Club — Tyres"]
+    assert report.warnings == []
+    [(notebook_id, name)] = fake.notebooks.items()
+    assert name == NOTEBOOK
+    sources = fake.in_notebook(notebook_id)
+    assert [s.title for s in sources] == ["Example Club — Engine", "Example Club — Tyres"]
+    assert all(s.chunks == 2 for s in sources)
+    assert sorted(_states(store).values()) == [("Engine", "live"), ("Tyres", "live")]
+    assert {s.notebook_id for s in store.load_sources()} == {notebook_id}
+
+
+def test_republish_changes_only_what_changed_and_deletes_only_its_own(store: Store) -> None:
+    fake = FakeOpenNotebook()
+    notebook_id = fake.add_notebook(NOTEBOOK)
+    theirs = fake.add_source(notebook_id)
+    fake.add_notebook("Bikes")  # another notebook, never touched
+    with serve(fake), OpenNotebookClient(URL) as client:
+        _publisher(client, store).publish([_doc("Engine"), _doc("Tyres"), _doc("Paint")])
+        before = {s.document_key: s.source_id for s in store.load_sources()}
+        fake.deleted.clear()
+        report = _publisher(client, store).publish([_doc("Engine"), _doc("Tyres", "Winter")])
+    assert report.unchanged == ["Example Club — Engine"]
+    assert report.replaced == ["Example Club — Tyres"]
+    assert report.removed == 1  # the Paint document is gone
+    assert sorted(fake.deleted) == sorted([before["Tyres"], before["Paint"]])
+    after = {s.document_key: s.source_id for s in store.load_sources()}
+    assert after["Engine"] == before["Engine"]
+    assert after["Tyres"] not in before.values()
+    assert set(after) == {"Engine", "Tyres"}
+    assert theirs in fake.sources
+    assert "Winter" in fake.sources[after["Tyres"]].content
+    # The old source went only after the new one was embedded.
+    calls = fake.calls
+    assert calls.index(f"DELETE /sources/{before['Tyres']}") > calls.index("POST /embed")
+
+
+def test_existing_notebook_is_reused_and_duplicates_refused(store: Store) -> None:
+    fake = FakeOpenNotebook()
+    notebook_id = fake.add_notebook(NOTEBOOK)
+    with serve(fake), OpenNotebookClient(URL) as client:
+        _publisher(client, store).publish([_doc("Engine")])
+        assert list(fake.notebooks) == [notebook_id]
+        fake.add_notebook(NOTEBOOK)
+        with pytest.raises(SarafanError, match="2 open-notebook notebooks are named 'Cars'"):
+            _publisher(client, store).publish([_doc("Engine")])
+
+
+def test_preflight(store: Store) -> None:
+    fake = FakeOpenNotebook(chat_model=None)
+    with serve(fake), OpenNotebookClient(URL) as client:
+        report = _publisher(client, store).publish([_doc("Engine")])
+        assert report.warnings == [
+            "open-notebook has no default chat model: search works, chat and ask do not"
+        ]
+        fake.embedding_model = None
+        with pytest.raises(SarafanError, match="no default embedding model"):
+            _publisher(client, store).publish([_doc("Engine")])
+
+
+def test_source_deleted_by_hand_or_moved_notebook_is_published_again(store: Store) -> None:
+    fake = FakeOpenNotebook()
+    with serve(fake), OpenNotebookClient(URL) as client:
+        _publisher(client, store).publish([_doc("Engine"), _doc("Tyres")])
+        by_key = {s.document_key: s for s in store.load_sources()}
+        del fake.sources[by_key["Engine"].source_id]  # the owner deleted it
+        # A source recorded for another notebook (the name in sarafan.toml changed).
+        store.save_source(by_key["Tyres"].model_copy(update={"notebook_id": "notebook:old"}))
+        report = _publisher(client, store).publish([_doc("Engine"), _doc("Tyres")])
+    assert report.replaced == ["Example Club — Engine", "Example Club — Tyres"]
+    assert by_key["Tyres"].source_id in fake.deleted
+    assert len(store.load_sources()) == 2
+
+
+def test_failed_embedding_removes_the_new_source_and_keeps_the_old(store: Store) -> None:
+    fake = FakeOpenNotebook()
+    with serve(fake), OpenNotebookClient(URL) as client:
+        _publisher(client, store).publish([_doc("Engine")])
+        [old] = store.load_sources()
+        fake.job_success = False
+        with pytest.raises(SarafanError, match="embedding 'Example Club — Engine' failed"):
+            _publisher(client, store).publish([_doc("Engine", "0W-30")])
+        assert store.load_sources() == [old]
+        assert old.source_id in fake.sources
+        assert len(fake.sources) == 1  # the new one is deleted again
+
+        fake.job_success, fake.job_statuses = True, ["queued", "failed"]
+        with pytest.raises(SarafanError, match="failed: failed"):
+            _publisher(client, store).publish([_doc("Engine", "0W-30")])
+        fake.job_statuses, fake.processing = ["completed"], ["running", "failed"]
+        with pytest.raises(SarafanError, match="could not process"):
+            _publisher(client, store).publish([_doc("Engine", "0W-30")])
+        assert store.load_sources() == [old]
+        assert list(fake.sources) == [old.source_id]
+
+
+def test_timeout_keeps_the_source_pending_and_the_next_run_deletes_it(store: Store) -> None:
+    fake = FakeOpenNotebook(processing=["running"])
+    with serve(fake), OpenNotebookClient(URL) as client:
+        with pytest.raises(SarafanError, match="gave up waiting for the processing"):
+            _publisher(client, store, timeout=5).publish([_doc("Engine")])
+        [pending] = store.load_sources()
+        assert pending.state == "pending"
+        assert pending.source_id in fake.sources
+
+        fake.processing = ["completed"]
+        fake.job_statuses = ["running"]
+        with pytest.raises(SarafanError, match="gave up waiting for the embedding"):
+            _publisher(client, store, timeout=5).publish([_doc("Engine")])
+        assert pending.source_id in fake.deleted  # left by the first run
+
+        fake.job_statuses = ["completed"]
+        report = _publisher(client, store).publish([_doc("Engine")])
+    assert report.created == ["Example Club — Engine"]
+    assert report.removed == 1  # the pending source of the second run
+    [live] = store.load_sources()
+    assert live.state == "live"
+    assert list(fake.sources) == [live.source_id]
+
+
+def test_no_embedded_chunks_after_the_job_is_a_failure(store: Store) -> None:
+    fake = FakeOpenNotebook()
+    with serve(fake), OpenNotebookClient(URL) as client:
+        publisher = _publisher(client, store)
+        real_chunks = client.embedded_chunks
+        client.embedded_chunks = lambda source_id: 0  # type: ignore[method-assign]
+        with pytest.raises(SarafanError, match="no embedded chunks"):
+            publisher.publish([_doc("Engine")])
+        client.embedded_chunks = real_chunks  # type: ignore[method-assign]
+    assert store.load_sources() == []
+    assert fake.sources == {}
+
+
+def test_stored_source_already_gone_is_forgotten(store: Store) -> None:
+    store.save_source(
+        PublishedSource(
+            chat_id=CHAT_ID,
+            source_id="source:gone",
+            document_key="Old topic",
+            notebook_id="notebook:x",
+            content_hash="h",
+            state="live",
+            published_at=dt.datetime(2025, 1, 1, tzinfo=dt.UTC),
+        )
+    )
+    fake = FakeOpenNotebook()
+    with serve(fake), OpenNotebookClient(URL) as client:
+        report = _publisher(client, store).publish([_doc("Engine")])
+    assert report.removed == 1
+    assert [s.document_key for s in store.load_sources()] == ["Engine"]
+
+
+# The command, on the synthetic chat with the committed model answers
+
+
+@pytest.fixture(scope="module")
+def synthetic(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The synthetic chat with its cards extracted from the committed eval answers."""
+    workdir = tmp_path_factory.mktemp("synthetic")
+    cache = Path(__file__).parents[1] / "evals" / CACHE_FILE
+    run_public_eval(workdir / "chat", cache)
+    return workdir / "chat" / "result.json"
+
+
+def _copy_chat(export: Path, tmp_path: Path) -> Path:
+    target = tmp_path / "chat"
+    shutil.copytree(export.parent, target)
+    return target / export.name
+
+
+def test_publish_command_to_files(
+    synthetic: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    export = _copy_chat(synthetic, tmp_path)
+    out = tmp_path / "docs"
+    result = CliRunner().invoke(app, ["publish", str(export), "--to-dir", str(out)])
+    assert result.exit_code == 0, result.output
+    assert "documents: 5 from 73 cards" in result.output
+    assert "5 new, 0 changed, 0 unchanged, 0 removed" in result.output
+    files = sorted(p.name for p in out.glob("*.md"))
+    assert len(files) == 5
+    assert any(name.endswith("— Misc.md") for name in files)
+    for path in out.glob("*.md"):
+        content = path.read_text("utf-8")
+        assert content.startswith('---\nsource: "telegram"\n')
+        assert "user_" not in content
+        blocks = content.count("\n## ")
+        assert f"\ncards: {blocks}\n" in content  # one `##` block per card
+    again = CliRunner().invoke(app, ["publish", str(export), "--to-dir", str(out)])
+    assert "0 new, 0 changed, 5 unchanged, 0 removed" in again.output
+
+
+def test_publish_command_to_open_notebook(
+    synthetic: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    export = _copy_chat(synthetic, tmp_path)
+    monkeypatch.setenv("OPEN_NOTEBOOK_URL", URL)
+    monkeypatch.setattr("sarafan.publish.POLL_SECONDS", 0.0)
+    fake = FakeOpenNotebook(chat_model=None)
+    with serve(fake):
+        result = CliRunner().invoke(app, ["publish", str(export)])
+    assert result.exit_code == 0, result.output
+    assert "warning: open-notebook has no default chat model" in result.output
+    assert f"published to notebook 'Клуб владельцев Аврора Стриж' at {URL}: 5 new" in result.output
+    assert len(fake.sources) == 5
+    assert all(s.chunks > 0 for s in fake.sources.values())
+
+
+def test_publish_command_errors(
+    synthetic: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    export = _copy_chat(synthetic, tmp_path)
+    monkeypatch.setenv("OPEN_NOTEBOOK_URL", URL)
+    fake = FakeOpenNotebook(embedding_model=None)
+    with serve(fake):
+        result = CliRunner().invoke(app, ["publish", str(export)])
+    assert result.exit_code == 1
+    assert "error: open-notebook at http://open-notebook.test has no default embedding" in (
+        result.output
+    )
+    # Topics changed since extraction: no unit has current cards.
+    config = export.parent / "sarafan.toml"
+    config.write_text(
+        config.read_text("utf-8").replace("topics = [", 'topics = [\n    "New topic",'), "utf-8"
+    )
+    result = CliRunner().invoke(app, ["publish", str(export), "--to-dir", str(tmp_path / "d")])
+    assert result.exit_code == 1
+    assert "have no current cards" in result.output
+    assert "error: no cards to publish; run `sarafan cards` first" in result.output
+
+
+def test_publish_command_interrupted(
+    synthetic: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    export = _copy_chat(synthetic, tmp_path)
+
+    def interrupt(self: FilePublisher, documents: object) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(FilePublisher, "publish", interrupt)
+    result = CliRunner().invoke(app, ["publish", str(export), "--to-dir", str(tmp_path / "d")])
+    assert result.exit_code == 130
+    assert "a half-published one is deleted by the next run" in result.output
+
+
+def test_publish_command_warns_about_named_cards(
+    synthetic: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    export = _copy_chat(synthetic, tmp_path)
+    original = build_documents
+
+    def with_a_named_card(*args: Any, **kwargs: Any) -> Documents:
+        built = original(*args, **kwargs)
+        built.named = 1
+        return built
+
+    monkeypatch.setattr("sarafan.cli.build_documents", with_a_named_card)
+    result = CliRunner().invoke(app, ["publish", str(export), "--to-dir", str(tmp_path / "d")])
+    assert result.exit_code == 0, result.output
+    assert "warning: 1 cards name a participant and are left out" in result.output
+
+
+def test_notebook_check_cleans_up_after_itself() -> None:
+    fake = FakeOpenNotebook()
+    theirs = fake.add_source(fake.add_notebook(NOTEBOOK))
+    clock = Clock()
+    with serve(fake), OpenNotebookClient(URL) as client:
+        check = run_notebook_check(client, Waiter(sleep=clock.sleep, clock=clock))
+        assert check.chunks == 1
+        assert check.notebook.startswith("sarafan-check-")
+        assert check.warnings == []
+        assert list(fake.notebooks.values()) == [NOTEBOOK]
+        assert list(fake.sources) == [theirs]
+
+        fake.job_success = False
+        with pytest.raises(SarafanError, match=r"embedding 'sarafan-check-.* failed"):
+            run_notebook_check(client, Waiter(sleep=clock.sleep, clock=clock))
+    assert list(fake.notebooks.values()) == [NOTEBOOK]
+    assert list(fake.sources) == [theirs]
+
+
+def test_notebook_check_command(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPEN_NOTEBOOK_URL", URL)
+    monkeypatch.setattr("sarafan.publish.POLL_SECONDS", 0.0)
+    fake = FakeOpenNotebook(chat_model=None)
+    with serve(fake):
+        result = CliRunner().invoke(app, ["notebook-check"])
+        assert result.exit_code == 0, result.output
+        assert "warning: open-notebook has no default chat model" in result.output
+        assert "embedded (1 chunks) and deleted" in result.output
+        fake.embedding_model = None
+        failed = CliRunner().invoke(app, ["notebook-check"])
+    assert failed.exit_code == 1
+    assert "no default embedding model" in failed.output
+    assert fake.notebooks == {}
