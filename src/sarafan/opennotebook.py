@@ -56,6 +56,13 @@ class Job:
     error: str
 
 
+@dataclass(frozen=True)
+class SearchHit:
+    source_id: str
+    title: str
+    text: str  # the chunk, as stored
+
+
 class OpenNotebookClient:
     def __init__(
         self,
@@ -220,6 +227,34 @@ class OpenNotebookClient:
     def delete_source(self, source_id: str) -> bool:
         """Delete a source with its embeddings; False if it was already gone."""
         return self._call("DELETE", f"/sources/{source_id}", missing_ok=True) is not None
+
+    # Search
+
+    def vector_search(self, query: str, notebook_id: str, limit: int) -> list[SearchHit]:
+        """The `limit` chunks of a notebook nearest to the query, as open-notebook returns them.
+
+        open-notebook takes the nearest chunks first and then groups them by
+        source, best source first, so the order of the hits is only exact
+        between sources; within a source it is not guaranteed.
+        """
+        data = self._call(
+            "POST",
+            "/search",
+            json={
+                "query": query,
+                "type": "vector",
+                "limit": limit,
+                "search_sources": True,
+                "search_notes": False,
+                "minimum_score": 0.0,
+                "notebook_ids": [notebook_id],
+            },
+        )
+        return [
+            SearchHit(str(result.get("parent_id") or result["id"]), str(result["title"]), match)
+            for result in data["results"]
+            for match in result.get("matches") or []
+        ]
 
 
 def _detail(response: httpx.Response) -> str:

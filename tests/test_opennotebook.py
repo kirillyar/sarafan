@@ -1,5 +1,7 @@
 """The open-notebook client against recorded response shapes. All values are invented."""
 
+import json
+
 import httpx
 import pytest
 import respx
@@ -101,3 +103,46 @@ def test_embedding_without_a_job_is_an_error() -> None:
         router.post("/api/embed").respond(200, json={"success": True, "command_id": None})
         with OpenNotebookClient(URL) as client, pytest.raises(OpenNotebookError, match="no embed"):
             client.embed_source("source:x")
+
+
+def test_vector_search_flattens_matches_of_each_source() -> None:
+    answer = {
+        "results": [
+            {
+                "id": "source:a",
+                "parent_id": "source:a",
+                "title": "Club — Engine",
+                "similarity": 0.7,
+                "matches": ["## Oil?\n5W-30", "## Filter?\nAny"],
+            },
+            {
+                "id": "source_insight:b",
+                "parent_id": "source:b",
+                "title": "summary - Club — Tyres",
+                "similarity": 0.5,
+                "matches": ["Tyres wear fast"],
+            },
+            {"id": "source:c", "parent_id": "source:c", "title": "Empty", "similarity": 0.4},
+        ],
+        "total_count": 3,
+        "search_type": "vector",
+    }
+    with respx.mock(base_url=URL) as router:
+        route = router.post("/api/search").respond(200, json=answer)
+        with OpenNotebookClient(URL) as client:
+            hits = client.vector_search("oil", "notebook:x", 3)
+    assert [(h.source_id, h.text) for h in hits] == [
+        ("source:a", "## Oil?\n5W-30"),
+        ("source:a", "## Filter?\nAny"),
+        ("source:b", "Tyres wear fast"),
+    ]
+    body = json.loads(route.calls.last.request.content)
+    assert body == {
+        "query": "oil",
+        "type": "vector",
+        "limit": 3,
+        "search_sources": True,
+        "search_notes": False,
+        "minimum_score": 0.0,
+        "notebook_ids": ["notebook:x"],
+    }
