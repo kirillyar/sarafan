@@ -154,7 +154,8 @@ class PublishedSource(_Entity):
     """An open-notebook source sarafan created for one document of one chat.
 
     `pending` until its embeddings are confirmed; a pending source left by an
-    interrupted run is deleted by the next one.
+    interrupted run is deleted by a later one, once its embedding job (if
+    `embed_command` says one was started) is over.
     """
 
     chat_id: int
@@ -164,6 +165,7 @@ class PublishedSource(_Entity):
     content_hash: str
     state: Literal["pending", "live"]
     published_at: AwareDatetime
+    embed_command: str = ""  # command id of the embedding job, once started
 
 
 class Window(_Entity):

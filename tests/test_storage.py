@@ -155,7 +155,7 @@ def _source(source_id: str, **fields: object) -> PublishedSource:
 def test_sources(store: Store) -> None:
     assert store.load_sources() == []
     old = _source("source:abc123", state="live", published_at=_at(8))
-    new = _source("source:def456")
+    new = _source("source:def456", embed_command="command:c1")
     store.save_source(new)
     store.save_source(old)
     assert store.load_sources() == [old, new]  # by publishing time

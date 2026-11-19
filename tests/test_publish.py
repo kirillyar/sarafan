@@ -240,28 +240,63 @@ def test_failed_embedding_removes_the_new_source_and_keeps_the_old(store: Store)
         assert list(fake.sources) == [old.source_id]
 
 
-def test_timeout_keeps_the_source_pending_and_the_next_run_deletes_it(store: Store) -> None:
+def test_timeout_keeps_the_source_pending_until_open_notebook_is_done(store: Store) -> None:
     fake = FakeOpenNotebook(processing=["running"])
     with serve(fake), OpenNotebookClient(URL) as client:
         with pytest.raises(SarafanError, match="gave up waiting for the processing"):
             _publisher(client, store, timeout=5).publish([_doc("Engine")])
-        [pending] = store.load_sources()
-        assert pending.state == "pending"
-        assert pending.source_id in fake.sources
+        [first] = store.load_sources()
+        assert (first.state, first.embed_command) == ("pending", "")
+        assert first.source_id in fake.sources
 
         fake.processing = ["completed"]
         fake.job_statuses = ["running"]
         with pytest.raises(SarafanError, match="gave up waiting for the embedding"):
             _publisher(client, store, timeout=5).publish([_doc("Engine")])
-        assert pending.source_id in fake.deleted  # left by the first run
+        assert first.source_id in fake.deleted  # embedding never started: safe to delete
+        [second] = store.load_sources()
+        assert second.state == "pending"
+        assert fake.jobs[second.embed_command].source_id == second.source_id
 
+        # Its job still runs: deleting the source now would orphan the chunks.
         fake.job_statuses = ["completed"]
         report = _publisher(client, store).publish([_doc("Engine")])
-    assert report.created == ["Example Club — Engine"]
-    assert report.removed == 1  # the pending source of the second run
+        assert report.created == ["Example Club — Engine"]
+        assert report.removed == 0
+        assert report.warnings == [
+            "a source of 'Engine' from an interrupted run is still being embedded "
+            "(job running); it is kept pending and deleted by a later run"
+        ]
+        assert second.source_id in fake.sources
+        assert sorted(s.state for s in store.load_sources()) == ["live", "pending"]
+
+        fake.jobs[second.embed_command].statuses = ["completed"]
+        again = _publisher(client, store).publish([_doc("Engine")])
+    assert (again.removed, again.unchanged) == (1, ["Example Club — Engine"])
     [live] = store.load_sources()
     assert live.state == "live"
     assert list(fake.sources) == [live.source_id]
+
+
+def test_pending_source_with_an_unknown_job_is_kept(store: Store) -> None:
+    store.save_source(
+        PublishedSource(
+            chat_id=CHAT_ID,
+            source_id="source:left",
+            document_key="Engine",
+            notebook_id="notebook:x",
+            content_hash="h",
+            state="pending",
+            published_at=dt.datetime(2025, 1, 1, tzinfo=dt.UTC),
+            embed_command="command:forgotten",
+        )
+    )
+    fake = FakeOpenNotebook()
+    with serve(fake), OpenNotebookClient(URL) as client:
+        report = _publisher(client, store).publish([_doc("Engine")])
+    assert "job status unknown" in report.warnings[0]
+    assert "source:left" in {s.source_id for s in store.load_sources()}
+    assert fake.deleted == []
 
 
 def test_no_embedded_chunks_after_the_job_is_a_failure(store: Store) -> None:
@@ -424,6 +459,23 @@ def test_notebook_check_cleans_up_after_itself() -> None:
             run_notebook_check(client, Waiter(sleep=clock.sleep, clock=clock))
     assert list(fake.notebooks.values()) == [NOTEBOOK]
     assert list(fake.sources) == [theirs]
+
+
+def test_notebook_check_leaves_a_source_whose_embedding_may_still_run() -> None:
+    fake = FakeOpenNotebook(job_statuses=["running"])
+    clock = Clock()
+    with serve(fake), OpenNotebookClient(URL) as client:
+        with pytest.raises(SarafanError, match="are left in place"):
+            run_notebook_check(client, Waiter(timeout=5, sleep=clock.sleep, clock=clock))
+        assert len(fake.sources) == 1
+        assert len(fake.notebooks) == 1
+        fake.processing = ["running"]
+        fake.notebooks.clear()
+        fake.sources.clear()
+        with pytest.raises(SarafanError, match="gave up waiting for the processing"):
+            run_notebook_check(client, Waiter(timeout=5, sleep=clock.sleep, clock=clock))
+    assert fake.sources == {}  # no embedding job yet: cleaned up
+    assert fake.notebooks == {}
 
 
 def test_notebook_check_command(monkeypatch: pytest.MonkeyPatch) -> None:

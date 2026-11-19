@@ -20,7 +20,7 @@ from typing import Protocol
 from sarafan.documents import Document
 from sarafan.errors import SarafanError
 from sarafan.models import PublishedSource
-from sarafan.opennotebook import Notebook, OpenNotebookClient
+from sarafan.opennotebook import Notebook, OpenNotebookClient, OpenNotebookError
 from sarafan.storage import Store
 
 DEFAULT_TIMEOUT = 900.0  # seconds to wait for one source to be embedded
@@ -36,6 +36,7 @@ Most owners reported 0W-30 in winter; two confirmed it.
 
 _UNSAFE_FILE_CHARS = re.compile(r'[\x00-\x1f/\\:*?"<>|]')
 _JOB_FAILED = frozenset({"failed", "canceled", "cancelled"})
+_JOB_OVER = _JOB_FAILED | {"completed"}
 
 
 @dataclass
@@ -182,10 +183,11 @@ class OpenNotebookPublisher:
     def publish(self, documents: Sequence[Document]) -> PublishReport:
         report = PublishReport(warnings=preflight(self.client))
         notebook = self.notebook()
-        report.removed += self._remove_pending()
+        report.removed += self._remove_pending(report.warnings)
         live: dict[str, list[PublishedSource]] = {}
         for source in self.store.load_sources():
-            live.setdefault(source.document_key, []).append(source)
+            if source.state == "live":
+                live.setdefault(source.document_key, []).append(source)
         for document in documents:
             existing = live.pop(document.key, [])
             kept = next((s for s in existing if self._is_current(s, document, notebook)), None)
@@ -210,11 +212,36 @@ class OpenNotebookPublisher:
             and self.client.embedded_chunks(source.source_id) not in {None, 0}
         )
 
-    def _remove_pending(self) -> int:
-        pending = [s for s in self.store.load_sources() if s.state == "pending"]
-        for source in pending:
+    def _remove_pending(self, warnings: list[str]) -> int:
+        """Delete sources an interrupted run left pending, once nothing works on them.
+
+        A source whose embedding job is still running is kept: deleting it
+        then would leave the job's chunks in search without a source.
+        """
+        removed = 0
+        for source in self.store.load_sources():
+            if source.state != "pending":
+                continue
+            busy = self._embedding_busy(source)
+            if busy:
+                warnings.append(
+                    f"a source of {source.document_key!r} from an interrupted run is still "
+                    f"being embedded ({busy}); it is kept pending and deleted by a later run"
+                )
+                continue
             self._remove(source)
-        return len(pending)
+            removed += 1
+        return removed
+
+    def _embedding_busy(self, source: PublishedSource) -> str:
+        """Why the source's embedding job may still write chunks; "" if it cannot."""
+        if not source.embed_command:
+            return ""  # embedding never started
+        try:
+            job = self.client.job(source.embed_command)
+        except OpenNotebookError as exc:
+            return f"job status unknown: {exc}"
+        return "" if job.status in _JOB_OVER else f"job {job.status}"
 
     def _remove(self, source: PublishedSource) -> None:
         """Delete a source sarafan stored, then forget it (also if it was already gone)."""
@@ -233,15 +260,22 @@ class OpenNotebookPublisher:
             published_at=self.now(),
         )
         self.store.save_source(source)
+
+        def started(command: str) -> None:
+            nonlocal source
+            source = source.model_copy(update={"embed_command": command})
+            self.store.save_source(source)
+
         try:
-            self.waiter.until_embedded(self.client, source_id, document.title)
+            self.waiter.until_embedded(self.client, source_id, document.title, started)
         except EmbeddingFailed:
             # The jobs on this source are over, so it can go without leaving chunks.
             self._remove(source)
             raise
         except WaitTimeout as exc:
             raise SarafanError(
-                f"{exc}; the source stays recorded and the next run deletes it and tries again"
+                f"{exc}; the source stays recorded, and a later run deletes it once "
+                "open-notebook is done with it"
             ) from exc
         self.store.save_source(source.model_copy(update={"state": "live"}))
 
@@ -251,7 +285,15 @@ class EmbeddingFailed(SarafanError):
 
 
 class WaitTimeout(SarafanError):
-    """open-notebook was still busy with a source when the time was up."""
+    """open-notebook was still busy with a source when the time was up.
+
+    `embedding` is the command id of the embedding job if it had started:
+    that job may still write chunks.
+    """
+
+    def __init__(self, message: str, embedding: str | None) -> None:
+        super().__init__(message)
+        self.embedding = embedding
 
 
 @dataclass(frozen=True)
@@ -262,8 +304,17 @@ class Waiter:
     sleep: Callable[[float], None] = time.sleep
     clock: Callable[[], float] = time.monotonic
 
-    def until_embedded(self, client: OpenNotebookClient, source_id: str, title: str) -> int:
-        """Wait for processing, start embedding, wait for it; the embedded chunks."""
+    def until_embedded(
+        self,
+        client: OpenNotebookClient,
+        source_id: str,
+        title: str,
+        started: Callable[[str], None] | None = None,
+    ) -> int:
+        """Wait for processing, start embedding, wait for it; the embedded chunks.
+
+        `started` hears the command id of the embedding job as soon as it exists.
+        """
         deadline = self.clock() + self.timeout
         while True:
             status = client.processing_status(source_id)
@@ -273,8 +324,10 @@ class Waiter:
                 raise EmbeddingFailed(
                     f"open-notebook could not process {title!r} (status {status})"
                 )
-            self._pause(deadline, f"processing of {title!r}")
+            self._pause(deadline, f"processing of {title!r}", None)
         command = client.embed_source(source_id)
+        if started is not None:
+            started(command)
         while True:
             job = client.job(command)
             if job.status == "completed":
@@ -283,15 +336,17 @@ class Waiter:
                 break
             if job.status in _JOB_FAILED:
                 raise EmbeddingFailed(f"embedding {title!r} failed: {job.error or job.status}")
-            self._pause(deadline, f"embedding of {title!r}")
+            self._pause(deadline, f"embedding of {title!r}", command)
         chunks = client.embedded_chunks(source_id)
         if not chunks:
             raise EmbeddingFailed(f"open-notebook reports no embedded chunks for {title!r}")
         return chunks
 
-    def _pause(self, deadline: float, what: str) -> None:
+    def _pause(self, deadline: float, what: str, embedding: str | None) -> None:
         if self.clock() >= deadline:
-            raise WaitTimeout(f"gave up waiting for the {what} after {self.timeout:.0f} s")
+            raise WaitTimeout(
+                f"gave up waiting for the {what} after {self.timeout:.0f} s", embedding
+            )
         self.sleep(POLL_SECONDS)
 
 
@@ -313,12 +368,23 @@ def run_notebook_check(client: OpenNotebookClient, waiter: Waiter) -> NotebookCh
     name = f"sarafan-check-{uuid.uuid4().hex[:8]}"
     started = waiter.clock()
     notebook = client.create_notebook(name, "Temporary notebook of `sarafan notebook-check`.")
+    leave = False  # an embedding job may still write chunks for the source
     try:
         source_id = client.create_source(notebook.id, f"{name} — Engine", CHECK_DOCUMENT)
         try:
             chunks = waiter.until_embedded(client, source_id, f"{name} — Engine")
+        except WaitTimeout as exc:
+            if exc.embedding is None:
+                raise
+            leave = True
+            raise SarafanError(
+                f"{exc}; its job may still write chunks, so the notebook {name!r} and its "
+                "source are left in place: delete the notebook in open-notebook later"
+            ) from exc
         finally:
-            client.delete_source(source_id)
+            if not leave:
+                client.delete_source(source_id)
     finally:
-        client.delete_notebook(notebook.id)
+        if not leave:
+            client.delete_notebook(notebook.id)
     return NotebookCheck(name, chunks, waiter.clock() - started, warnings)

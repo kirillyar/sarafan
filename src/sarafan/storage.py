@@ -294,8 +294,10 @@ MIGRATIONS: tuple[str, ...] = (
     # Version 11: published sources are keyed by their open-notebook id, so a
     # document can have a new source waiting for its embeddings next to the
     # old one, and a source is recorded (as pending) before it is waited for.
-    # The notebook is recorded so a moved notebook publishes again. Rows of
-    # the version 1 table are copied as live with an unknown notebook ('').
+    # The notebook is recorded so a moved notebook publishes again, and the
+    # embedding job, so a pending source is deleted only once its job is over.
+    # Rows of the version 1 table are copied as live with an unknown notebook
+    # ('') and no job.
     """
     CREATE TABLE published_sources_v11 (
         chat_id INTEGER NOT NULL,
@@ -305,10 +307,11 @@ MIGRATIONS: tuple[str, ...] = (
         content_hash TEXT NOT NULL,
         state TEXT NOT NULL CHECK (state IN ('pending', 'live')),
         published_at INTEGER NOT NULL,
+        embed_command TEXT NOT NULL,
         PRIMARY KEY (chat_id, source_id)
     );
     INSERT INTO published_sources_v11
-        SELECT chat_id, source_id, document_key, '', content_hash, 'live', published_at
+        SELECT chat_id, source_id, document_key, '', content_hash, 'live', published_at, ''
         FROM published_sources;
     DROP TABLE published_sources;
     ALTER TABLE published_sources_v11 RENAME TO published_sources;
@@ -872,7 +875,7 @@ class Store:
             raise ValueError(f"source {source.source_id} belongs to another chat")
         with self.transaction():
             self.conn.execute(
-                "INSERT OR REPLACE INTO published_sources VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "INSERT OR REPLACE INTO published_sources VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     source.chat_id,
                     source.source_id,
@@ -881,14 +884,16 @@ class Store:
                     source.content_hash,
                     source.state,
                     _to_unix(source.published_at),
+                    source.embed_command,
                 ),
             )
 
     def load_sources(self) -> list[PublishedSource]:
         """Every source sarafan created for this chat and has not deleted yet."""
         rows = self.conn.execute(
-            "SELECT source_id, document_key, notebook_id, content_hash, state, published_at"
-            " FROM published_sources WHERE chat_id = ? ORDER BY published_at, source_id",
+            "SELECT source_id, document_key, notebook_id, content_hash, state, published_at,"
+            " embed_command FROM published_sources WHERE chat_id = ?"
+            " ORDER BY published_at, source_id",
             (self.chat_id,),
         )
         return [
@@ -900,6 +905,7 @@ class Store:
                 content_hash=r[3],
                 state=r[4],
                 published_at=_from_unix(r[5]),
+                embed_command=r[6],
             )
             for r in rows
         ]
