@@ -267,23 +267,39 @@ class OpenNotebookPublisher:
         self.client.delete_source(source.source_id)
         self.store.forget_source(source.source_id)
 
-    def _find_created(self, notebook: Notebook, title: str) -> str | None:
-        """A source with this title in our notebook that sarafan has not recorded."""
+    def _find_created(self, notebook: Notebook, document: Document) -> str | None:
+        """The source a broken-off create stored, if it can be told apart for sure.
+
+        It must have the document's title, be unrecorded by sarafan, and hold
+        exactly the text this run uploaded; a source of the owner's with the
+        same title is never taken.
+        """
         known = {s.source_id for s in self.store.load_sources()}
-        found = [i for i, t in self.client.sources(notebook.id) if t == title and i not in known]
+        candidates = [
+            i for i, t in self.client.sources(notebook.id) if t == document.title and i not in known
+        ]
+        found = [i for i in candidates if self._holds(i, document)]
         if len(found) > 1:
             raise SarafanError(
-                f"creating {title!r} failed, and the notebook has {len(found)} unrecorded "
-                f"sources with that title ({', '.join(found)}); delete them by hand"
+                f"creating {document.title!r} failed, and the notebook has {len(found)} "
+                f"unrecorded sources with its title and text ({', '.join(found)}); "
+                "delete them by hand"
             )
         return found[0] if found else None
+
+    def _holds(self, source_id: str, document: Document) -> bool:
+        try:
+            self.waiter.until_processed(self.client, source_id, document.title)
+        except EmbeddingFailed, WaitTimeout:
+            return False
+        return self.client.full_text(source_id) == document.content
 
     def _create(self, document: Document, notebook: Notebook) -> None:
         try:
             source_id = self.client.create_source(notebook.id, document.title, document.content)
         except OpenNotebookError:
             # The server may have stored the source before the call broke off.
-            found = self._find_created(notebook, document.title)
+            found = self._find_created(notebook, document)
             if found is None:
                 raise
             source_id = found
@@ -341,6 +357,19 @@ class Waiter:
     sleep: Callable[[float], None] = time.sleep
     clock: Callable[[], float] = time.monotonic
 
+    def until_processed(self, client: OpenNotebookClient, source_id: str, title: str) -> float:
+        """Wait until open-notebook has stored the source's text; the deadline used."""
+        deadline = self.clock() + self.timeout
+        while True:
+            status = client.processing_status(source_id)
+            if status == "completed":
+                return deadline
+            if status is None or status == "failed":
+                raise EmbeddingFailed(
+                    f"open-notebook could not process {title!r} (status {status})"
+                )
+            self._pause(deadline, f"processing of {title!r}", None)
+
     def until_embedded(
         self,
         client: OpenNotebookClient,
@@ -352,16 +381,7 @@ class Waiter:
 
         `started` hears the command id of the embedding job as soon as it exists.
         """
-        deadline = self.clock() + self.timeout
-        while True:
-            status = client.processing_status(source_id)
-            if status == "completed":
-                break
-            if status is None or status == "failed":
-                raise EmbeddingFailed(
-                    f"open-notebook could not process {title!r} (status {status})"
-                )
-            self._pause(deadline, f"processing of {title!r}", None)
+        deadline = self.until_processed(client, source_id, title)
         command = client.embed_source(source_id)
         if started is not None:
             started(command)

@@ -361,7 +361,9 @@ Request: `{"question": ..., "strategy_model": "model:...",
   the server stored the source, the client never learns its id: the API
   has no idempotency key. **unverified**. Sarafan then lists the notebook's
   sources (`GET /api/sources?notebook_id=...`, pages of 100) and takes the
-  one source with the document's title that it has not recorded; with
-  several it stops and touches none.
+  one source it has not recorded whose title matches and whose `full_text`,
+  once processed, equals exactly the text it uploaded; with several it
+  stops and touches none. `full_text` keeps the upload byte for byte,
+  trailing newline included. **live**
 - Errors come as `{"detail": "..."}` with 400/404/500; request validation
   errors are FastAPI 422 with `detail` as a list.

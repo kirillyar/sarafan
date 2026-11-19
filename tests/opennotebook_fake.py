@@ -64,9 +64,11 @@ class FakeOpenNotebook:
         self.notebooks[notebook_id] = name
         return notebook_id
 
-    def add_source(self, notebook_id: str, title: str = "Someone else's source") -> str:
+    def add_source(
+        self, notebook_id: str, title: str = "Someone else's source", content: str = "text"
+    ) -> str:
         source = FakeSource(
-            self.new_id("source"), title, "text", [notebook_id], ["completed"], 3, "completed"
+            self.new_id("source"), title, content, [notebook_id], ["completed"], 3, "completed"
         )
         self.sources[source.id] = source
         return source.id

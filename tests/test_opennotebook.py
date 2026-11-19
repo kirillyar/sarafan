@@ -24,10 +24,12 @@ def test_calls_follow_the_api() -> None:
         assert client.job(command) == Job(status="running", success=None, chunks=0, error="")
         assert client.job(command) == Job(status="completed", success=True, chunks=1, error="")
         assert client.embedded_chunks(source_id) == 1
+        assert client.full_text(source_id) == "# Club\n\n## Oil?\n5W-30"
         assert client.delete_source(source_id) is True
         assert client.delete_source(source_id) is False  # already gone
         assert client.processing_status(source_id) is None
         assert client.embedded_chunks(source_id) is None
+        assert client.full_text(source_id) is None
 
 
 def test_failed_job_reports_its_error() -> None:

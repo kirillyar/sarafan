@@ -582,11 +582,17 @@ def test_publish_command_warns_about_failed_units(synthetic: Path, tmp_path: Pat
     assert "warning: 1 windows failed in `sarafan cards`" in result.output
 
 
-def test_a_create_cut_off_after_the_server_stored_it_is_found_by_title(store: Store) -> None:
+def test_a_create_cut_off_after_the_server_stored_it_is_found_by_title_and_text(
+    store: Store,
+) -> None:
     fake = FakeOpenNotebook()
     notebook_id = fake.add_notebook(NOTEBOOK)
     for n in range(100):  # a full page of other sources: the lookup pages on
         fake.add_source(notebook_id, f"Other source {n}")
+    # The owner's own source with the same title but other text: never taken.
+    owners = fake.add_source(notebook_id, "Example Club — Engine", "the owner's notes")
+    broken = fake.add_source(notebook_id, "Example Club — Engine", "never processed")
+    fake.sources[broken].processing = ["failed"]  # an unprocessed lookalike: not taken
     with serve(fake), OpenNotebookClient(URL) as client:
         _publisher(client, store).publish([_doc("Engine")])
         [old] = store.load_sources()
@@ -594,22 +600,34 @@ def test_a_create_cut_off_after_the_server_stored_it_is_found_by_title(store: St
         report = _publisher(client, store).publish([_doc("Engine", "0W-30")])
         assert report.replaced == ["Example Club — Engine"]
         [new] = store.load_sources()
-        assert new.source_id != old.source_id
-        assert "0W-30" in fake.sources[new.source_id].content
+        assert new.source_id not in {old.source_id, owners}
+        assert fake.sources[new.source_id].content == _doc("Engine", "0W-30").content
         assert old.source_id in fake.deleted
-        assert len(fake.in_notebook(notebook_id)) == 101
+        assert owners in fake.sources
+        assert broken in fake.sources
 
-        fake.failed_creates = 1  # nothing stored: the error stands
+        fake.failed_creates = 1  # nothing stored: only the owner's source has the title
         with pytest.raises(SarafanError, match="500: Error creating source"):
             _publisher(client, store).publish([_doc("Engine", "5W-40")])
         assert store.load_sources() == [new]
 
-        # Two unrecorded sources with the title: touch neither.
-        fake.add_source(notebook_id, "Example Club — Engine")
+        # Still processing when the create broke off: waited for, then compared.
+        fake.processing = ["queued", "running", "completed"]
         fake.lost_creates = 1
-        with pytest.raises(SarafanError, match="2 unrecorded sources with that title"):
-            _publisher(client, store).publish([_doc("Engine", "5W-40")])
-        assert store.load_sources() == [new]
+        report = _publisher(client, store).publish([_doc("Engine", "5W-40")])
+        assert report.replaced == ["Example Club — Engine"]
+        [newest] = store.load_sources()
+
+        # Two unrecorded sources with the same title and text: touch neither.
+        fake.processing = ["completed"]
+        fake.add_source(notebook_id, "Example Club — Engine", _doc("Engine", "5W-30").content)
+        fake.lost_creates = 1
+        before = set(fake.sources)
+        with pytest.raises(SarafanError, match="2 unrecorded sources with its title and text"):
+            _publisher(client, store).publish([_doc("Engine", "5W-30")])
+        assert store.load_sources() == [newest]
+        assert owners in fake.sources
+        assert set(fake.sources) == before | {max(fake.sources)}
 
 
 def test_publish_refuses_a_mixed_state_unless_partial(synthetic: Path, tmp_path: Path) -> None:

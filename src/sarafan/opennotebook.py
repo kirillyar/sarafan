@@ -170,6 +170,13 @@ class OpenNotebookClient:
             error=str(result.get("error_message") or data.get("error_message") or ""),
         )
 
+    def full_text(self, source_id: str) -> str | None:
+        """The stored text (byte-identical to the upload); None if missing or unprocessed."""
+        data = self._call("GET", f"/sources/{source_id}", missing_ok=True)
+        if data is None or data.get("full_text") is None:
+            return None
+        return str(data["full_text"])
+
     def embedded_chunks(self, source_id: str) -> int | None:
         """Chunks with embeddings; None if the source does not exist."""
         data = self._call("GET", f"/sources/{source_id}", missing_ok=True)
