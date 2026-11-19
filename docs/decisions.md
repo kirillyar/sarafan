@@ -279,3 +279,37 @@ Not measured: recall on a topic of a thousand cards, which the synthetic
 chat cannot show. `dedup --compare 400,100 --topic T` counts what the two
 portion sizes find on a real topic, to choose the default; and the private
 eval before and after.
+
+## 2026-11-19. Deduplication: built, measured, kept out of the pipeline
+
+Why: 22,857 cards from one chat, the owner sees repeats, and every card
+costs embedding quota on upload.
+Tried: `sarafan dedup`. Inside a topic the model groups cards by their
+question texts (in portions, every pair of portions in one request), then a
+second request per group reads the full cards and either writes one merged
+card or keeps cards apart.
+Synthetic chat, three runs: 0.88 of planted repeats merged, no wrong merge,
+no near-miss merged.
+Real chat, one topic of 1,956 cards, two portion sizes:
+
+| Portion size                 | 400     | 100     |
+|------------------------------|---------|---------|
+| Groups proposed              | 107     | 370     |
+| Merged whole / split / kept apart | 64 / 23 / 20 | 135 / 62 / 173 |
+| Cards after                  | 1,780 (-9%) | 1,661 (-15%) |
+| Merged pairs                 | 329     | 476     |
+
+The two sizes share 90 merged pairs. The confirming step is strict and
+rejects up to half of the proposed groups, so precision looks fine; the
+grouping step finds real repeats but a different subset each time. Scanning
+hundreds of short questions in one request is a poor way to find pairs.
+Not tried: candidates from embeddings (nearest neighbours inside a topic,
+same confirming step), which would be deterministic and cost cents, but
+needs an embedding endpoint of its own.
+Decision (owner): a 9-15% reduction does not justify the extra cost and
+moving parts. The code stays as an experimental command, off by default;
+publishing uses original cards unless the chat opts in.
+Lesson: the synthetic eval said 0.88 because its topics are tiny; only the
+comparison of two settings on a real topic showed the instability. A check
+that runs the same step twice with different settings and compares the
+answers costs little and needs no labels.
