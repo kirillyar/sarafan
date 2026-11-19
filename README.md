@@ -23,21 +23,29 @@ The name comes from "sarafan radio", a Russian idiom for word of mouth.
 
 ## What a card looks like
 
-One card is one `##` section of a topic document, short enough to be one
-search chunk in open-notebook (the demo chat is in Russian; translated here):
+A card has a question, an answer of 1-5 sentences, the conditions it holds
+under, the consensus (`agreed`, `disputed` with what the dispute is about,
+or `single`), the number of confirmations and objections, the period of the
+messages it relies on, links to them, and a topic. In a document it is one
+`##` section, short enough to be one search chunk in open-notebook.
+
+An illustration written for this README (not pipeline output):
 
 ```markdown
-## What is the real fuel consumption in the city in winter and in summer?
-*Aurora Strizh Owners Club · Engine and fuel*
+## Which tyre pressure do you keep in summer?
+*Example Roadster Club · Tyres and wheels*
 
-About nine litres per hundred kilometres in winter and about eight in summer.
-Three participants confirmed it.
+2.3 bar at the front and 2.1 at the rear, as on the sticker in the door
+frame; with a full load add 0.2 at the rear.
 
-Conditions: in the city, winter and summer
+Conditions: summer tyres, factory 16-inch wheels
 
-Agreed. Confirmations: 3, objections: 0. 2024-02-16.
-Sources: [673](https://t.me/c/1000000001/673), [674](https://t.me/c/1000000001/674), [675](https://t.me/c/1000000001/675)
+Agreed. Confirmations: 3, objections: 0. 2024-05-12 — 2024-05-14.
+Sources: [1830](https://t.me/c/1000000001/1830), [1834](https://t.me/c/1000000001/1834), [1841](https://t.me/c/1000000001/1841)
 ```
+
+The quick start below writes real generated documents of the synthetic chat
+to `demo/documents/`.
 
 ## Pipeline
 
@@ -77,11 +85,23 @@ uv run sarafan eval run --keep demo
 uv run sarafan publish demo/result.json --to-dir demo/documents
 ```
 
-`demo/documents/` now holds five topic documents with 73 cards, and
-`uv run sarafan stats demo/result.json` shows what every stage did. The
-stage commands below work on `demo/result.json` too, and `cards` answers
-from the same recording with `--replay evals/public_cache.jsonl`; only
-`topics` needs a key.
+`demo/documents/` now holds five topic documents with 73 cards, one
+markdown file per topic. `demo/` is an ordinary chat folder, but its
+`sarafan.toml` has the eval settings (smaller windows, a fixed topic list)
+and its cards come from the committed model answers, not from a model.
+
+Look inside, stage by stage (still no key needed):
+
+```sh
+uv run sarafan stats demo/result.json       # messages kept and dropped, windows, cards, cost
+uv run sarafan windows demo/result.json --evaluate   # do replies land next to their questions?
+uv run sarafan cards demo/result.json --replay evals/public_cache.jsonl   # answers from the recording
+uv run sarafan review write demo/result.json cards   # a sample of cards with their messages to read
+```
+
+The commands of the next sections work on `demo/result.json` as well:
+`topics` and `cards` without `--replay` need a key, `publish` without
+`--to-dir` and the private eval need open-notebook.
 
 ## Requirements
 
