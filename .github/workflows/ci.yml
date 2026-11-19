@@ -11,8 +11,15 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
+    env:
+      # tiktoken downloads its o200k_base encoding on first use; keep it between runs.
+      TIKTOKEN_CACHE_DIR: ${{ github.workspace }}/.tiktoken
     steps:
       - uses: actions/checkout@v7.0.1
+      - uses: actions/cache@v6.1.0
+        with:
+          path: .tiktoken
+          key: tiktoken-o200k_base
       - uses: astral-sh/setup-uv@v10.3.3
         with:
           python-version: "3.15"
