@@ -151,12 +151,18 @@ class Card(_Entity):
 
 
 class PublishedSource(_Entity):
-    """An open-notebook source created for one document of one chat."""
+    """An open-notebook source sarafan created for one document of one chat.
+
+    `pending` until its embeddings are confirmed; a pending source left by an
+    interrupted run is deleted by the next one.
+    """
 
     chat_id: int
-    document_key: str
     source_id: str
+    document_key: str
+    notebook_id: str
     content_hash: str
+    state: Literal["pending", "live"]
     published_at: AwareDatetime
 
 

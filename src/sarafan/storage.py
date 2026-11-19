@@ -291,6 +291,28 @@ MIGRATIONS: tuple[str, ...] = (
     """
     ALTER TABLE llm_calls ADD COLUMN error_kind TEXT NOT NULL DEFAULT '';
     """,
+    # Version 11: published sources are keyed by their open-notebook id, so a
+    # document can have a new source waiting for its embeddings next to the
+    # old one, and a source is recorded (as pending) before it is waited for.
+    # The notebook is recorded so a moved notebook publishes again. Rows of
+    # the version 1 table are copied as live with an unknown notebook ('').
+    """
+    CREATE TABLE published_sources_v11 (
+        chat_id INTEGER NOT NULL,
+        source_id TEXT NOT NULL,
+        document_key TEXT NOT NULL,
+        notebook_id TEXT NOT NULL,
+        content_hash TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('pending', 'live')),
+        published_at INTEGER NOT NULL,
+        PRIMARY KEY (chat_id, source_id)
+    );
+    INSERT INTO published_sources_v11
+        SELECT chat_id, source_id, document_key, '', content_hash, 'live', published_at
+        FROM published_sources;
+    DROP TABLE published_sources;
+    ALTER TABLE published_sources_v11 RENAME TO published_sources;
+    """,
 )
 
 SCHEMA_VERSION = len(MIGRATIONS)
@@ -845,39 +867,46 @@ class Store:
     # Published sources
 
     def save_source(self, source: PublishedSource) -> None:
+        """Insert or replace the record of one source created by sarafan."""
         if source.chat_id != self.chat_id:
-            raise ValueError(f"source {source.document_key} belongs to another chat")
+            raise ValueError(f"source {source.source_id} belongs to another chat")
         with self.transaction():
             self.conn.execute(
-                "INSERT OR REPLACE INTO published_sources VALUES (?, ?, ?, ?, ?)",
+                "INSERT OR REPLACE INTO published_sources VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (
                     source.chat_id,
-                    source.document_key,
                     source.source_id,
+                    source.document_key,
+                    source.notebook_id,
                     source.content_hash,
+                    source.state,
                     _to_unix(source.published_at),
                 ),
             )
 
-    def get_source(self, document_key: str) -> PublishedSource | None:
-        row = self.conn.execute(
-            "SELECT source_id, content_hash, published_at FROM published_sources"
-            " WHERE chat_id = ? AND document_key = ?",
-            (self.chat_id, document_key),
-        ).fetchone()
-        if row is None:
-            return None
-        return PublishedSource(
-            chat_id=self.chat_id,
-            document_key=document_key,
-            source_id=row[0],
-            content_hash=row[1],
-            published_at=_from_unix(row[2]),
+    def load_sources(self) -> list[PublishedSource]:
+        """Every source sarafan created for this chat and has not deleted yet."""
+        rows = self.conn.execute(
+            "SELECT source_id, document_key, notebook_id, content_hash, state, published_at"
+            " FROM published_sources WHERE chat_id = ? ORDER BY published_at, source_id",
+            (self.chat_id,),
         )
+        return [
+            PublishedSource(
+                chat_id=self.chat_id,
+                source_id=r[0],
+                document_key=r[1],
+                notebook_id=r[2],
+                content_hash=r[3],
+                state=r[4],
+                published_at=_from_unix(r[5]),
+            )
+            for r in rows
+        ]
 
-    def delete_source(self, document_key: str) -> None:
+    def forget_source(self, source_id: str) -> None:
         with self.transaction():
             self.conn.execute(
-                "DELETE FROM published_sources WHERE chat_id = ? AND document_key = ?",
-                (self.chat_id, document_key),
+                "DELETE FROM published_sources WHERE chat_id = ? AND source_id = ?",
+                (self.chat_id, source_id),
             )

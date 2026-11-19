@@ -139,30 +139,51 @@ def test_messages_round_trip(store: Store) -> None:
     assert [m.text for m in store.load_messages()] == ["edited", "[photo] 5W-30 👍"]
 
 
+def _source(source_id: str, **fields: object) -> PublishedSource:
+    data: dict[str, object] = {
+        "chat_id": CHAT_ID,
+        "source_id": source_id,
+        "document_key": "Engine oil",
+        "notebook_id": "notebook:n1",
+        "content_hash": "0f" * 32,
+        "state": "pending",
+        "published_at": _at(9),
+    }
+    return PublishedSource.model_validate(data | fields)
+
+
 def test_sources(store: Store) -> None:
-    source = PublishedSource(
-        chat_id=CHAT_ID,
-        document_key="engine-oil",
-        source_id="source:abc123",
-        content_hash="0f" * 32,
-        published_at=_at(9),
-    )
-    assert store.get_source("engine-oil") is None
-    store.save_source(source)
-    assert store.get_source("engine-oil") == source
-    newer = source.model_copy(update={"source_id": "source:def456"})
-    store.save_source(newer)
-    assert store.get_source("engine-oil") == newer
-    store.delete_source("engine-oil")
-    assert store.get_source("engine-oil") is None
+    assert store.load_sources() == []
+    old = _source("source:abc123", state="live", published_at=_at(8))
+    new = _source("source:def456")
+    store.save_source(new)
+    store.save_source(old)
+    assert store.load_sources() == [old, new]  # by publishing time
+    live = new.model_copy(update={"state": "live"})
+    store.save_source(live)
+    store.forget_source("source:abc123")
+    assert store.load_sources() == [live]
+    store.forget_source("source:unknown")
+    assert store.load_sources() == [live]
 
 
 def test_source_of_other_chat_is_rejected(store: Store) -> None:
-    source = PublishedSource(
-        chat_id=1, document_key="k", source_id="s", content_hash="h", published_at=_at(9)
-    )
     with pytest.raises(ValueError, match="belongs to another chat"):
-        store.save_source(source)
+        store.save_source(_source("s", chat_id=1))
+
+
+def test_sources_of_version_10_are_kept(tmp_path: Path) -> None:
+    path = tmp_path / "state.sqlite"
+    conn = sqlite3.connect(path)
+    conn.executescript("".join(MIGRATIONS[:10]) + "PRAGMA user_version = 10;")
+    conn.execute(
+        "INSERT INTO published_sources VALUES (?, ?, ?, ?, ?)",
+        (CHAT_ID, "Engine oil", "source:abc123", "0f" * 32, int(_at(9).timestamp())),
+    )
+    conn.commit()
+    conn.close()
+    with Store.open(path, CHAT_ID) as s:
+        assert s.load_sources() == [_source("source:abc123", notebook_id="", state="live")]
 
 
 def test_card_id() -> None:
