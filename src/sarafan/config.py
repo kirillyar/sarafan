@@ -39,6 +39,9 @@ DEFAULT_LLM_MODEL = "claude-haiku-5-5"
 DEFAULT_LLM_PRICES = Prices(input=0.10, output=0.50, cache_read=0.01, cache_write=0.125)
 MESSAGE_ID_PLACEHOLDER = "{message_id}"
 DEFAULT_EMBED_TIMEOUT = 900.0  # seconds to wait for one document to be embedded
+# Cards of a topic one dedup grouping request holds per portion; a request
+# holds one portion or a pair of them.
+DEFAULT_DEDUP_PORTION = 400
 
 NonEmptyStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
@@ -89,6 +92,17 @@ class PublishSettings(BaseModel):
     # quota; None uploads all of them.
     documents_per_run: int | None = Field(default=None, ge=1)
     embed_timeout: float = Field(default=DEFAULT_EMBED_TIMEOUT, gt=0)
+
+
+class DedupSettings(BaseModel):
+    """Card deduplication (`sarafan dedup`)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    # A topic is grouped in portions of this many cards (in date order); a
+    # topic of up to two portions goes in one request, a larger one in one
+    # request per pair of portions, so every two cards meet once.
+    portion_size: int = Field(default=DEFAULT_DEDUP_PORTION, ge=2)
 
 
 class LLMSettings(BaseModel):
@@ -147,6 +161,7 @@ class ChatConfig(BaseModel):
     publish_authors: bool = False
     llm: LLMSettings = Field(default_factory=LLMSettings)
     publish: PublishSettings = Field(default_factory=PublishSettings)
+    dedup: DedupSettings = Field(default_factory=DedupSettings)
 
     @model_validator(mode="after")
     def _check_join_window(self) -> Self:
@@ -243,6 +258,8 @@ def dump_config(config: ChatConfig) -> str:
     doc.add("llm", _llm_table(config.llm))
     doc.add(tomlkit.nl())
     doc.add("publish", _publish_table(config.publish))
+    doc.add(tomlkit.nl())
+    doc.add("dedup", _dedup_table(config.dedup))
     return tomlkit.dumps(doc)
 
 
@@ -268,6 +285,15 @@ def _publish_table(publish: PublishSettings) -> tomlkit.items.Table:
         table.add("documents_per_run", publish.documents_per_run)
     table.add(tomlkit.comment("Seconds to wait for open-notebook to embed one document."))
     table.add("embed_timeout", publish.embed_timeout)
+    return table
+
+
+def _dedup_table(dedup: DedupSettings) -> tomlkit.items.Table:
+    table = tomlkit.table()
+    table.add(tomlkit.comment("Cards per portion when `sarafan dedup` groups a topic: a topic"))
+    table.add(tomlkit.comment("of up to two portions is one request, a larger one a request per"))
+    table.add(tomlkit.comment("pair of portions."))
+    table.add("portion_size", dedup.portion_size)
     return table
 
 

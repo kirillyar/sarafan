@@ -1,0 +1,622 @@
+"""Card deduplication with a fake model that groups cards by a tag in their question."""
+
+import datetime as dt
+import itertools
+import json
+import re
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from pydantic import ValidationError
+from typer.testing import CliRunner
+
+from sarafan.cli import app
+from sarafan.config import ChatConfig, ChatSection
+from sarafan.dedup import (
+    GroupingAnswer,
+    MergeAnswer,
+    MergeDraft,
+    apply_dedup,
+    assumed_groups,
+    batches,
+    cards_hash,
+    compare_portions,
+    grouping_request,
+    join_groups,
+    merge_request,
+    merged_card,
+    request_hash,
+    run_dedup,
+    write_sample,
+)
+from sarafan.llm.client import LLMClient
+from sarafan.llm.providers import ProviderError
+from sarafan.llm.types import Completion, LLMError, Prices, Request, Usage
+from sarafan.models import OTHER_TOPIC, Card
+from sarafan.storage import Store
+from sarafan.tokens import TokenCounter
+from tests.conftest import ExportFactory
+from tests.test_cards import CardProvider, _workspace, said
+
+CHAT_ID = 1234
+PRICES = Prices(input=1.0, output=10.0, cache_read=0.1, cache_write=1.25)
+TAG = re.compile(r"#(\w+)")
+GROUP_LINE = re.compile(r"^\[(\d+)\] (.*)$")
+MERGE_HEAD = re.compile(r"^\[(\d+)\] \(([^)]*)\)$")
+
+
+def _config(portion_size: int = 400, **overrides: object) -> ChatConfig:
+    data: dict[str, object] = {
+        "chat": ChatSection(
+            name="Example Club",
+            id=CHAT_ID,
+            type="private_supergroup",
+            link_template="https://t.me/c/1234/{message_id}",
+        ),
+        "notebook": "Cars",
+        "topics": ["Engine", "Tyres"],
+        "dedup": {"portion_size": portion_size},
+    }
+    data.update(overrides)
+    return ChatConfig.model_validate(data)
+
+
+def _card(anchor: int, tag: str, topic: str = "Engine", **fields: Any) -> Card:
+    """A card whose question carries `#tag`: the fake model groups cards by it."""
+    data: dict[str, Any] = {
+        "chat_id": CHAT_ID,
+        "anchor_id": anchor,
+        "kind": "qa",
+        "question": f"Question {anchor} about #{tag}?",
+        "answer": f"Answer {anchor}.",
+        "consensus": "agreed",
+        "confirmations": 1,
+        "objections": 0,
+        "date_from": dt.date(2024, 1, 1) + dt.timedelta(days=anchor),
+        "date_to": dt.date(2024, 1, 1) + dt.timedelta(days=anchor + 1),
+        "message_ids": [anchor, anchor + 1],
+        "source_links": [f"https://t.me/c/1234/{anchor}", f"https://t.me/c/1234/{anchor + 1}"],
+        "topic": topic,
+    }
+    return Card.model_validate(data | fields)
+
+
+class DedupProvider:
+    """Groups cards with the same tag; merges every card of a group into one."""
+
+    model = "fake-model"
+
+    def __init__(self, fail_tag: str | None = None, keep_tag: str | None = None) -> None:
+        self.requests: list[Request] = []
+        self.fail_tag = fail_tag  # merges holding this tag get invalid answers
+        self.keep_tag = keep_tag  # merges holding this tag merge nothing
+
+    def options(self) -> dict[str, object]:
+        return {}
+
+    def complete(self, request: Request) -> Completion:
+        self.requests.append(request)
+        text = request.turns[0].text
+        if request.schema_name == "groups":
+            tags: dict[str, list[int]] = {}
+            for line in text.splitlines():
+                match = GROUP_LINE.match(line)
+                assert match is not None
+                tag = TAG.search(match[2])
+                assert tag is not None
+                tags.setdefault(tag[1], []).append(int(match[1]))
+            groups = [numbers for numbers in tags.values() if len(numbers) > 1]
+            return Completion(json.dumps({"groups": groups}), Usage(input=500, output=50))
+        if self.fail_tag and f"#{self.fail_tag}" in text:
+            return Completion("{}", Usage(input=500, output=5))
+        heads = [MERGE_HEAD.match(line) for line in text.splitlines()]
+        found = [(int(m[1]), m[2]) for m in heads if m]
+        if self.keep_tag and f"#{self.keep_tag}" in text:
+            answer: dict[str, Any] = {"merges": [], "reason": "different questions"}
+        else:
+            disputed = any("disputed" in marks for _, marks in found)
+            merge = {
+                "cards": [number for number, _ in found],
+                "question": "The merged question?",
+                "answer": "What the answers agree on.",
+                "conditions": "",
+                "consensus": "disputed" if disputed else "agreed",
+                "dispute": "Newer answers differ." if disputed else "",
+            }
+            answer = {"merges": [merge], "reason": ""}
+        return Completion(json.dumps(answer), Usage(input=800, output=120))
+
+    def count_input_tokens(self, request: Request) -> int:
+        return 1000
+
+
+@pytest.fixture
+def store(tmp_path: Path) -> Iterator[Store]:
+    with Store.open(tmp_path / "state.sqlite", CHAT_ID) as s:
+        yield s
+
+
+def _client(store: Store, provider: DedupProvider, **options: Any) -> LLMClient:
+    return LLMClient(provider, PRICES, store, store, stage="dedup", **options)
+
+
+CARDS = [
+    _card(10, "oil"),
+    _card(20, "filter"),
+    _card(30, "oil", kind="experience"),
+    _card(40, "belt"),
+    _card(50, "filter", consensus="disputed", dispute="Brands differ.", objections=2),
+    _card(60, "oil"),
+    _card(70, "pressure", topic="Tyres"),
+    _card(80, "studs", topic="Tyres"),
+]
+
+
+# Pieces
+
+
+def test_batches_cover_every_pair_of_cards() -> None:
+    cards = [_card(i, f"t{i}") for i in range(1, 12)]
+    assert batches(cards, 6) == [cards]  # two portions: one request
+    assert batches(cards[:1], 6) == []  # nothing to group
+    pairs = batches(cards, 3)  # four portions: six pairs
+    assert len(pairs) == 6
+    assert all(len(batch) <= 6 for batch in pairs)
+    for a, b in itertools.combinations(cards, 2):
+        assert any(a in batch and b in batch for batch in pairs)
+    assert batches(list(reversed(cards)), 3) == pairs  # date order, whatever came in
+
+
+def test_join_groups_rechecks_chains_and_big_groups() -> None:
+    sure, recheck = join_groups(
+        [
+            frozenset({1, 2}),
+            frozenset({1, 2, 3}),  # holds the first whole: sure
+            frozenset({5, 6}),
+            frozenset({6, 7}),  # chained through 6, never held whole
+            frozenset(range(100, 110)),  # above RECHECK_SIZE
+        ]
+    )
+    assert sure == [[1, 2, 3]]
+    assert recheck == [[5, 6, 7], list(range(100, 110))]
+
+
+@pytest.mark.parametrize(
+    ("groups", "message"),
+    [
+        ([[1]], "at least two"),
+        ([[1, 1]], "at least two"),
+        ([[1, 4]], "card 4 is not in the list"),
+        ([[1, 2], [2, 3]], "card 2 is in two groups"),
+    ],
+)
+def test_grouping_answer_checks(groups: list[list[int]], message: str) -> None:
+    with pytest.raises(ValidationError, match=message):
+        GroupingAnswer.model_validate({"groups": groups}, context={"count": 3})
+    assert GroupingAnswer.model_validate({"groups": []}, context={"count": 3}).groups == []
+
+
+def _merge(**changes: Any) -> dict[str, Any]:
+    merge = {
+        "cards": [1, 2],
+        "question": "Which oil?",
+        "answer": "5W-30, say most.",
+        "conditions": "",
+        "consensus": "agreed",
+        "dispute": "",
+    }
+    return {"merges": [merge | changes], "reason": ""}
+
+
+@pytest.mark.parametrize(
+    ("changes", "kind"),
+    [
+        ({"cards": [1]}, "dedup_group"),
+        ({"cards": [1, 5]}, "dedup_numbers"),
+        ({"answer": "Ask user_3."}, "card_names"),
+        ({"answer": " "}, "card_empty"),
+        ({"consensus": "disputed"}, "card_dispute"),
+        ({"cards": [2, 3]}, "dedup_dispute"),  # card 3 is disputed
+        ({"answer": "word " * 500}, "card_size"),
+        ({"answer": "This answer is written entirely in English words."}, "card_language"),
+    ],
+)
+def test_merge_answer_checks(changes: dict[str, Any], kind: str) -> None:
+    cards = [CARDS[0], CARDS[2], CARDS[4]]
+    request = merge_request(_config(language="Russian"), cards, "CYRILLIC")
+    context = dict(request.context or {})
+    if kind != "card_language":
+        context["script"] = None  # the tests keep to Latin script
+    with pytest.raises(ValidationError) as caught:
+        MergeAnswer.model_validate(_merge(**changes), context=context)
+    assert caught.value.errors()[0]["type"] == kind
+    MergeAnswer.model_validate(_merge(), context=context | {"script": None})
+    two = {"merges": [_merge()["merges"][0], _merge(cards=[2, 3])["merges"][0]], "reason": ""}
+    with pytest.raises(ValidationError, match="card 2 is in two merges"):
+        MergeAnswer.model_validate(two, context=context | {"script": None})
+
+
+def test_merged_card_sums_spans_and_keeps_every_message() -> None:
+    first = _card(10, "oil", kind="experience", confirmations=2, objections=1)
+    second = _card(30, "oil", confirmations=3, message_ids=[30, 31, 35])
+    draft = MergeDraft(
+        cards=[2, 1],
+        question=" Which oil? ",
+        answer="5W-30.",
+        conditions="",
+        consensus="agreed",
+        dispute="",
+    )
+    card = merged_card(draft, [first, second])
+    assert card.anchor_id == 10
+    assert card.merged_from == [10, 30]
+    assert card.kind == "qa"  # one of them is a qa card
+    assert (card.confirmations, card.objections) == (5, 1)
+    assert (card.date_from, card.date_to) == (first.date_from, second.date_to)
+    assert card.message_ids == [10, 11, 30, 31, 35]
+    assert card.source_links[:3] == [
+        "https://t.me/c/1234/10",
+        "https://t.me/c/1234/11",
+        "https://t.me/c/1234/30",
+    ]
+    assert card.question == "Which oil?"
+    other = [
+        _card(1, "x", topic=OTHER_TOPIC, kind="experience", suggested_topic="Audio"),
+        _card(5, "x", topic=OTHER_TOPIC, kind="experience"),
+    ]
+    merged = merged_card(draft, other)
+    assert (merged.kind, merged.suggested_topic) == ("experience", "Audio")
+
+
+def test_merge_request_measures_the_card_as_published() -> None:
+    tokens: list[str] = []
+
+    def record(text: str) -> int:
+        tokens.append(text)
+        return 10
+
+    counter = TokenCounter("recording", False, record)
+    request = merge_request(_config(), [CARDS[0], CARDS[2]], None, counter)
+    MergeAnswer.model_validate(_merge(), context=request.context)
+    assert tokens[0].startswith("## Which oil?\n*Example Club · Engine*")
+    assert "Sources: [30](https://t.me/c/1234/30), [10](https://t.me/c/1234/10)" in tokens[0]
+
+
+def test_request_hash_follows_what_shapes_the_answers(store: Store) -> None:
+    client = _client(store, DedupProvider())
+    base = request_hash(client, _config())
+    assert request_hash(client, _config()) == base
+    assert request_hash(client, _config(portion_size=100)) != base
+    assert request_hash(client, _config(language="Russian")) != base
+    assert cards_hash(CARDS) == cards_hash(reversed(CARDS))
+    assert cards_hash(CARDS) != cards_hash(CARDS[1:])
+
+
+# The stage
+
+
+def _run(
+    store: Store, provider: DedupProvider, config: ChatConfig | None = None, **options: Any
+) -> Any:
+    client = _client(
+        store,
+        provider,
+        concurrency=options.pop("concurrency", 2),
+        budget=options.pop("budget", None),
+    )
+    return run_dedup(store, client, config or _config(), CARDS, **options), client
+
+
+def _applied(store: Store, config: ChatConfig | None = None, cards: list[Card] = CARDS) -> Any:
+    fingerprint = request_hash(_client(store, DedupProvider()), config or _config())
+    return apply_dedup(cards, store.load_dedup(), fingerprint)
+
+
+def test_run_groups_merges_and_publishes_merged_cards(store: Store) -> None:
+    provider = DedupProvider()
+    run, _ = _run(store, provider)
+    assert (run.topics, run.grouped, run.reused, run.grouping_requests) == (2, 2, 0, 2)
+    assert (run.merges_sent, run.merged_groups, run.kept_groups, run.failed_groups) == (2, 2, 0, 0)
+    engine, tyres = run.counts
+    assert (engine.topic, engine.before, engine.groups, engine.merged, engine.replaced) == (
+        "Engine",
+        6,
+        2,
+        2,
+        5,
+    )
+    assert engine.after == 3
+    assert (tyres.before, tyres.groups, tyres.after) == (2, 0, 2)
+
+    applied = _applied(store)
+    assert (applied.ran, applied.stale, applied.merged, applied.replaced) == (True, [], 2, 5)
+    by_anchor = {card.anchor_id: card for card in applied.cards}
+    assert sorted(by_anchor) == [10, 20, 40, 70, 80]
+    oil, filters = by_anchor[10], by_anchor[20]
+    assert oil.merged_from == [10, 30, 60]
+    assert (oil.confirmations, oil.consensus) == (3, "agreed")
+    assert filters.merged_from == [20, 50]
+    assert (filters.consensus, filters.objections) == ("disputed", 2)
+
+    again, second = _run(store, DedupProvider())
+    assert (again.reused, again.grouped, again.merges_sent) == (2, 0, 0)
+    assert second.summary.requests == 0
+
+
+def test_a_changed_topic_is_grouped_again_and_stale_until_then(store: Store) -> None:
+    _run(store, DedupProvider())
+    changed = [*CARDS[:-1], _card(80, "studs", topic="Tyres", answer="A newer answer.")]
+    applied = _applied(store, cards=changed)
+    assert applied.stale == ["Tyres"]
+    assert {c.anchor_id for c in applied.cards} == {10, 20, 40, 70, 80}  # Engine still merged
+    provider = DedupProvider()
+    client = _client(store, provider)
+    run = run_dedup(store, client, _config(), changed)
+    assert (run.reused, run.grouped, run.merges_sent) == (1, 1, 0)
+    assert len(provider.requests) == 1  # only the Tyres grouping
+    assert _applied(store, cards=changed).stale == []
+    assert _applied(store, config=_config(portion_size=2), cards=changed).stale == [
+        "Engine",
+        "Tyres",
+    ]
+
+
+def test_results_of_topics_without_cards_are_forgotten(store: Store) -> None:
+    _run(store, DedupProvider())
+    client = _client(store, DedupProvider())
+    run_dedup(store, client, _config(), CARDS[:6])
+    assert set(store.load_dedup()) == {"Engine"}
+
+
+def test_portions_find_repeats_across_them_and_recheck_chains(store: Store) -> None:
+    provider = DedupProvider()
+    _, client = _run(store, provider, _config(portion_size=2))
+    # Engine: six cards in three portions, three pair requests; Tyres: one.
+    groupings = [r for r in provider.requests if r.schema_name == "groups"]
+    assert len(groupings) == 4 + 1  # and one recheck
+    # The three oil cards (10, 30, 60) sit in three portions: no pair holds
+    # them all, so the joined group is checked once more on its own cards.
+    assert groupings[-1].turns[0].text.splitlines() == [
+        "[1] Question 10 about #oil?",
+        "[2] report: Question 30 about #oil?",
+        "[3] Question 60 about #oil?",
+    ]
+    applied = _applied(store, _config(portion_size=2))
+    assert {c.anchor_id: c.merged_from for c in applied.cards if c.merged_from} == {
+        10: [10, 30, 60],
+        20: [20, 50],
+    }
+    assert client.summary.requests == len(provider.requests)
+
+
+def test_failed_and_kept_merges(store: Store) -> None:
+    run, _ = _run(store, DedupProvider(fail_tag="oil", keep_tag="filter"))
+    assert (run.merged_groups, run.kept_groups, run.failed_groups) == (0, 1, 1)
+    groups = store.load_dedup()["Engine"].groups
+    assert [(g.member_ids, g.status) for g in groups] == [
+        ([10, 30, 60], "failed"),
+        ([20, 50], "kept"),
+    ]
+    assert groups[1].reason == "different questions"
+    applied = _applied(store)
+    assert (applied.stale, applied.merged, applied.failed) == ([], 0, 1)
+    assert len(applied.cards) == len(CARDS)
+    retry, _ = _run(store, DedupProvider())
+    assert (retry.merges_sent, retry.merged_groups) == (1, 1)  # only the failed group
+    assert _applied(store).merged == 1
+
+
+def test_sample_merges_a_few_groups_and_writes_them(store: Store, tmp_path: Path) -> None:
+    run, _ = _run(store, DedupProvider(), sample=1, seed=3)
+    assert (run.grouped, run.merges_sent) == (2, 1)
+    assert len(run.samples) == 1
+    topic, group, cards = run.samples[0]
+    assert (topic, group.status) == ("Engine", "merged")
+    assert _applied(store).stale == ["Engine"]  # the other group waits for a full run
+    path = tmp_path / "sample.txt"
+    write_sample(path, run)
+    text = path.read_text("utf-8")
+    assert text.startswith("=== Engine, group ")
+    assert "--- merged\n* [" in text
+    assert len(cards) == len(group.member_ids)
+    full, _ = _run(store, DedupProvider())
+    assert full.merges_sent == 1
+    assert _applied(store).stale == []
+
+
+def test_dry_run_prices_grouping_and_projects_merges(store: Store) -> None:
+    provider = DedupProvider()
+    run, _ = _run(store, provider, dry_run=True)
+    assert provider.requests == []
+    assert run.estimated_cost == pytest.approx(2 * (1000 * 1.0 + 4000 * 10.0) / 1e6)
+    assert run.projected_cost == 0.0  # six cards: a fifth of them is no group of two
+    assert store.load_dedup() == {}
+    _run(store, DedupProvider(fail_tag="oil"))
+    again, _ = _run(store, DedupProvider(), dry_run=True)
+    assert again.estimated_cost == pytest.approx((1000 * 1.0 + 3000 * 10.0) / 1e6)  # the retry
+    many = [_card(i, f"t{i}") for i in range(1, 26)]
+    assert [len(g) for g in assumed_groups(many)] == [2, 3]
+
+
+def test_a_budget_stop_keeps_what_is_done(store: Store) -> None:
+    run, _ = _run(store, DedupProvider(), budget=0.01, concurrency=1)
+    assert run.stopped.startswith("budget of $0.01 reached")
+    assert run.grouped == 0  # grouping answers are cached; nothing half-stored
+    run, _ = _run(store, DedupProvider())
+    assert run.grouped == 2
+
+
+class BrokenGrouping(DedupProvider):
+    def complete(self, request: Request) -> Completion:
+        if request.schema_name == "groups" and "#pressure" in request.turns[0].text:
+            return Completion("{}", Usage(input=10, output=1))
+        return super().complete(request)
+
+
+def test_a_failed_grouping_leaves_its_topic_unmerged(store: Store) -> None:
+    run, _ = _run(store, BrokenGrouping())
+    assert run.failed_topics == ["Tyres"]
+    assert set(store.load_dedup()) == {"Engine"}
+    assert _applied(store).stale == ["Tyres"]
+
+
+class RateLimited(DedupProvider):
+    def complete(self, request: Request) -> Completion:
+        if request.schema_name == "merges":
+            raise ProviderError("rate limited")
+        return super().complete(request)
+
+
+def test_a_provider_error_in_merging_stops_the_run(store: Store) -> None:
+    run, _ = _run(store, RateLimited(), concurrency=1)
+    assert run.stopped == "rate limited"
+    assert run.grouped == 2
+    assert not store.load_dedup()["Engine"].complete
+
+
+def test_compare_portions_counts_pairs(store: Store) -> None:
+    client = _client(store, DedupProvider())
+    engine = CARDS[:6]
+    result = compare_portions(client, _config(), engine, (400, 2))
+    assert result.sizes == (400, 2)
+    assert result.requests == (1, 4)
+    assert result.groups == (2, 2)
+    assert result.grouped_cards == (5, 5)
+    assert result.pairs == (4, 4)
+    assert result.only == (0, 0)
+    with pytest.raises(LLMError, match="portion size 400"):
+        compare_portions(_client(store, BrokenGrouping()), _config(), CARDS[6:], (400, 2))
+
+
+def test_grouping_request_numbers_the_questions() -> None:
+    request = grouping_request(_config(), [CARDS[0], CARDS[2]])
+    assert request.turns[0].text == (
+        "[1] Question 10 about #oil?\n[2] report: Question 30 about #oil?"
+    )
+    assert request.context == {"count": 2}
+
+
+# Command line
+
+
+class ChatProvider(DedupProvider):
+    """Cards as the card tests extract them, then groups and merges by tag."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.cards = CardProvider()
+
+    def complete(self, request: Request) -> Completion:
+        if request.schema_name == "cards":
+            return self.cards.complete(request)
+        return super().complete(request)
+
+
+TAGS = {1: "oil", 21: "filter", 41: "oil", 61: "filter", 81: "belt"}
+TAGGED_CHAT = [
+    said(i, f"about #{TAGS[i]}?" if i in TAGS else f"reply {i} #r{i}") for i in range(1, 101)
+]
+
+
+def test_dedup_command_and_publishing(
+    make_export: ExportFactory, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr("sarafan.llm.factory.make_provider", lambda settings: ChatProvider())
+    monkeypatch.setattr("sarafan.cli.offline_provider", lambda settings: ChatProvider())
+    monkeypatch.setattr("sarafan.cli.PROGRESS_SECONDS", 0.0)
+    workspace = _workspace(make_export, TAGGED_CHAT)
+    export = str(workspace.export)
+    out = str(tmp_path / "docs")
+    runner = CliRunner()
+
+    nothing = runner.invoke(app, ["dedup", export])
+    assert nothing.exit_code == 1
+    assert "no cards; run `sarafan cards` first" in nothing.output
+    assert runner.invoke(app, ["cards", export]).exit_code == 0
+    plain = runner.invoke(app, ["publish", export, "--to-dir", out])
+    assert plain.exit_code == 0, plain.output
+    assert "`sarafan dedup` has not run" in plain.stderr
+    assert "documents: 1 from 5 cards" in plain.output
+
+    dry = runner.invoke(app, ["dedup", export, "--dry-run"])
+    assert dry.exit_code == 0, dry.output
+    assert "estimated cost: $" in dry.output
+
+    sample = runner.invoke(app, ["dedup", export, "--sample", "1"])
+    assert sample.exit_code == 0, sample.output
+    assert "dedup: grouping: 1/1 done" in sample.stderr
+    assert "wrote 1 groups to" in sample.output
+    assert (workspace.state_dir / "dedup_sample.txt").read_text("utf-8").startswith("=== Engine")
+    stale = runner.invoke(app, ["publish", export, "--to-dir", out])
+    assert stale.exit_code == 1
+    assert "unfinished or out of date for 1 of 1 topics (Engine)" in stale.output
+    partial = runner.invoke(app, ["publish", export, "--to-dir", out, "--partial"])
+    assert partial.exit_code == 0, partial.output
+    assert "publishing them unmerged (--partial)" in partial.stderr
+
+    full = runner.invoke(app, ["dedup", export])
+    assert full.exit_code == 0, full.output
+    assert "topics: 1, unchanged 1, grouped 0" in full.output
+    assert "groups merged: sent 1, merged 1, kept apart 0, failed 0" in full.output
+    assert "  Engine: 5 -> 3 (2, 2 from 4, 0)" in full.output
+    assert "total: 5 -> 3 cards in 1 current topics" in full.output
+    merged = runner.invoke(app, ["publish", export, "--to-dir", out])
+    assert merged.exit_code == 0, merged.output
+    assert "dedup: 2 merged cards in place of 4" in merged.output
+    assert "documents: 1 from 3 cards" in merged.output
+
+    reset = runner.invoke(app, ["dedup", export, "--reset", "--topic", "Engine"])
+    assert "forgot dedup results of 1 topics" in reset.output
+    again = runner.invoke(app, ["publish", export, "--to-dir", out])
+    assert "`sarafan dedup` has not run" in again.stderr
+
+
+def test_dedup_command_compares_portion_sizes(
+    make_export: ExportFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("sarafan.llm.factory.make_provider", lambda settings: ChatProvider())
+    workspace = _workspace(make_export, TAGGED_CHAT)
+    export = str(workspace.export)
+    runner = CliRunner()
+    assert runner.invoke(app, ["cards", export]).exit_code == 0
+    for bad, message in (
+        (["--compare", "400,100"], "--compare needs --topic"),
+        (["--compare", "400", "--topic", "Engine"], "two portion sizes"),
+        (["--compare", "400,1", "--topic", "Engine"], "at least 2"),
+        (["--compare", "400,2", "--topic", "Nothing"], "fewer than two current cards"),
+    ):
+        result = runner.invoke(app, ["dedup", export, *bad])
+        assert result.exit_code == 1, bad
+        assert message in result.output
+    compare = runner.invoke(app, ["dedup", export, "--compare", "400,2", "--topic", "Engine"])
+    assert compare.exit_code == 0, compare.output
+    assert "portion size 400: 1 requests, 2 groups, 4 grouped cards, 2 pairs, 0 pairs" in (
+        compare.output
+    )
+    assert "portion size 2: " in compare.output
+    priced = runner.invoke(
+        app, ["dedup", export, "--compare", "400,2", "--topic", "Engine", "--dry-run"]
+    )
+    assert "before rechecks (nothing sent)" in priced.output
+
+
+class Stopping(ChatProvider):
+    def complete(self, request: Request) -> Completion:
+        if request.schema_name == "merges":
+            raise ProviderError("rate limited")
+        return super().complete(request)
+
+
+def test_dedup_command_reports_a_stop(
+    make_export: ExportFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("sarafan.llm.factory.make_provider", lambda settings: ChatProvider())
+    workspace = _workspace(make_export, TAGGED_CHAT)
+    export = str(workspace.export)
+    assert CliRunner().invoke(app, ["cards", export]).exit_code == 0
+    monkeypatch.setattr("sarafan.llm.factory.make_provider", lambda settings: Stopping())
+    stopped = CliRunner().invoke(app, ["dedup", export])
+    assert stopped.exit_code == 1
+    assert "stopped early, finished answers are kept: rate limited" in stopped.output

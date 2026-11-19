@@ -28,6 +28,20 @@ from sarafan.cards import PROMPT_VERSION as CARDS_PROMPT_VERSION
 from sarafan.cards import SAMPLE_FILE_NAME as CARDS_SAMPLE_FILE
 from sarafan.cards import write_sample as write_cards_sample
 from sarafan.config import ChatConfig, LLMSettings
+from sarafan.dedup import (
+    DEFAULT_SAMPLE_GROUPS,
+    Applied,
+    DedupRun,
+    apply_dedup,
+    batches,
+    compare_portions,
+    grouping_request,
+    run_dedup,
+    topic_cards,
+)
+from sarafan.dedup import SAMPLE_FILE_NAME as DEDUP_SAMPLE_FILE
+from sarafan.dedup import request_hash as dedup_request_hash
+from sarafan.dedup import write_sample as write_dedup_sample
 from sarafan.documents import (
     Author,
     Documents,
@@ -61,7 +75,7 @@ from sarafan.evals import (
     save_results,
 )
 from sarafan.llm.check import run_check
-from sarafan.llm.client import BudgetExceeded
+from sarafan.llm.client import BudgetExceeded, LLMClient
 from sarafan.llm.factory import make_client, offline_provider
 from sarafan.llm.providers import ProviderError
 from sarafan.models import Card
@@ -639,7 +653,12 @@ def _echo_publish_report(
 def _current_cards(store: Store, config: ChatConfig) -> tuple[list[Card], int, int, int]:
     """Merged cards of units with a current result: (cards, units, current, failed)."""
     client = make_client(store, config.llm, stage="publish", provider=offline_provider(config.llm))
-    fingerprint = request_hash(client, config)
+    return _cards_of(store, config, request_hash(client, config))
+
+
+def _cards_of(
+    store: Store, config: ChatConfig, fingerprint: str
+) -> tuple[list[Card], int, int, int]:
     units = load_units(store, config.unit)
     current = current_units(store, config.unit, fingerprint)
     results = store.load_unit_results(config.unit, CARDS_PROMPT_VERSION)
@@ -651,7 +670,7 @@ def _current_cards(store: Store, config: ChatConfig) -> tuple[list[Card], int, i
 def _documents(store: Store, workspace: Workspace, *, partial: bool) -> Documents:
     """The documents of the current cards, with warnings about what is left out."""
     config = workspace.config
-    cards, units, current, failed = _current_cards(store, config)
+    extracted, units, current, failed = _current_cards(store, config)
     if current < units:
         missing = f"{units - current} of {units} {config.unit} have no current cards"
         if not partial:
@@ -668,6 +687,7 @@ def _documents(store: Store, workspace: Workspace, *, partial: bool) -> Document
             "include them",
             err=True,
         )
+    cards = _deduplicated(store, config, extracted, partial=partial).cards
     pseudonyms = store.load_pseudonyms()
     authors = None
     if config.publish_authors:
@@ -709,6 +729,217 @@ def _documents(store: Store, workspace: Workspace, *, partial: bool) -> Document
         + f" (tokens counted {built.counter})"
     )
     return built
+
+
+def _deduplicated(store: Store, config: ChatConfig, cards: list[Card], *, partial: bool) -> Applied:
+    """Merged cards in place of their originals where `sarafan dedup` results are current."""
+    client = make_client(store, config.llm, stage="publish", provider=offline_provider(config.llm))
+    applied = apply_dedup(cards, store.load_dedup(), dedup_request_hash(client, config))
+    if not applied.ran:
+        typer.echo("note: `sarafan dedup` has not run; publishing the cards unmerged", err=True)
+        return applied
+    if applied.stale:
+        topics = len(topic_cards(cards))
+        missing = (
+            f"dedup results are missing, unfinished or out of date for {len(applied.stale)} of "
+            f"{topics} topics ({', '.join(applied.stale)})"
+        )
+        if not partial:
+            raise SarafanError(
+                f"{missing}: the cards, topics, model or portion size changed since "
+                "`sarafan dedup`; run `sarafan dedup`, or pass --partial to publish those "
+                "topics unmerged"
+            )
+        typer.echo(f"warning: {missing}; publishing them unmerged (--partial)", err=True)
+    if applied.failed:
+        typer.echo(
+            f"warning: {applied.failed} groups failed in `sarafan dedup` and are published "
+            "unmerged; run it again to retry them",
+            err=True,
+        )
+    typer.echo(f"dedup: {applied.merged} merged cards in place of {applied.replaced}")
+    return applied
+
+
+@app.command()
+def dedup(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
+    export: ExportPath,
+    sample: Annotated[
+        int | None,
+        typer.Option(
+            help="Group every topic but merge only this many seeded groups; writes them with "
+            f"their cards to .sarafan/{DEDUP_SAMPLE_FILE} for review (real text, local only). "
+            f"Typical: {DEFAULT_SAMPLE_GROUPS}.",
+            min=1,
+        ),
+    ] = None,
+    seed: Annotated[int, typer.Option(help="Seed of the --sample choice.")] = 0,
+    reset: Annotated[
+        bool,
+        typer.Option(
+            "--reset",
+            help="Forget the dedup results (of --topic only, if given); publishing then uses "
+            "the original cards. Nothing is sent.",
+        ),
+    ] = False,
+    topic: Annotated[
+        str | None, typer.Option(help="The topic for --reset or --compare (its exact title).")
+    ] = None,
+    compare: Annotated[
+        str | None,
+        typer.Option(
+            help="Counts only: group --topic at two portion sizes, e.g. 400,100, and show "
+            "what each found that the other missed. Stores nothing but the answers.",
+        ),
+    ] = None,
+    dry_run: DryRun = False,
+    budget: Budget = None,
+    replay: Replay = None,
+) -> None:
+    """Merge cards that say the same thing (a question asked again) into one card.
+
+    Works inside each topic: the model groups the cards asking the same
+    question, then writes one card per group. Original cards stay stored;
+    `--reset` undoes the merges.
+    """
+    workspace = _open(export)
+    config = workspace.config
+    sizes = _portion_sizes(compare) if compare is not None else None
+    if sizes is not None and topic is None:
+        raise _fail("--compare needs --topic")
+    try:
+        with workspace.open_store() as store:
+            if reset:
+                forgotten = store.delete_dedup(None if topic is None else [topic])
+                typer.echo(f"forgot dedup results of {forgotten} topics; originals are used")
+                return
+            client = make_client(
+                store,
+                config.llm,
+                stage="dedup",
+                mode="replay" if replay else "live",
+                budget=budget,
+                replay_file=replay,
+            )
+            client.on_interrupt = _finishing
+            cards, units, current, _ = _cards_of(store, config, request_hash(client, config))
+            if current < units:
+                typer.echo(
+                    f"warning: {units - current} of {units} {config.unit} have no current "
+                    "cards; run `sarafan cards` first, or their cards are missing here",
+                    err=True,
+                )
+            if not cards:
+                raise SarafanError("no cards; run `sarafan cards` first")
+            if sizes is not None:
+                assert topic is not None
+                _compare(client, config, topic_cards(cards).get(topic, []), topic, sizes, dry_run)
+                return
+            run = run_dedup(
+                store,
+                client,
+                config,
+                cards,
+                sample=sample,
+                seed=seed,
+                dry_run=dry_run,
+                progress=ProgressLine,
+            )
+    except KeyboardInterrupt as exc:
+        raise _interrupted("groups") from exc
+    except (BudgetExceeded, ProviderError) as exc:
+        raise _fail(f"{exc}; finished answers are kept, {RESUME_HINT}") from exc
+    except SarafanError as exc:
+        raise _fail(str(exc)) from exc
+    _echo_dedup(run, client.summary.cost)
+    if dry_run:
+        return
+    if sample is not None:
+        path = workspace.state_dir / DEDUP_SAMPLE_FILE
+        write_dedup_sample(path, run)
+        typer.echo(f"wrote {len(run.samples)} groups to {path}")
+    if run.stopped:
+        raise _fail(f"stopped early, finished answers are kept: {run.stopped}; {RESUME_HINT}")
+
+
+def _portion_sizes(value: str) -> tuple[int, int]:
+    try:
+        first, second = (int(part) for part in value.split(","))
+    except ValueError as exc:
+        raise _fail(f"--compare takes two portion sizes such as 400,100, not {value!r}") from exc
+    if min(first, second) < 2:  # noqa: PLR2004 - a portion holds two cards at least
+        raise _fail("portion sizes must be at least 2")
+    return first, second
+
+
+def _compare(  # noqa: PLR0913, PLR0917 - the comparison and how to run it
+    client: LLMClient,
+    config: ChatConfig,
+    cards: list[Card],
+    topic: str,
+    sizes: tuple[int, int],
+    dry_run: bool,
+) -> None:
+    if len(cards) < 2:  # noqa: PLR2004 - nothing to group
+        raise SarafanError(f"topic {topic!r} has fewer than two current cards")
+    if dry_run:
+        cost = sum(
+            client.estimate_all(
+                [
+                    (grouping_request(config, batch), client.key("", "dedup-compare"))
+                    for batch in batches(cards, size)
+                ]
+            )
+            for size in sizes
+        )
+        typer.echo(f"estimated cost: ${cost:.4f} before rechecks (nothing sent)")
+        return
+    result = compare_portions(client, config, cards, sizes, progress=ProgressLine)
+    typer.echo(f"topic: {len(cards)} cards")
+    for n in (0, 1):
+        typer.echo(
+            f"portion size {result.sizes[n]}: {result.requests[n]} requests, "
+            f"{result.groups[n]} groups, {result.grouped_cards[n]} grouped cards, "
+            f"{result.pairs[n]} pairs, {result.only[n]} pairs the other size missed"
+        )
+    summary = client.summary
+    typer.echo(
+        f"requests: {summary.requests} (cached {summary.cache_hits}), cost ${summary.cost:.4f}"
+    )
+
+
+def _echo_dedup(run: DedupRun, cost: float) -> None:
+    typer.echo(
+        f"topics: {run.topics}, unchanged {run.reused}, grouped {run.grouped}"
+        + (
+            f", failed {len(run.failed_topics)} ({', '.join(run.failed_topics)})"
+            if run.failed_topics
+            else ""
+        )
+    )
+    if run.estimated_cost is not None:
+        typer.echo(
+            f"estimated cost: ${run.estimated_cost:.4f} for grouping and known groups, about "
+            f"${run.projected_cost or 0:.4f} more for merging topics not grouped yet if "
+            "a fifth of their cards repeat (nothing sent)"
+        )
+        return
+    typer.echo(
+        f"grouping requests: {run.grouping_requests}; groups merged: sent {run.merges_sent}, "
+        f"merged {run.merged_groups}, kept apart {run.kept_groups}, failed {run.failed_groups}; "
+        f"cost ${cost:.4f}"
+    )
+    if not run.counts:
+        return
+    typer.echo("per topic: cards before -> after (groups, merged cards from cards, failed)")
+    for c in run.counts:
+        typer.echo(
+            f"  {c.topic}: {c.before} -> {c.after} ({c.groups}, {c.merged} from {c.replaced}, "
+            f"{c.failed})"
+        )
+    before = sum(c.before for c in run.counts)
+    after = sum(c.after for c in run.counts)
+    typer.echo(f"total: {before} -> {after} cards in {len(run.counts)} current topics")
 
 
 @app.command()

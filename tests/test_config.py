@@ -118,6 +118,7 @@ def test_invalid_toml(tmp_path: Path) -> None:
         ("topics = []", 'topics = [""]'),
         ('notebook = "Cars"', 'notebook = " "'),
         ("topic_min_cards = 10", "topic_min_cards = 0"),
+        ("portion_size = 400", "portion_size = 1"),
     ],
 )
 def test_invalid_values(tmp_path: Path, old: str, new: str) -> None:
@@ -190,6 +191,15 @@ def test_publish_settings_round_trip(tmp_path: Path) -> None:
     assert load_config(path) == limited
     with pytest.raises(ValueError, match="documents_per_run"):
         _config(publish={"documents_per_run": 0})
+
+
+def test_dedup_settings_round_trip(tmp_path: Path) -> None:
+    path = tmp_path / "sarafan.toml"
+    write_config(path, _config())
+    assert "\n[dedup]\n" in path.read_text("utf-8")
+    smaller = _config(dedup={"portion_size": 100})
+    write_config(path, smaller)
+    assert load_config(path) == smaller
 
 
 def test_language_is_written_commented_out_until_set(tmp_path: Path) -> None:
