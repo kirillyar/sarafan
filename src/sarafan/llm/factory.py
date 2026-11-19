@@ -2,6 +2,9 @@
 
 from pathlib import Path
 
+import anthropic
+import openai
+
 from sarafan.config import LLMSettings
 from sarafan.llm.client import FileCache, LLMClient, Mode, ResponseCache
 from sarafan.llm.providers import AnthropicProvider, OpenAIProvider, Provider
@@ -12,6 +15,26 @@ def make_provider(settings: LLMSettings) -> Provider:
     if settings.provider == "openai":
         return OpenAIProvider(settings.model, base_url=settings.base_url)
     return AnthropicProvider(settings.model, effort=settings.effort)
+
+
+# Never sent: an offline provider must not be able to spend anything.
+_OFFLINE_KEY = "sarafan-offline-no-key"
+
+
+def offline_provider(settings: LLMSettings) -> Provider:
+    """The configured model and options without a usable key.
+
+    For stages that only need cache keys (which results are current), so
+    they run without a provider key in the environment.
+    """
+    if settings.provider == "openai":
+        client = openai.OpenAI(api_key=_OFFLINE_KEY, base_url=settings.base_url, max_retries=0)
+        return OpenAIProvider(settings.model, base_url=settings.base_url, client=client)
+    return AnthropicProvider(
+        settings.model,
+        effort=settings.effort,
+        client=anthropic.Anthropic(api_key=_OFFLINE_KEY, max_retries=0),
+    )
 
 
 def make_client(  # noqa: PLR0913 - mirrors the stage's command-line options

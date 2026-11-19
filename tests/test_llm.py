@@ -33,7 +33,7 @@ from sarafan.llm.client import (
     LLMClient,
     TruncatedError,
 )
-from sarafan.llm.factory import make_client, make_provider
+from sarafan.llm.factory import make_client, make_provider, offline_provider
 from sarafan.llm.providers import AnthropicProvider, OpenAIProvider, Provider, ProviderError
 from sarafan.llm.types import Completion, LLMError, Prices, RefusalError, Request, Turn, Usage
 from sarafan.storage import MIGRATIONS, Store
@@ -705,6 +705,24 @@ def test_llm_settings_defaults_and_round_trip(make_export: ExportFactory) -> Non
 def test_base_url_only_for_openai() -> None:
     with pytest.raises(ValueError, match="base_url is only for"):
         LLMSettings(base_url="http://localhost:8080/v1")
+
+
+def test_offline_provider_needs_no_key_and_keys_like_the_real_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    for settings in (
+        LLMSettings(effort="high"),
+        LLMSettings(provider="openai", model="gpt-test", base_url="http://x/v1"),
+    ):
+        offline = offline_provider(settings)
+        assert offline.model == settings.model
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+        monkeypatch.setenv("OPENAI_API_KEY", "test")
+        assert offline.options() == make_provider(settings).options()
+        monkeypatch.delenv("ANTHROPIC_API_KEY")
+        monkeypatch.delenv("OPENAI_API_KEY")
 
 
 def test_factory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
