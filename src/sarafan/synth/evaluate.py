@@ -1,9 +1,14 @@
-"""Episode assembly quality on a synthetic chat, measured against its ground truth."""
+"""Quality on a synthetic chat, measured against its ground truth: episode
+assembly, windows, and the cards a run extracted."""
 
+from collections import Counter
 from dataclasses import dataclass
 
-from sarafan.models import Episode, Window
-from sarafan.synth.generator import GroundTruth
+from sarafan.cards import TEXT_FIELDS, foreign_script, unit_script
+from sarafan.models import Card, Episode, StoredMessage, Window
+from sarafan.storage import CardCandidate
+from sarafan.synth.generator import GroundTruth, PlantedFact
+from sarafan.units import ReadUnit
 
 
 @dataclass(frozen=True)
@@ -56,3 +61,144 @@ def window_together_share(truth: GroundTruth, windows: list[Window]) -> float:
         for f in qa
     )
     return together / len(qa)
+
+
+# Cards
+
+
+# Metrics where a higher value is better; for the rest, lower is better.
+HIGHER_IS_BETTER = frozenset(
+    {"recall", "consensus_match", "topic_match", "empty_share_without_facts"}
+)
+
+
+@dataclass(frozen=True)
+class CardQuality:
+    """Cards of a run against the planted facts.
+
+    A card matches a fact when it relies on the fact's question, answer or
+    report message; a card touching several facts goes to the one it shares
+    the most messages with. Merged cards are what would be published;
+    candidates are every unit's cards before merging.
+    """
+
+    facts: int
+    found: int  # facts with a merged card
+    found_by_case: dict[str, tuple[int, int]]  # case -> (found, facts)
+    cards: int  # merged cards
+    noise: int  # merged cards matching no fact
+    noise_by_role: dict[str, int]  # by the commonest role of the messages they rely on
+    consensus_match: int  # found facts whose first card has the planted consensus
+    topic_match: int  # found facts whose first card has the planted topic
+    extra_merged: int  # merged cards beyond the first per found fact
+    units: int
+    empty_units: int  # units without a candidate
+    units_without_facts: int  # units without a message of any fact
+    empty_without_facts: int
+    candidates: int
+    duplicates_in_unit: int  # candidates of a unit matching a fact already matched there
+    kind_pairs: int  # facts given both a qa and an experience card by one unit
+    wrong_language: dict[str, int]  # merged card fields mostly in another script
+
+    def metrics(self) -> dict[str, float]:
+        """The numbers stored per prompt version and compared between runs."""
+
+        def share(part: int, whole: int) -> float:
+            return round(part / whole, 4) if whole else 0.0
+
+        return {
+            "recall": share(self.found, self.facts),
+            "noise": share(self.noise, self.cards),
+            "consensus_match": share(self.consensus_match, self.found),
+            "topic_match": share(self.topic_match, self.found),
+            "merged_per_fact": share(self.found + self.extra_merged, self.found),
+            "duplicates_in_unit": share(self.duplicates_in_unit, self.candidates),
+            "kind_pairs": float(self.kind_pairs),
+            "cards_per_unit": share(self.candidates, self.units),
+            "empty_share": share(self.empty_units, self.units),
+            "empty_share_without_facts": share(self.empty_without_facts, self.units_without_facts),
+            "wrong_language": float(sum(self.wrong_language.values())),
+        }
+
+
+def match_fact(card: Card, facts: list[PlantedFact]) -> PlantedFact | None:
+    relied = set(card.message_ids)
+    touched = [f for f in facts if f.key_message_ids & relied]
+    if not touched:
+        return None
+    return max(touched, key=lambda f: (len(relied & set(f.message_ids)), -f.answer_message_id))
+
+
+def card_quality(  # noqa: PLR0913 - one run's outputs and what they are judged by
+    truth: GroundTruth,
+    units: list[ReadUnit],
+    candidates: list[CardCandidate],
+    merged: list[CardCandidate],
+    *,
+    messages: dict[int, StoredMessage],
+    topic_titles: dict[str, str],
+) -> CardQuality:
+    """`topic_titles`: fact topic key -> the topic title cards should carry."""
+    facts = truth.facts
+    roles = {m.message_id: m.role for m in truth.messages}
+    fact_messages = {m.message_id for m in truth.messages if m.fact_id is not None}
+    by_unit = {u.unit_id: u for u in units}
+    scripts = {u.unit_id: unit_script(u, messages) for u in units}
+
+    first: dict[str, Card] = {}
+    extra = 0
+    noise_roles: Counter[str] = Counter()
+    wrong: Counter[str] = Counter()
+    for candidate in merged:
+        card = candidate.card
+        fact = match_fact(card, facts)
+        if fact is None:
+            relied = Counter(roles.get(i, "unknown") for i in card.message_ids)
+            noise_roles[min(relied, key=lambda r: (-relied[r], r))] += 1
+        elif fact.fact_id in first:
+            extra += 1
+        else:
+            first[fact.fact_id] = card
+        script = scripts.get(candidate.unit_id)
+        wrong.update(n for n in TEXT_FIELDS if foreign_script(getattr(card, n), script))
+
+    per_unit: dict[str, list[CardCandidate]] = {}
+    for candidate in candidates:
+        if candidate.unit_id in by_unit:
+            per_unit.setdefault(candidate.unit_id, []).append(candidate)
+    duplicates = pairs = 0
+    for found in per_unit.values():
+        kinds: dict[str, set[str]] = {}
+        for candidate in found:
+            fact = match_fact(candidate.card, facts)
+            if fact is not None:
+                kinds.setdefault(fact.fact_id, set())
+                duplicates += bool(kinds[fact.fact_id])
+                kinds[fact.fact_id].add(candidate.card.kind)
+        pairs += sum(k == {"qa", "experience"} for k in kinds.values())
+
+    factless = [u for u in units if not fact_messages & set(u.message_ids)]
+    by_case: dict[str, tuple[int, int]] = {}
+    for fact in facts:
+        found_count, total = by_case.get(fact.case, (0, 0))
+        by_case[fact.case] = (found_count + (fact.fact_id in first), total + 1)
+    planted = {f.fact_id: f for f in facts}
+    return CardQuality(
+        facts=len(facts),
+        found=len(first),
+        found_by_case=dict(sorted(by_case.items())),
+        cards=len(merged),
+        noise=sum(noise_roles.values()),
+        noise_by_role=dict(sorted(noise_roles.items())),
+        consensus_match=sum(c.consensus == planted[f].consensus for f, c in first.items()),
+        topic_match=sum(c.topic == topic_titles.get(planted[f].topic) for f, c in first.items()),
+        extra_merged=extra,
+        units=len(units),
+        empty_units=sum(u.unit_id not in per_unit for u in units),
+        units_without_facts=len(factless),
+        empty_without_facts=sum(u.unit_id not in per_unit for u in factless),
+        candidates=sum(len(c) for c in per_unit.values()),
+        duplicates_in_unit=duplicates,
+        kind_pairs=pairs,
+        wrong_language=dict(sorted(wrong.items())),
+    )
