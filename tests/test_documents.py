@@ -157,6 +157,22 @@ def test_each_card_is_exactly_one_heading_block() -> None:
     assert "Conditions: \\## also here" in content
 
 
+def test_code_fences_cannot_swallow_the_next_cards() -> None:
+    fenced = _card(
+        10,
+        answer="Use this:\n```bash\nmake build",
+        conditions="Either:\n  ~~~\nor",
+        consensus="disputed",
+        dispute="Whether\n```\nworks",
+    )
+    content = _build([fenced, _card(20)])["Engine"].content
+    fences = [line for line in content.splitlines() if line.lstrip().startswith(("```", "~~~"))]
+    assert fences == []
+    assert "\\```bash" in content
+    assert "  \\~~~" in content
+    assert content.count("\n## ") == 2
+
+
 def test_escape_headings() -> None:
     assert escape_headings("a\n# b\n #\n######  c\n#d") == "a\n\\# b\n \\#\n\\######  c\n#d"
 

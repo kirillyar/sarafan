@@ -34,9 +34,10 @@ MIN_WORD_LENGTH = 3
 SOURCE_LABEL = "telegram"
 
 _PSEUDONYM = re.compile(r"\buser_\d+\b")
-# A line that a markdown splitter would read as a heading: up to three spaces,
-# then one to six `#` followed by a space or the end of the line.
-_HEADING_LIKE = re.compile(r"^(\s*)(#{1,6})(?=\s|$)")
+# A line that a markdown splitter would read as a heading (one to six `#`
+# followed by a space or the end of the line), or as a code fence, inside
+# which it stops splitting at headings: both after any leading whitespace.
+_HEADING_LIKE = re.compile(r"^(\s*)(#{1,6}(?=\s|$)|```|~~~)")
 _WORD = re.compile(r"\w+")
 _CONSENSUS = {"agreed": "Agreed", "disputed": "Disputed", "single": "Single report"}
 
@@ -211,7 +212,11 @@ def _sentence(text: str) -> str:
 
 
 def escape_headings(text: str) -> str:
-    """Escape every line that would start a heading, so a card stays one chunk."""
+    """Escape every line that would start a heading or a code fence.
+
+    A heading would split the card; an open fence would hide the headings of
+    all following cards from the splitter, merging them into one chunk.
+    """
     return "\n".join(_HEADING_LIKE.sub(r"\1\\\2", line) for line in text.strip().splitlines())
 
 
