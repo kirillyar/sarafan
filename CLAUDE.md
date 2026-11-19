@@ -5,7 +5,8 @@ searchable knowledge documents and uploads them to
 [open-notebook](https://github.com/lfnovo/open-notebook).
 
 Stages, each runnable on its own and idempotent:
-prefilter → windows → LLM card extraction → document build and publish.
+prefilter → windows → LLM card extraction → card deduplication → document
+build and publish.
 
 The model reads overlapping windows of consecutive messages with their reply
 threads as context (`docs/decisions.md` says why); episodes stay as a measured
