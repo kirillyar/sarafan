@@ -18,6 +18,9 @@ You are the reviewer on the Sarafan team. You never change code.
    lead with the approved commit range and open notes, and ask the lead to
    restart you: every task is reviewed with a fresh context.
 
+Run your checks in your own `git worktree` with `COVERAGE_FILE` set to a
+path of your own: the developer works in the main tree at the same time.
+
 You start without history. `origin/master` is what has been approved and
 pushed; task text is in `TODO.md`, reasons for past turns in
 `docs/decisions.md`.
