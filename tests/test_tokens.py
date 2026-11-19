@@ -1,4 +1,4 @@
-"""Token counting for card sizes: exact with tiktoken, an upper bound without."""
+"""Token counting for card sizes: exact with tiktoken, an upper bound when it cannot load."""
 
 import random
 import string
@@ -61,7 +61,7 @@ def test_without_tiktoken_the_bound_is_used(monkeypatch: pytest.MonkeyPatch) -> 
 
 @pytest.mark.usefixtures("fresh")
 def test_an_encoding_that_cannot_load_falls_back(monkeypatch: pytest.MonkeyPatch) -> None:
-    tiktoken = pytest.importorskip("tiktoken")
+    import tiktoken  # noqa: PLC0415 - patched for this test only
 
     def offline(name: str) -> object:
         raise OSError(f"cannot fetch {name}")

@@ -345,13 +345,12 @@ missing; several chats may share one).
   other, newest first. A card ends with its consensus (`Agreed. +3/-0`:
   confirmations and objections), its period and its sources: the question
   and the next four messages as links, any others as plain message numbers.
-  Whether a card fits in one chunk is counted with open-notebook's own
-  tokenizer (`o200k_base`) when the optional `tiktoken` is installed
-  (`uv sync` installs it for development; `pip install 'sarafan[tokens]'`
-  otherwise) and its encoding can be downloaded once. Without it, an upper
-  bound is used that is never below the real count: cards are then trimmed
-  more than needed and reported over the limit more often. `publish` and
-  `stats` say which counter was used.
+  Whether a card fits in one chunk is counted exactly with open-notebook's
+  own tokenizer (`o200k_base`, via `tiktoken`, which downloads it once on
+  first use). If it cannot be loaded, an upper bound that is never below the
+  real count takes over: cards are then trimmed far more than needed and
+  most are reported over the limit, so run once with network access.
+  `publish` and `stats` say which counter was used.
 - What open-notebook gets starts with the first card: every search chunk is
   a card. Files written with `--to-dir` also have a YAML frontmatter
   (chat, topic, period, card count) and a `#` title.

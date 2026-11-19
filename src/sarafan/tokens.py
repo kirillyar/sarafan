@@ -1,11 +1,11 @@
 """Counting the tokens of a card the way open-notebook does, or bounding them.
 
 open-notebook cuts a source into chunks of at most 400 tokens of OpenAI's
-`o200k_base` encoding, so a card stays one chunk only below that. With the
-optional `tiktoken` package (`sarafan[tokens]`) the count is exact. Without
-it, or when its encoding cannot be loaded (it is downloaded on first use),
-an upper bound takes its place: a card may be trimmed more than it needs,
-but is never taken for fitting when it does not.
+`o200k_base` encoding, so a card stays one chunk only below that. tiktoken
+counts them exactly; its encoding is downloaded on first use. When it cannot
+be loaded (offline on the first run, a broken cache), an upper bound takes
+its place: a card may be trimmed more than it needs, but is never taken for
+fitting when it does not.
 """
 
 import functools
@@ -38,14 +38,16 @@ class TokenCounter:
         return self.count(text)
 
 
-UPPER_BOUND = TokenCounter("upper bound (tiktoken not available)", False, upper_bound)
+UPPER_BOUND = TokenCounter(
+    "upper bound (the o200k_base encoding could not be loaded)", False, upper_bound
+)
 
 
 @functools.cache
 def chunk_counter() -> TokenCounter:
-    """The exact o200k_base counter if tiktoken and its encoding load, else the bound."""
+    """The exact o200k_base counter if its encoding loads, else the bound."""
     try:
-        import tiktoken  # noqa: PLC0415 - optional, and it may fetch its encoding
+        import tiktoken  # noqa: PLC0415 - loaded only when a size is needed
 
         encoding = tiktoken.get_encoding(ENCODING)
     except Exception:

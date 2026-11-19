@@ -12,13 +12,10 @@ dependencies = [
     "ijson>=3.6.0",
     "openai>=3.55.0",
     "pydantic>=2.14.3",
+    "tiktoken>=0.14.0",
     "tomlkit>=0.15.2",
     "typer>=0.29.2",
 ]
-
-[project.optional-dependencies]
-# Exact o200k_base token counts for card sizes; without it an upper bound is used.
-tokens = ["tiktoken>=0.14.0"]
 
 [project.scripts]
 sarafan = "sarafan.cli:app"
@@ -30,7 +27,6 @@ dev = [
     "pytest-cov>=7.1.0",
     "respx>=0.23.1",
     "ruff>=0.17.5",
-    "tiktoken>=0.14.0",
 ]
 
 [build-system]
