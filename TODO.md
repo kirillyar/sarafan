@@ -196,10 +196,12 @@ Part A, after card extraction:
   off-topic stretch: 2 of its 27 windows have no fact message.
 - [x] Generator hard case: an experience report with a follow-up question
   answered by the reporter (expected: exactly one `qa` card).
-- [ ] "No card expected" threads per category of the owner's card
-  definition, each labelled with its category so leaks are reported per
-  category. Open: the owner kept the card definition as it is, so there are
-  no categories yet; asked the lead whether to drop this.
+- [x] ~~"No card expected" threads per category of the owner's card
+  definition.~~ Dropped with the card-definition decision (the definition
+  stays, so there are no categories). Leaks are reported instead as noise
+  cards by the ground-truth role of the messages they rely on (unanswered,
+  off-topic, argument, greeting, thanks...), in `eval run` and the results
+  file.
 - [x] Manual samples: 50 cards (faithfulness, noise), 50 windows without cards
   (losses), 50 merged duplicates (wrong merges). A command writes each
   sample to `.sarafan/`, the owner marks it, the command prints the totals.
