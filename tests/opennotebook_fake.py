@@ -1,0 +1,279 @@
+"""An in-memory open-notebook behind respx, answering like the live v1.15.1 API.
+
+Response bodies follow the shapes recorded in `docs/open-notebook-api.md`;
+all ids and texts are invented.
+"""
+
+import itertools
+import json
+import re
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from typing import Any
+
+import httpx
+import respx
+
+URL = "http://open-notebook.test"
+
+
+@dataclass
+class FakeSource:
+    id: str
+    title: str
+    content: str
+    notebooks: list[str]
+    processing: list[str]  # statuses still to report; the last one sticks
+    chunks: int = 0
+    reported: str = "new"  # the last status reported; embedding needs "completed"
+
+
+@dataclass
+class FakeJob:
+    source_id: str
+    statuses: list[str]  # still to report; the last one sticks
+    success: bool = True
+    error: str = ""
+
+
+@dataclass
+class FakeOpenNotebook:
+    embedding_model: str | None = "model:embed"
+    chat_model: str | None = "model:chat"
+    notebooks: dict[str, str] = field(default_factory=dict)  # id -> name
+    sources: dict[str, FakeSource] = field(default_factory=dict)
+    jobs: dict[str, FakeJob] = field(default_factory=dict)
+    # What the next sources and jobs report while they run.
+    processing: list[str] = field(default_factory=lambda: ["queued", "completed"])
+    job_statuses: list[str] = field(default_factory=lambda: ["running", "completed"])
+    job_success: bool = True
+    deleted: list[str] = field(default_factory=list)
+    calls: list[str] = field(default_factory=list)
+    _ids: Iterator[int] = field(default_factory=lambda: itertools.count(1))
+
+    def new_id(self, table: str) -> str:
+        return f"{table}:fake{next(self._ids):04d}"
+
+    def add_notebook(self, name: str) -> str:
+        notebook_id = self.new_id("notebook")
+        self.notebooks[notebook_id] = name
+        return notebook_id
+
+    def add_source(self, notebook_id: str, title: str = "Someone else's source") -> str:
+        source = FakeSource(
+            self.new_id("source"), title, "text", [notebook_id], ["completed"], 3, "completed"
+        )
+        self.sources[source.id] = source
+        return source.id
+
+    def in_notebook(self, notebook_id: str) -> list[FakeSource]:
+        return [s for s in self.sources.values() if notebook_id in s.notebooks]
+
+    # Routes
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path.removeprefix("/api")
+        self.calls.append(f"{request.method} {path}")
+        for method, pattern, handler in self._routes():
+            match = re.fullmatch(pattern, path)
+            if request.method == method and match:
+                return handler(request, *match.groups())
+        return httpx.Response(404, json={"detail": "Not Found"})
+
+    def _routes(self) -> list[tuple[str, str, Callable[..., httpx.Response]]]:
+        return [
+            ("GET", "/models/defaults", self._defaults),
+            ("GET", "/notebooks", self._list_notebooks),
+            ("POST", "/notebooks", self._create_notebook),
+            ("DELETE", r"/notebooks/([^/]+)", self._delete_notebook),
+            ("POST", "/sources/json", self._create_source),
+            ("GET", r"/sources/([^/]+)/status", self._status),
+            ("GET", r"/sources/([^/]+)", self._get_source),
+            ("DELETE", r"/sources/([^/]+)", self._delete_source),
+            ("POST", "/embed", self._embed),
+            ("GET", r"/commands/jobs/([^/]+)", self._job),
+        ]
+
+    def _defaults(self, request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "default_chat_model": self.chat_model,
+                "default_transformation_model": None,
+                "large_context_model": None,
+                "default_text_to_speech_model": None,
+                "default_speech_to_text_model": None,
+                "default_embedding_model": self.embedding_model,
+                "default_tools_model": None,
+            },
+        )
+
+    def _notebook_json(self, notebook_id: str) -> dict[str, Any]:
+        return {
+            "id": notebook_id,
+            "name": self.notebooks[notebook_id],
+            "description": "",
+            "archived": False,
+            "created": "2026-01-01 10:00:00.000000+00:00",
+            "updated": "2026-01-01 10:00:00.000000+00:00",
+            "source_count": len(self.in_notebook(notebook_id)),
+            "note_count": 0,
+        }
+
+    def _list_notebooks(self, request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=[self._notebook_json(i) for i in self.notebooks])
+
+    def _create_notebook(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        return httpx.Response(200, json=self._notebook_json(self.add_notebook(body["name"])))
+
+    def _delete_notebook(self, request: httpx.Request, notebook_id: str) -> httpx.Response:
+        if self.notebooks.pop(notebook_id, None) is None:
+            return httpx.Response(404, json={"detail": "Notebook not found"})
+        assert "delete_exclusive_sources" not in request.url.params  # sources only unlinked
+        for source in self.sources.values():
+            if notebook_id in source.notebooks:
+                source.notebooks.remove(notebook_id)
+        return httpx.Response(
+            200, json={"message": "Notebook deleted successfully", "deleted_sources": 0}
+        )
+
+    def _create_source(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        assert body["type"] == "text"
+        assert body["embed"] is False
+        assert body["async_processing"] is True
+        for notebook_id in body["notebooks"]:
+            if notebook_id not in self.notebooks:
+                return httpx.Response(404, json={"detail": f"Notebook {notebook_id} not found"})
+        source = FakeSource(
+            self.new_id("source"),
+            body["title"],
+            body["content"],
+            list(body["notebooks"]),
+            list(self.processing),
+        )
+        self.sources[source.id] = source
+        return httpx.Response(
+            200,
+            json={
+                "id": source.id,
+                "title": source.title,
+                "topics": [],
+                "asset": None,
+                "full_text": None,
+                "embedded": False,
+                "embedded_chunks": 0,
+                "file_available": None,
+                "created": "2026-01-01 10:00:00.000000+00:00",
+                "updated": "2026-01-01 10:00:00.000000+00:00",
+                "command_id": self.new_id("command"),
+                "status": "new",
+                "processing_info": {"async": True, "queued": True},
+                "notebooks": None,
+            },
+        )
+
+    @staticmethod
+    def _next(statuses: list[str]) -> str:
+        return statuses.pop(0) if len(statuses) > 1 else statuses[0]
+
+    def _status(self, request: httpx.Request, source_id: str) -> httpx.Response:
+        source = self.sources.get(source_id)
+        if source is None:
+            return httpx.Response(404, json={"detail": "Source not found"})
+        status = source.reported = self._next(source.processing)
+        return httpx.Response(
+            200,
+            json={
+                "status": status,
+                "message": f"Source processing {status}",
+                "processing_info": {"status": status},
+                "command_id": "command:processing",
+            },
+        )
+
+    def _get_source(self, request: httpx.Request, source_id: str) -> httpx.Response:
+        source = self.sources.get(source_id)
+        if source is None:
+            return httpx.Response(404, json={"detail": "Source not found"})
+        return httpx.Response(
+            200,
+            json={
+                "id": source.id,
+                "title": source.title,
+                "full_text": source.content,
+                "embedded": source.chunks > 0,
+                "embedded_chunks": source.chunks,
+                "notebooks": source.notebooks,
+            },
+        )
+
+    def _delete_source(self, request: httpx.Request, source_id: str) -> httpx.Response:
+        if self.sources.pop(source_id, None) is None:
+            return httpx.Response(404, json={"detail": "Source not found"})
+        self.deleted.append(source_id)
+        return httpx.Response(200, json={"message": "Source deleted successfully"})
+
+    def _embed(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        source = self.sources.get(body["item_id"])
+        if source is None:
+            return httpx.Response(404, json={"detail": "source not found"})
+        if source.reported != "completed":
+            return httpx.Response(
+                500,
+                json={
+                    "detail": f"Error embedding content: Source {source.id} has no text to "
+                    "vectorize"
+                },
+            )
+        command_id = self.new_id("command")
+        self.jobs[command_id] = FakeJob(source.id, list(self.job_statuses), self.job_success)
+        return httpx.Response(
+            200,
+            json={
+                "success": True,
+                "message": "Source embedding job submitted",
+                "item_id": source.id,
+                "item_type": "source",
+                "command_id": command_id,
+            },
+        )
+
+    def _job(self, request: httpx.Request, command_id: str) -> httpx.Response:
+        job = self.jobs.get(command_id)
+        if job is None:
+            return httpx.Response(500, json={"detail": "Failed to fetch job status"})
+        status = self._next(job.statuses)
+        result: dict[str, Any] | None = None
+        if status == "completed":
+            chunks = self.sources[job.source_id].content.count("\n## ") if job.success else 0
+            if job.success and job.source_id in self.sources:
+                self.sources[job.source_id].chunks = max(chunks, 1)
+            result = {
+                "success": job.success,
+                "source_id": job.source_id,
+                "chunks_created": max(chunks, 1) if job.success else 0,
+                "error_message": None if job.success else "Embedding count mismatch",
+            }
+        return httpx.Response(
+            200,
+            json={
+                "job_id": command_id,
+                "status": status,
+                "result": result,
+                "error_message": "",
+                "created": None,
+                "updated": None,
+                "progress": None,
+            },
+        )
+
+
+@contextmanager
+def serve(fake: FakeOpenNotebook) -> Iterator[FakeOpenNotebook]:
+    with respx.mock(base_url=URL, assert_all_called=False) as router:
+        router.route().mock(side_effect=fake.handle)
+        yield fake

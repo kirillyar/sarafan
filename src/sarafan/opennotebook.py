@@ -1,0 +1,177 @@
+"""A thin client for the parts of the open-notebook REST API that publishing uses.
+
+Facts about the API are in `docs/open-notebook-api.md`. The client only
+translates calls and errors; what to create and delete is decided by
+`sarafan.publish`.
+"""
+
+from dataclasses import dataclass
+from typing import Any, Self
+
+import httpx
+
+from sarafan.errors import SarafanError
+
+DEFAULT_URL = "http://localhost:5055"
+REQUEST_TIMEOUT = 60.0
+
+
+class OpenNotebookError(SarafanError):
+    """open-notebook is unreachable or answered with an error."""
+
+
+@dataclass(frozen=True)
+class ModelDefaults:
+    chat: str | None
+    embedding: str | None
+
+
+@dataclass(frozen=True)
+class Notebook:
+    id: str
+    name: str
+
+
+@dataclass(frozen=True)
+class Job:
+    """An open-notebook command (here: embedding one source)."""
+
+    status: str  # new, queued, running, completed, failed, canceled, unknown
+    success: bool | None  # what the command reported, once completed
+    chunks: int
+    error: str
+
+
+class OpenNotebookClient:
+    def __init__(
+        self,
+        url: str = DEFAULT_URL,
+        *,
+        password: str | None = None,
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
+        self.url = url.rstrip("/")
+        headers = {"Authorization": f"Bearer {password}"} if password else {}
+        self._http = httpx.Client(
+            base_url=f"{self.url}/api",
+            headers=headers,
+            timeout=REQUEST_TIMEOUT,
+            transport=transport,
+        )
+
+    def close(self) -> None:
+        self._http.close()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self.close()
+
+    def _call(self, method: str, path: str, *, missing_ok: bool = False, **kwargs: Any) -> Any:
+        """The JSON answer, or None for a 404 when `missing_ok`."""
+        try:
+            response = self._http.request(method, path, **kwargs)
+        except httpx.TransportError as exc:
+            raise OpenNotebookError(f"cannot reach open-notebook at {self.url}: {exc}") from exc
+        if response.status_code == httpx.codes.NOT_FOUND and missing_ok:
+            return None
+        if response.status_code == httpx.codes.UNAUTHORIZED:
+            raise OpenNotebookError(
+                f"open-notebook at {self.url} asks for a password: set OPEN_NOTEBOOK_PASSWORD"
+            )
+        if response.is_error:
+            raise OpenNotebookError(
+                f"open-notebook: {method} {path} failed with {response.status_code}: "
+                f"{_detail(response)}"
+            )
+        try:
+            return response.json()
+        except ValueError as exc:
+            raise OpenNotebookError(f"open-notebook: {method} {path} returned no JSON") from exc
+
+    # Models
+
+    def model_defaults(self) -> ModelDefaults:
+        data = self._call("GET", "/models/defaults")
+        return ModelDefaults(
+            chat=data.get("default_chat_model"), embedding=data.get("default_embedding_model")
+        )
+
+    # Notebooks
+
+    def notebooks(self) -> list[Notebook]:
+        """All notebooks, archived ones included."""
+        return [Notebook(n["id"], n["name"]) for n in self._call("GET", "/notebooks")]
+
+    def create_notebook(self, name: str, description: str) -> Notebook:
+        data = self._call("POST", "/notebooks", json={"name": name, "description": description})
+        return Notebook(data["id"], data["name"])
+
+    def delete_notebook(self, notebook_id: str) -> None:
+        """Delete a notebook; its sources are only unlinked, never deleted."""
+        self._call("DELETE", f"/notebooks/{notebook_id}")
+
+    # Sources
+
+    def create_source(self, notebook_id: str, title: str, content: str) -> str:
+        """Create a text source without embedding it; returns its id at once."""
+        data = self._call(
+            "POST",
+            "/sources/json",
+            json={
+                "type": "text",
+                "notebooks": [notebook_id],
+                "title": title,
+                "content": content,
+                "embed": False,
+                "async_processing": True,
+            },
+        )
+        return str(data["id"])
+
+    def processing_status(self, source_id: str) -> str | None:
+        """queued, running, completed, failed, unknown; None if the source is gone."""
+        data = self._call("GET", f"/sources/{source_id}/status", missing_ok=True)
+        if data is None:
+            return None
+        return str(data.get("status") or "unknown")
+
+    def embed_source(self, source_id: str) -> str:
+        """Start embedding a processed source; returns the command id of the job."""
+        data = self._call("POST", "/embed", json={"item_id": source_id, "item_type": "source"})
+        command = data.get("command_id")
+        if not command:
+            raise OpenNotebookError(f"open-notebook started no embedding job for {source_id}")
+        return str(command)
+
+    def job(self, command_id: str) -> Job:
+        data = self._call("GET", f"/commands/jobs/{command_id}")
+        result = data.get("result") or {}
+        success = result.get("success")
+        return Job(
+            status=str(data.get("status") or "unknown"),
+            success=success if isinstance(success, bool) else None,
+            chunks=int(result.get("chunks_created") or 0),
+            error=str(result.get("error_message") or data.get("error_message") or ""),
+        )
+
+    def embedded_chunks(self, source_id: str) -> int | None:
+        """Chunks with embeddings; None if the source does not exist."""
+        data = self._call("GET", f"/sources/{source_id}", missing_ok=True)
+        if data is None:
+            return None
+        return int(data.get("embedded_chunks") or 0)
+
+    def delete_source(self, source_id: str) -> bool:
+        """Delete a source with its embeddings; False if it was already gone."""
+        return self._call("DELETE", f"/sources/{source_id}", missing_ok=True) is not None
+
+
+def _detail(response: httpx.Response) -> str:
+    try:
+        data = response.json()
+    except ValueError:
+        return response.text[:200] or response.reason_phrase
+    detail = data.get("detail") if isinstance(data, dict) else None
+    return str(detail if detail is not None else data)[:500]
