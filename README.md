@@ -307,44 +307,52 @@ only files in the repository allowed to contain Russian.
 `sarafan eval run` builds the synthetic chat (seed 42) in a temporary
 folder with smaller windows (24 messages, step 16), extracts cards and
 scores them against the ground truth; no LLM judges the cards. A card
-matches a fact when it relies on the fact's question, answer or report
-message. The model answers come from `evals/public_cache.jsonl`, so the run
+matches a fact when it relies on the fact's answer message (for an
+experience report, the report itself); a card citing only the question is
+noise. The model answers come from `evals/public_cache.jsonl`, so the run
 is free and needs no key; CI runs it and fails on a missing answer or on a
 metric worse than the one recorded for the current prompt version in
 `evals/public_results.json`.
 
+The model answers differ from run to run, so recording a prompt version
+(`--live --save`) takes three live runs (`--runs`): the first is committed
+for replay and is the bar CI checks, and all of them give each metric's mean
+and spread (max minus min). `eval diff` compares means and marks a change no
+larger than the spread of either version as `within spread`: noise, not a
+difference between the prompts.
+
 ```sh
 uv run sarafan eval run                    # replay and check against the record
-uv run --env-file .env sarafan eval run --live --save   # after a prompt change: record answers and results
-uv run sarafan eval diff 2 3               # metrics of two prompt versions side by side
+uv run --env-file .env sarafan eval run --live --save   # after a prompt change: record three runs
+uv run sarafan eval diff 2 3               # mean metrics of two prompt versions side by side
 uv run sarafan eval table                  # all versions as the Markdown table below
 ```
 
 Metrics: recall (facts that got a card; per hard case in the results
 file), noise (cards matching no fact; per message role in the results
-file), found facts whose card relies on the question alone (neither the
-answer nor the report), consensus and topic match (of the first card per
-found fact), merged cards per found fact, duplicates within a window (extra
-cards on a fact already matched there) and qa/experience pairs on one fact,
-cards per window, empty share of windows with a fact message (lower is
-better) and of windows without one (higher is better), and card fields in
-another script than their window. A check also fails when the number of
-cards, of found facts or of windows without a fact falls to zero, since the
-shares over it would then read as perfect.
+file), consensus and topic match (of the first card per found fact),
+merged cards per found fact, duplicates within a window (extra cards on a
+fact already matched there) and qa/experience pairs on one fact, cards per
+window, the share of windows with a fact message that gave no card and of
+windows without one that gave a card, and card fields in another script
+than their window. A share of nothing (no cards, no found fact, no quiet
+window) is left out rather than read as perfect, and a check against a
+record that has it fails.
+
+Mean over the recorded runs, spread in brackets:
 
 | Metric (better) | v2 |
 |---|---:|
-| recall (higher) | 1.000 |
-| noise (lower) | 0.069 |
-| question_only (lower) | 0.015 |
-| consensus_match (higher) | 0.846 |
-| topic_match (higher) | 0.800 |
-| merged_per_fact (lower) | 1.046 |
-| duplicates_in_unit (lower) | 0.010 |
-| kind_pairs (lower) | 0.000 |
-| cards_per_unit (lower) | 3.593 |
-| empty_share_with_facts (lower) | 0.000 |
-| empty_share_without_facts (higher) | 1.000 |
-| wrong_language (lower) | 0.000 |
+| recall (higher) | 0.995 (0.015) |
+| noise (lower) | 0.090 (0.014) |
+| consensus_match (higher) | 0.845 (0.031) |
+| topic_match (higher) | 0.820 (0.062) |
+| merged_per_fact (lower) | 1.036 (0.015) |
+| duplicates_in_unit (lower) | 0.004 (0.011) |
+| kind_pairs (lower) | 0.000 (0.000) |
+| cards_per_unit (lower) | 3.568 (0.148) |
+| empty_share_with_facts (lower) | 0.000 (0.000) |
+| carded_share_without_facts (lower) | 0.000 (0.000) |
+| wrong_language (lower) | 0.000 (0.000) |
 
-Prompt v2, `claude-haiku-5-5`, 65 facts, 27 windows (2 without a fact).
+Prompt v2, `claude-haiku-5-5`, 3 runs, 65 facts, 27 windows (2 without a fact).

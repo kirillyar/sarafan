@@ -202,6 +202,11 @@ Part A, after card extraction:
   cards by the ground-truth role of the messages they rely on (unanswered,
   off-topic, argument, greeting, thanks...), in `eval run` and the results
   file.
+- [x] A card matches a fact only by its answer message (or the report
+  itself); a question-only card is noise. A share of nothing is left out,
+  not read as perfect. Recording a prompt version takes three live runs:
+  the first is the committed replay, all give per-metric mean and spread,
+  and `eval diff` marks changes within the spread.
 - [x] Manual samples: 50 cards (faithfulness, noise), 50 windows without cards
   (losses), 50 merged duplicates (wrong merges). A command writes each
   sample to `.sarafan/`, the owner marks it, the command prints the totals.

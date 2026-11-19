@@ -67,17 +67,16 @@ def window_together_share(truth: GroundTruth, windows: list[Window]) -> float:
 
 
 # Metrics where a higher value is better; for the rest, lower is better.
-HIGHER_IS_BETTER = frozenset(
-    {"recall", "consensus_match", "topic_match", "empty_share_without_facts"}
-)
+HIGHER_IS_BETTER = frozenset({"recall", "consensus_match", "topic_match"})
 
 
 @dataclass(frozen=True)
 class CardQuality:
     """Cards of a run against the planted facts.
 
-    A card matches a fact when it relies on the fact's question, answer or
-    report message; a card touching several facts goes to the one it shares
+    A card matches a fact when it relies on the fact's answer message (or,
+    for a report, the report itself); a card citing only the question is
+    noise. A card touching several facts goes to the one it shares
     the most messages with. Merged cards are what would be published;
     candidates are every unit's cards before merging.
     """
@@ -88,7 +87,6 @@ class CardQuality:
     cards: int  # merged cards
     noise: int  # merged cards matching no fact
     noise_by_role: dict[str, int]  # by the commonest role of the messages they rely on
-    question_only: int  # found facts whose first card relies on neither answer nor report
     consensus_match: int  # found facts whose first card has the planted consensus
     topic_match: int  # found facts whose first card has the planted topic
     extra_merged: int  # merged cards beyond the first per found fact
@@ -102,28 +100,37 @@ class CardQuality:
     wrong_language: dict[str, int]  # merged card fields mostly in another script
 
     def metrics(self) -> dict[str, float]:
-        """The numbers stored per prompt version and compared between runs."""
+        """The numbers stored per prompt version and compared between runs.
 
-        def share(part: int, whole: int) -> float:
-            return round(part / whole, 4) if whole else 0.0
+        A share of nothing (no cards, no found fact, no quiet window) is left
+        out rather than read as a perfect 0 or 1; a check against a record
+        that has it then fails.
+        """
 
-        return {
+        def share(part: int, whole: int) -> float | None:
+            return round(part / whole, 4) if whole else None
+
+        with_facts = self.units - self.units_without_facts
+        values = {
             "recall": share(self.found, self.facts),
             "noise": share(self.noise, self.cards),
-            "question_only": share(self.question_only, self.found),
             "consensus_match": share(self.consensus_match, self.found),
             "topic_match": share(self.topic_match, self.found),
             "merged_per_fact": share(self.found + self.extra_merged, self.found),
             "duplicates_in_unit": share(self.duplicates_in_unit, self.candidates),
             "kind_pairs": float(self.kind_pairs),
             "cards_per_unit": share(self.candidates, self.units),
-            # Over windows with a fact message: a quiet window should be empty.
+            # Both lower is better: a window with a fact message should give a
+            # card, a quiet window should give none.
             "empty_share_with_facts": share(
-                self.empty_units - self.empty_without_facts, self.units - self.units_without_facts
+                self.empty_units - self.empty_without_facts, with_facts
             ),
-            "empty_share_without_facts": share(self.empty_without_facts, self.units_without_facts),
+            "carded_share_without_facts": share(
+                self.units_without_facts - self.empty_without_facts, self.units_without_facts
+            ),
             "wrong_language": float(sum(self.wrong_language.values())),
         }
+        return {name: value for name, value in values.items() if value is not None}
 
 
 def match_fact(card: Card, facts: list[PlantedFact]) -> PlantedFact | None:
@@ -195,10 +202,6 @@ def card_quality(  # noqa: PLR0913 - one run's outputs and what they are judged 
         cards=len(merged),
         noise=sum(noise_roles.values()),
         noise_by_role=dict(sorted(noise_roles.items())),
-        question_only=sum(
-            not {planted[f].answer_message_id, planted[f].report_message_id} & set(c.message_ids)
-            for f, c in first.items()
-        ),
         consensus_match=sum(c.consensus == planted[f].consensus for f, c in first.items()),
         topic_match=sum(c.topic == topic_titles.get(planted[f].topic) for f, c in first.items()),
         extra_merged=extra,

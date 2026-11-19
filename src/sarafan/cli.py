@@ -35,15 +35,18 @@ from sarafan.episodes import (
 from sarafan.errors import SarafanError
 from sarafan.evals import (
     CACHE_FILE,
+    RECORD_RUNS,
     RESULTS_FILE,
+    EvalRun,
     better_direction,
     load_results,
+    mean_and_spread,
     metrics_of,
+    record_runs,
     regressions,
     result_record,
     run_public_eval,
     save_results,
-    vanished,
 )
 from sarafan.llm.check import run_check
 from sarafan.llm.client import BudgetExceeded
@@ -632,7 +635,7 @@ EvalsDir = Annotated[
 
 
 @eval_app.command("run")
-def eval_run(
+def eval_run(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
     evals_dir: EvalsDir = Path("evals"),
     live: Annotated[
         bool,
@@ -647,6 +650,14 @@ def eval_run(
             "--save", help="Record the results for the current prompt version instead of checking."
         ),
     ] = False,
+    runs: Annotated[
+        int | None,
+        typer.Option(
+            help=f"With --live --save: live runs to record (default {RECORD_RUNS}); the first "
+            "is committed for replay, all give the mean and spread.",
+            min=1,
+        ),
+    ] = None,
     budget: Budget = None,
     keep: Annotated[
         Path | None,
@@ -654,50 +665,17 @@ def eval_run(
     ] = None,
 ) -> None:
     """Run the eval (from the committed answers by default) and check it against the record."""
+    if runs is not None and not (live and save):
+        raise _fail("--runs is for recording, with --live --save")
+    count = (runs or RECORD_RUNS) if live and save else 1
     results_path = evals_dir / RESULTS_FILE
-    with contextlib.ExitStack() as stack:
-        if keep is None:
-            workdir = Path(stack.enter_context(tempfile.TemporaryDirectory()))
-        elif keep.exists() and any(keep.iterdir()):
-            raise _fail(f"{keep} is not empty")
-        else:
-            workdir = keep
-        try:
-            run = run_public_eval(
-                workdir,
-                evals_dir / CACHE_FILE,
-                live=live,
-                budget=budget,
-                progress=ProgressLine("eval: windows"),
-            )
-        except KeyboardInterrupt as exc:
-            raise _interrupted("answers") from exc
-        except SarafanError as exc:
-            hint = (
-                "; run `sarafan eval run --live` to record answers" if "replay" in str(exc) else ""
-            )
-            raise _fail(f"{exc}{hint}") from exc
-    quality, metrics = run.quality, run.quality.metrics()
-    typer.echo(
-        f"public eval: prompt v{CARDS_PROMPT_VERSION}, {run.model}, {quality.facts} facts, "
-        f"{quality.units} windows, {quality.cards} merged cards"
-    )
-    if live:
-        summary = run.summary
-        typer.echo(f"sent: {summary.requests} requests, cost ${summary.cost:.4f}")
+    done = _eval_runs(evals_dir, count, live=live, budget=budget, keep=keep)
     results = load_results(results_path)
     recorded = results.get(str(CARDS_PROMPT_VERSION))
     before = metrics_of(results, CARDS_PROMPT_VERSION) if recorded is not None else {}
-    typer.echo(f"{'metric':<28}{'recorded':>10}{'now':>10}  better")
-    for name, value in metrics.items():
-        old = f"{before[name]:.4f}" if name in before else "-"
-        typer.echo(f"{name:<28}{old:>10}{value:>10.4f}  {better_direction(name)}")
-    cases = ", ".join(f"{c} {f}/{t}" for c, (f, t) in quality.found_by_case.items())
-    typer.echo(f"found by case: {cases}")
-    noise = ", ".join(f"{r} {n}" for r, n in quality.noise_by_role.items()) or "none"
-    typer.echo(f"noise by role: {noise}")
+    _echo_eval(done, before, live=live)
     if save:
-        save_results(results_path, CARDS_PROMPT_VERSION, result_record(run))
+        save_results(results_path, CARDS_PROMPT_VERSION, result_record(done))
         typer.echo(f"saved the results of prompt v{CARDS_PROMPT_VERSION} to {results_path}")
         return
     if recorded is None:
@@ -705,15 +683,64 @@ def eval_run(
             f"no recorded results for prompt v{CARDS_PROMPT_VERSION} in {results_path}; "
             "record them with `sarafan eval run --live --save`"
         )
-    worse = regressions(before, metrics)
+    worse = regressions(before, done[0].quality.metrics())
     for name, old_value, new_value in worse:
-        typer.echo(f"worse: {name} {old_value:.4f} -> {new_value:.4f}", err=True)
-    gone = vanished(recorded, quality)
-    for name in gone:
-        typer.echo(f"worse: {name} fell to 0", err=True)
-    if worse or gone:
-        raise _fail(f"{len(worse) + len(gone)} metrics are worse than recorded")
+        now = f"{new_value:.4f}" if new_value is not None else "none (a share of nothing)"
+        typer.echo(f"worse: {name} {old_value:.4f} -> {now}", err=True)
+    if worse:
+        raise _fail(f"{len(worse)} metrics are worse than recorded")
     typer.echo("no metric is worse than recorded")
+
+
+def _eval_runs(
+    evals_dir: Path, count: int, *, live: bool, budget: float | None, keep: Path | None
+) -> list[EvalRun]:
+    with contextlib.ExitStack() as stack:
+        if keep is None:
+            workdir = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        elif keep.exists() and any(keep.iterdir()):
+            raise _fail(f"{keep} is not empty")
+        else:
+            workdir = keep
+        cache, progress = evals_dir / CACHE_FILE, ProgressLine("eval: windows")
+        try:
+            if count > 1:
+                return record_runs(workdir, cache, runs=count, budget=budget, progress=progress)
+            return [run_public_eval(workdir, cache, live=live, budget=budget, progress=progress)]
+        except KeyboardInterrupt as exc:
+            raise _interrupted("answers") from exc
+        except SarafanError as exc:
+            hint = (
+                "; run `sarafan eval run --live` to record answers" if "replay" in str(exc) else ""
+            )
+            raise _fail(f"{exc}{hint}") from exc
+
+
+def _echo_eval(done: list[EvalRun], before: dict[str, float], *, live: bool) -> None:
+    run = done[0]
+    quality, metrics = run.quality, run.quality.metrics()
+    typer.echo(
+        f"public eval: prompt v{CARDS_PROMPT_VERSION}, {run.model}, {quality.facts} facts, "
+        f"{quality.units} windows, {quality.cards} merged cards"
+    )
+    if live:
+        requests = sum(r.summary.requests for r in done)
+        cost = sum(r.summary.cost for r in done)
+        typer.echo(f"sent: {requests} requests in {len(done)} runs, cost ${cost:.4f}")
+    typer.echo(f"{'metric':<28}{'recorded':>10}{'now':>10}  better")
+    for name in list(before | metrics):
+        old = f"{before[name]:.4f}" if name in before else "-"
+        new = f"{metrics[name]:.4f}" if name in metrics else "-"
+        typer.echo(f"{name:<28}{old:>10}{new:>10}  {better_direction(name)}")
+    cases = ", ".join(f"{c} {f}/{t}" for c, (f, t) in quality.found_by_case.items())
+    typer.echo(f"found by case: {cases}")
+    noise = ", ".join(f"{r} {n}" for r, n in quality.noise_by_role.items()) or "none"
+    typer.echo(f"noise by role: {noise}")
+    if len(done) > 1:
+        mean, spread = mean_and_spread(done)
+        typer.echo(f"over {len(done)} runs:")
+        for name, value in mean.items():
+            typer.echo(f"{name:<28}mean {value:.4f}  spread {spread[name]:.4f}")
 
 
 @eval_app.command("diff")
@@ -722,36 +749,53 @@ def eval_diff(
     new: Annotated[int, typer.Argument(help="Prompt version to compare to.")],
     evals_dir: EvalsDir = Path("evals"),
 ) -> None:
-    """Print the recorded metrics of two prompt versions side by side."""
+    """Compare the mean metrics of two prompt versions, against the spread of their runs."""
     results = load_results(evals_dir / RESULTS_FILE)
     try:
-        before, after = metrics_of(results, old), metrics_of(results, new)
+        before, after = metrics_of(results, old, "mean"), metrics_of(results, new, "mean")
+        spread = metrics_of(results, old, "spread")
+        for name, value in metrics_of(results, new, "spread").items():
+            spread[name] = max(spread.get(name, 0.0), value)
     except SarafanError as exc:
         raise _fail(str(exc)) from exc
-    typer.echo(f"{'metric':<28}{'v' + str(old):>10}{'v' + str(new):>10}{'change':>10}")
+    typer.echo(
+        f"{'metric':<28}{'v' + str(old):>10}{'v' + str(new):>10}{'change':>10}{'spread':>10}"
+    )
     worse = {name for name, _, _ in regressions(before, after)}
-    for name in sorted(before.keys() | after.keys(), key=list(after | before).index):
+    for name in list(before | after):
         a, b = before.get(name), after.get(name)
-        change = f"{b - a:+.4f}" if a is not None and b is not None else ""
-        mark = "  worse" if name in worse else ""
+        change = b - a if a is not None and b is not None else None
+        width = spread.get(name, 0.0)
+        if change is not None and change and abs(change) <= width:
+            mark = "  within spread"
+        elif name in worse:
+            mark = "  worse"
+        else:
+            mark = ""
         left = f"{a:.4f}" if a is not None else "-"
         right = f"{b:.4f}" if b is not None else "-"
-        typer.echo(f"{name:<28}{left:>10}{right:>10}{change:>10}{mark}")
+        shown = f"{change:+.4f}" if change is not None else ""
+        typer.echo(f"{name:<28}{left:>10}{right:>10}{shown:>10}{width:>10.4f}{mark}")
+    typer.echo("spread: the larger range (max - min) of either version's runs")
 
 
 @eval_app.command("table")
 def eval_table(evals_dir: EvalsDir = Path("evals")) -> None:
-    """Print the recorded results of every prompt version as a Markdown table."""
+    """Print the mean (and spread) of every prompt version as a Markdown table."""
     results = load_results(evals_dir / RESULTS_FILE)
     if not results:
         raise _fail(f"no recorded results in {evals_dir / RESULTS_FILE}")
     versions = sorted(results, key=int)
-    columns = {v: metrics_of(results, int(v)) for v in versions}
-    names = list(columns[versions[-1]])
+    means = {v: metrics_of(results, int(v), "mean") for v in versions}
+    spreads = {v: metrics_of(results, int(v), "spread") for v in versions}
+    names = list(means[versions[-1]])
     typer.echo("| Metric (better) | " + " | ".join(f"v{v}" for v in versions) + " |")
     typer.echo("|---|" + "---:|" * len(versions))
     for name in names:
-        cells = [f"{columns[v][name]:.3f}" if name in columns[v] else "-" for v in versions]
+        cells = [
+            f"{means[v][name]:.3f} ({spreads[v].get(name, 0.0):.3f})" if name in means[v] else "-"
+            for v in versions
+        ]
         typer.echo(f"| {name} ({better_direction(name)}) | " + " | ".join(cells) + " |")
 
 

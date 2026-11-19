@@ -1,5 +1,6 @@
 """Card metrics against a ground truth, and the public eval on the synthetic chat."""
 
+import dataclasses
 import datetime as dt
 import json
 from pathlib import Path
@@ -19,11 +20,11 @@ from sarafan.evals import (
     RESULTS_FILE,
     eval_config,
     load_results,
+    mean_and_spread,
     metrics_of,
     regressions,
     run_public_eval,
     save_results,
-    vanished,
 )
 from sarafan.models import Card, StoredMessage
 from sarafan.storage import CardCandidate
@@ -151,6 +152,8 @@ def test_match_fact_prefers_the_fact_sharing_more_messages() -> None:
     assert match_fact(_card(1, [1, 2]), TRUTH.facts) == TRUTH.facts[0]
     assert match_fact(_card(3, [3]), TRUTH.facts) is None  # a confirmation alone is not enough
     assert match_fact(_card(20, [20]), TRUTH.facts) == TRUTH.facts[2]  # the report counts
+    assert match_fact(_card(1, [1]), TRUTH.facts) is None  # the question alone is not enough
+    assert match_fact(_card(21, [21]), TRUTH.facts) is None
     both = _card(2, [2, 3, 10])  # the oil fact shares two messages, pads one
     assert match_fact(both, TRUTH.facts) == TRUTH.facts[0]
 
@@ -190,33 +193,29 @@ def test_card_quality() -> None:
     assert metrics["noise"] == 0.2
     assert metrics["merged_per_fact"] == pytest.approx(4 / 3, abs=1e-4)
     assert metrics["cards_per_unit"] == pytest.approx(5 / 3, abs=1e-4)
-    assert metrics["empty_share_without_facts"] == 1.0
     assert metrics["empty_share_with_facts"] == 0.0  # the empty unit has no fact message
-    assert metrics["question_only"] == 0.0
+    assert metrics["carded_share_without_facts"] == 0.0
     assert metrics["wrong_language"] == 1.0
 
 
-def test_a_card_on_the_question_alone_is_counted() -> None:
+def test_a_card_on_the_question_alone_is_noise() -> None:
     units = [ReadUnit("windows", "1-3", (1, 2, 3), (), "h")]
     asked = CardCandidate("1-3", 0, _card(1, [1]), 50)
     quality = card_quality(
         TRUTH, units, [asked], [asked], messages=_messages([1, 2, 3]), topic_titles=TITLES
     )
-    assert (quality.found, quality.question_only) == (1, 1)
-    assert quality.metrics()["question_only"] == 1.0
-
-
-def test_a_count_falling_to_zero_fails_the_check() -> None:
-    nothing = card_quality(TRUTH, [], [], [], messages={}, topic_titles=TITLES)
-    record: dict[str, object] = {"counts": {"cards": 5, "found": 0, "units_without_facts": 2}}
-    assert vanished(record, nothing) == ["cards", "units_without_facts"]
-    assert vanished({}, nothing) == []
+    assert (quality.found, quality.noise, quality.noise_by_role) == (0, 1, {"question": 1})
 
 
 def test_card_quality_of_nothing() -> None:
     quality = card_quality(TRUTH, [], [], [], messages={}, topic_titles=TITLES)
-    assert quality.metrics()["recall"] == 0.0
-    assert quality.metrics()["noise"] == 0.0
+    # Shares of nothing are left out, not read as perfect.
+    assert quality.metrics() == {"recall": 0.0, "kind_pairs": 0.0, "wrong_language": 0.0}
+    recorded = {"recall": 0.9, "noise": 0.1}
+    assert regressions(recorded, quality.metrics()) == [
+        ("recall", 0.9, 0.0),
+        ("noise", 0.1, None),
+    ]
 
 
 # The public eval with a fake model
@@ -283,6 +282,8 @@ def test_results_per_prompt_version(tmp_path: Path) -> None:
     assert regressions(before, after) == [("recall", 0.6, 0.5), ("noise", 0.1, 0.2)]
     assert regressions(after, before) == []
     assert regressions({"recall": 0.5}, {"recall": 0.5, "new": 1.0}) == []
+    assert metrics_of(load_results(path), 2, "mean") == before  # one run: its own mean
+    assert metrics_of(load_results(path), 2, "spread") == {"recall": 0.0, "noise": 0.0}
     with pytest.raises(SarafanError, match="no recorded eval results for prompt version 9"):
         metrics_of(load_results(path), 9)
     path.write_text('{"2": {"metrics": 1}}', "utf-8")
@@ -319,30 +320,73 @@ def test_eval_commands(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert checked.exit_code == 0, checked.output
     assert "no metric is worse than recorded" in checked.output
 
-    results["1"] = results[version] | {
-        "metrics": results[version]["metrics"] | {"recall": 0.0, "old_only": 1.0}
+    assert results[version]["runs"] == 1
+    assert results[version]["mean"] == results[version]["metrics"]
+    results["1"] = {
+        "metrics": {"recall": 0.5, "noise": 0.10, "old_only": 1.0},
+        "mean": {"recall": 0.5, "noise": 0.10, "old_only": 1.0},
+        "spread": {"recall": 0.02, "noise": 0.05, "old_only": 0.0},
     }
+    results[version]["mean"] = {"recall": 0.9, "noise": 0.12}
+    results[version]["spread"] = {"recall": 0.01, "noise": 0.01}
     results[version]["metrics"]["recall"] = 1.0  # a record the replay cannot reach
     (tmp_path / "evals" / RESULTS_FILE).write_text(json.dumps(results), "utf-8")
     failed = runner.invoke(app, ["eval", "run"])
     assert failed.exit_code == 1
     assert "worse: recall 1.0000 -> " in failed.output
-    with monkeypatch.context() as patched:
-        patched.setattr("sarafan.cli.vanished", lambda record, quality: ["cards"])
-        assert "worse: cards fell to 0" in runner.invoke(app, ["eval", "run"]).output
 
     diff = runner.invoke(app, ["eval", "diff", "1", version])
     assert diff.exit_code == 0, diff.output
-    assert "recall" in diff.output
-    assert "+1.0000" in diff.output
+    lines = {line.split()[0]: line for line in diff.output.splitlines()}
+    assert "+0.4000" in lines["recall"]
+    assert "within" not in lines["recall"]
+    assert lines["noise"].endswith("within spread")  # +0.02, runs of v1 spread 0.05
     assert "old_only" in diff.output
     assert runner.invoke(app, ["eval", "diff", "1", "9"]).exit_code == 1
 
     table = runner.invoke(app, ["eval", "table"]).output
     assert f"| Metric (better) | v1 | v{version} |" in table
-    assert "| recall (higher) | 0.000 | 1.000 |" in table
+    assert "| recall (higher) | 0.500 (0.020) | 0.900 (0.010) |" in table
 
     (tmp_path / "kept2").mkdir()
     (tmp_path / "kept2" / "x").write_text("x")
     assert "is not empty" in runner.invoke(app, ["eval", "run", "--keep", "kept2"]).output
     assert runner.invoke(app, ["eval", "table", "--dir", "nowhere"]).exit_code == 1
+
+
+def test_recording_takes_several_live_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    provider = _provider()
+    monkeypatch.setattr("sarafan.evals.make_provider", lambda settings: provider)
+    monkeypatch.chdir(tmp_path)
+    runner = CliRunner()
+    assert "--runs is for recording" in runner.invoke(app, ["eval", "run", "--runs", "2"]).output
+
+    recorded = runner.invoke(app, ["eval", "run", "--live", "--save", "--runs", "2"])
+    assert recorded.exit_code == 0, recorded.output
+    assert "in 2 runs" in recorded.output
+    assert "over 2 runs:" in recorded.output
+    results = json.loads((tmp_path / "evals" / RESULTS_FILE).read_text("utf-8"))
+    record = results[str(PROMPT_VERSION)]
+    assert record["runs"] == 2
+    assert record["mean"] == record["metrics"]  # the fake model answers the same every time
+    assert set(record["spread"].values()) == {0.0}
+    windows = record["counts"]["units"]
+    assert len(provider.requests) == 2 * windows  # the second run asked afresh
+    cache = (tmp_path / "evals" / CACHE_FILE).read_text("utf-8").splitlines()
+    assert len(cache) == windows  # only the first run is committed for replay
+
+    checked = runner.invoke(app, ["eval", "run"])
+    assert checked.exit_code == 0, checked.output
+    assert len(provider.requests) == 2 * windows
+
+
+def test_mean_and_spread_over_runs(tmp_path: Path) -> None:
+    cache = tmp_path / CACHE_FILE
+    run = run_public_eval(tmp_path / "w", cache, live=True, provider=_provider())
+    worse = dataclasses.replace(run, quality=dataclasses.replace(run.quality, found=0))
+    mean, spread = mean_and_spread([run, worse])
+    recall = run.quality.metrics()["recall"]
+    assert mean["recall"] == pytest.approx(recall / 2, abs=1e-4)
+    assert spread["recall"] == pytest.approx(recall, abs=1e-4)
+    assert "consensus_match" in mean  # present in one run only: its own value, no spread
+    assert spread["consensus_match"] == 0.0

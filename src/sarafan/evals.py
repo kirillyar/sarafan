@@ -33,6 +33,8 @@ EVAL_WINDOW_STEP = 16
 EVAL_DESCRIPTION = "Owners of one car model sharing advice on running and repairing it."
 CACHE_FILE = "public_cache.jsonl"
 RESULTS_FILE = "public_results.json"
+# Live runs per recorded prompt version; the model answers differ each time.
+RECORD_RUNS = 3
 # Replay is deterministic; this only absorbs float noise.
 TOLERANCE = 1e-9
 
@@ -131,11 +133,61 @@ def load_results(path: Path) -> dict[str, dict[str, object]]:
     return data
 
 
-def result_record(run: EvalRun) -> dict[str, object]:
+def record_runs(  # noqa: PLR0913 - the options of one recording
+    workdir: Path,
+    cache_file: Path,
+    *,
+    runs: int = RECORD_RUNS,
+    budget: float | None = None,
+    provider: Provider | None = None,
+    progress: Progress | None = None,
+) -> list[EvalRun]:
+    """`runs` live runs of the eval, each a new sample of the model's answers.
+
+    The first keeps its answers in `cache_file` (the committed replay); the
+    others ask afresh into caches in `workdir`. `budget` covers them all.
+    """
+    done: list[EvalRun] = []
+    spent = 0.0
+    for index in range(runs):
+        cache = cache_file if index == 0 else workdir / f"cache_{index + 1}.jsonl"
+        run = run_public_eval(
+            workdir / f"run_{index + 1}",
+            cache,
+            live=True,
+            budget=None if budget is None else budget - spent,
+            provider=provider,
+            progress=progress,
+        )
+        spent += run.summary.cost
+        done.append(run)
+    return done
+
+
+def mean_and_spread(runs: list[EvalRun]) -> tuple[dict[str, float], dict[str, float]]:
+    """Per metric: the mean over the runs and the spread (max minus min)."""
+    values: dict[str, list[float]] = {}
+    for run in runs:
+        for name, value in run.quality.metrics().items():
+            values.setdefault(name, []).append(value)
+    mean = {name: round(sum(v) / len(v), 4) for name, v in values.items()}
+    spread = {name: round(max(v) - min(v), 4) for name, v in values.items()}
+    return mean, spread
+
+
+def result_record(runs: list[EvalRun]) -> dict[str, object]:
+    """The first run is the committed replay and the bar CI checks against;
+    the mean and spread over all runs are what prompt versions are compared by.
+    """
+    run = runs[0]
     quality = run.quality
+    mean, spread = mean_and_spread(runs)
     return {
         "model": run.model,
         "metrics": quality.metrics(),
+        "runs": len(runs),
+        "mean": mean,
+        "spread": spread,
         "found_by_case": {case: list(pair) for case, pair in quality.found_by_case.items()},
         "noise_by_role": quality.noise_by_role,
         "wrong_language": quality.wrong_language,
@@ -158,47 +210,39 @@ def save_results(path: Path, version: int, record: dict[str, object]) -> None:
     path.write_text(json.dumps(ordered, indent=2, ensure_ascii=False) + "\n", "utf-8")
 
 
-def metrics_of(results: dict[str, dict[str, object]], version: int) -> dict[str, float]:
+def metrics_of(
+    results: dict[str, dict[str, object]], version: int, field: str = "metrics"
+) -> dict[str, float]:
+    """A version's `metrics` (its replay), `mean` or `spread`.
+
+    A record of one run (older ones) has no mean and spread: its metrics
+    are the mean and its spread is zero.
+    """
     record = results.get(str(version))
     if record is None:
         raise SarafanError(f"no recorded eval results for prompt version {version}")
-    metrics = record["metrics"]
+    metrics = record.get(field, record.get("metrics") if field == "mean" else None)
+    if field == "spread" and metrics is None:
+        return dict.fromkeys(metrics_of(results, version), 0.0)
     if not isinstance(metrics, dict):
-        raise SarafanError(f"eval results of prompt version {version} have no metrics")
+        raise SarafanError(f"eval results of prompt version {version} have no {field}")
     return {str(k): float(v) for k, v in metrics.items()}
 
 
 def regressions(
     recorded: dict[str, float], current: dict[str, float]
-) -> list[tuple[str, float, float]]:
-    """Metrics worse than recorded: (name, recorded, current)."""
-    worse = []
-    for name, now in current.items():
-        before = recorded.get(name)
-        if before is None:
+) -> list[tuple[str, float, float | None]]:
+    """Metrics worse than recorded, or missing now: (name, recorded, current)."""
+    worse: list[tuple[str, float, float | None]] = []
+    for name, before in recorded.items():
+        now = current.get(name)
+        if now is None:
+            worse.append((name, before, None))  # a share of nothing
             continue
         drop = before - now if name in HIGHER_IS_BETTER else now - before
         if drop > TOLERANCE:
             worse.append((name, before, now))
     return worse
-
-
-# Counts a share is taken of: when one drops to zero, the shares over it read
-# as perfect, so the check fails on the count itself.
-GUARDED_COUNTS = ("cards", "found", "units_without_facts")
-
-
-def vanished(record: dict[str, object], quality: CardQuality) -> list[str]:
-    """Guarded counts that were above zero in `record` and are zero now."""
-    counts = record.get("counts")
-    if not isinstance(counts, dict):
-        return []
-    now = {
-        "cards": quality.cards,
-        "found": quality.found,
-        "units_without_facts": quality.units_without_facts,
-    }
-    return [name for name in GUARDED_COUNTS if counts.get(name) and not now[name]]
 
 
 def better_direction(name: str) -> str:

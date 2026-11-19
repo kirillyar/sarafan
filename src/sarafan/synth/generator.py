@@ -168,8 +168,12 @@ class PlantedFact(BaseModel):
 
     @property
     def key_message_ids(self) -> set[int]:
-        """The messages a card about this fact must rely on (one is enough)."""
-        ids = {self.answer_message_id, self.question_message_id, self.report_message_id}
+        """The messages a card about this fact must rely on (one is enough).
+
+        The answer, or the report itself; a card citing only the question
+        does not find the fact.
+        """
+        ids = {self.answer_message_id, self.report_message_id}
         return {i for i in ids if i is not None}
 
 
