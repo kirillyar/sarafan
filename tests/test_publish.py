@@ -525,6 +525,7 @@ def test_publish_command_in_parts(
         assert stopped.exit_code == 1
         assert "embedding " in stopped.output
         assert " failed: Embedding count mismatch" in stopped.output
+        assert "stopped, embedding failed or timed out: embedding " in stopped.output
         assert "Published 0 documents, 2 left" in stopped.output
         assert "run the same command again later" in stopped.output
         fake.job_success = True

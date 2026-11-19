@@ -611,7 +611,8 @@ def _echo_publish_report(
         )
     if report.stopped:
         raise _fail(
-            f"stopped: {report.stopped}. Published {done} documents, {len(report.left)} left. "
+            f"stopped, embedding failed or timed out: {report.stopped}. "
+            f"Published {done} documents, {len(report.left)} left. "
             "If the embedding provider has a quota or rate limit, it may be used up: run the "
             "same command again later. A slow embedding needs a larger --timeout; a document "
             "that fails every time can be passed by with --only."
