@@ -207,6 +207,21 @@ def test_a_card_on_the_question_alone_is_noise() -> None:
     assert (quality.found, quality.noise, quality.noise_by_role) == (0, 1, {"question": 1})
 
 
+def test_a_window_without_a_facts_answer_counts_as_without_facts() -> None:
+    # Question, confirmation and thanks of facts, but no answer or report.
+    units = [
+        ReadUnit("windows", "1-9", (1, 3, 9), (), "h1"),
+        ReadUnit("windows", "21-22", (21, 22), (), "h2"),
+    ]
+    quality = card_quality(
+        TRUTH, units, [], [], messages=_messages([1, 3, 9, 21, 22]), topic_titles=TITLES
+    )
+    assert (quality.units_without_facts, quality.empty_without_facts) == (1, 1)
+    metrics = quality.metrics()
+    assert metrics["empty_share_with_facts"] == 1.0  # the window with the lamp answer
+    assert metrics["carded_share_without_facts"] == 0.0
+
+
 def test_card_quality_of_nothing() -> None:
     quality = card_quality(TRUTH, [], [], [], messages={}, topic_titles=TITLES)
     # Shares of nothing are left out, not read as perfect.

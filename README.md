@@ -333,8 +333,8 @@ file), noise (cards matching no fact; per message role in the results
 file), consensus and topic match (of the first card per found fact),
 merged cards per found fact, duplicates within a window (extra cards on a
 fact already matched there) and qa/experience pairs on one fact, cards per
-window, the share of windows with a fact message that gave no card and of
-windows without one that gave a card, and card fields in another script
+window, the share of windows holding a fact's answer (or report) that gave
+no card and of windows without one that gave a card, and card fields in another script
 than their window. A share of nothing (no cards, no found fact, no quiet
 window) is left out rather than read as perfect, and a check against a
 record that has it fails.

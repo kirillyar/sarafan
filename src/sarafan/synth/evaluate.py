@@ -92,7 +92,7 @@ class CardQuality:
     extra_merged: int  # merged cards beyond the first per found fact
     units: int
     empty_units: int  # units without a candidate
-    units_without_facts: int  # units without a message of any fact
+    units_without_facts: int  # units without the key (answer) message of any fact
     empty_without_facts: int
     candidates: int
     duplicates_in_unit: int  # candidates of a unit matching a fact already matched there
@@ -120,8 +120,8 @@ class CardQuality:
             "duplicates_in_unit": share(self.duplicates_in_unit, self.candidates),
             "kind_pairs": float(self.kind_pairs),
             "cards_per_unit": share(self.candidates, self.units),
-            # Both lower is better: a window with a fact message should give a
-            # card, a quiet window should give none.
+            # Both lower is better: a window with a fact's answer should give
+            # a card, a window without one should give none.
             "empty_share_with_facts": share(
                 self.empty_units - self.empty_without_facts, with_facts
             ),
@@ -153,7 +153,9 @@ def card_quality(  # noqa: PLR0913 - one run's outputs and what they are judged 
     """`topic_titles`: fact topic key -> the topic title cards should carry."""
     facts = truth.facts
     roles = {m.message_id: m.role for m in truth.messages}
-    fact_messages = {m.message_id for m in truth.messages if m.fact_id is not None}
+    # A window "has a fact" when it holds a fact's key message (the answer, or
+    # the report): the same rule that matches cards to facts.
+    fact_messages = {i for f in facts for i in f.key_message_ids}
     by_unit = {u.unit_id: u for u in units}
     scripts = {u.unit_id: unit_script(u, messages) for u in units}
 
