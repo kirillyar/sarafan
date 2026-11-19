@@ -189,10 +189,13 @@ chat. {about}Each line is one card: its number and the question it answers (for 
 experience report, marked "report", what the report is about). Cards are in date order; \
 the same question may come again years later, worded differently.
 
-Return groups of card numbers that ask the same question: an answer to one card would \
-fully answer the other. A shared subject is not enough: two questions about the same part \
-or the same procedure that ask different things are different questions, and so are the \
-same question about a different model, year, version or situation.
+Return groups of card numbers that ask the same question: they ask for the same \
+information, so one good answer would serve them all, even when one of them asks a little \
+more or is worded quite differently. A shared subject is not enough: two questions about \
+the same part or the same procedure that ask different things are different questions, and \
+so are the same question about a different model, year, version or situation.
+- When unsure whether two cards ask the same thing, put them in one group: a second step \
+checks every group against the full cards and keeps different questions apart.
 - List only cards that have a repeat; leave every other card out.
 - Each number goes into one group at most; a group holds two numbers or more.
 - Return no groups when nothing repeats."""
