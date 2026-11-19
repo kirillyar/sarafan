@@ -47,7 +47,7 @@ _PSEUDONYM = re.compile(r"\buser_\d+\b")
 _HEADING_LIKE = re.compile(r"^(\s*)(#{1,6}(?=\s|$)|```|~~~)")
 _WORD = re.compile(r"\w+")
 # Characters that would end or restyle the text of a markdown link.
-_LINK_TEXT = re.compile(r"([\\`*_\[\]<>])")
+_LINK_TEXT = re.compile(r"([\\`*_~\[\]<>])")
 _ROLE = {"qa": "asked", "experience": "reported"}
 _CONSENSUS = {"agreed": "Agreed", "disputed": "Disputed", "single": "Single report"}
 
@@ -253,6 +253,8 @@ def people_line(card: Card, config: ChatConfig, authors: Mapping[int, Author]) -
 
     The author of the anchor (who asked, or reported) comes first and is
     marked as such; the others follow in the order of their first message.
+    Every stored message has an author; were the anchor's missing, the line
+    would start with the next person, unmarked.
     """
     first: dict[str, tuple[int, Author]] = {}
     for message_id in [card.anchor_id, *card.message_ids]:

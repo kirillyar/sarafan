@@ -349,3 +349,9 @@ def test_people_line_counts_in_the_card_size() -> None:
         [_card(10), _card(20)], config, generated_at=GENERATED, authors=long_name
     )
     assert built.over_limit == 1
+
+
+def test_people_line_without_the_anchor_author_marks_nobody() -> None:
+    authors = {11: Author("user2", "~~Struck~~")}
+    line = card_block(_card(10), _config(), "Engine", authors).splitlines()[-1]
+    assert line == "People: [\\~\\~Struck\\~\\~](https://t.me/c/1234/11)"
