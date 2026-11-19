@@ -1,0 +1,49 @@
+{
+  "2": {
+    "model": "claude-haiku-5-5",
+    "metrics": {
+      "recall": 0.9692,
+      "noise": 0.0299,
+      "consensus_match": 0.8413,
+      "topic_match": 0.8095,
+      "merged_per_fact": 1.0317,
+      "duplicates_in_unit": 0.0,
+      "kind_pairs": 0.0,
+      "cards_per_unit": 3.2963,
+      "empty_share": 0.0741,
+      "empty_share_without_facts": 1.0,
+      "wrong_language": 0.0
+    },
+    "found_by_case": {
+      "follow_up": [
+        4,
+        4
+      ],
+      "plain": [
+        52,
+        54
+      ],
+      "refuted_later": [
+        3,
+        3
+      ],
+      "second_question": [
+        4,
+        4
+      ]
+    },
+    "noise_by_role": {
+      "argument": 1,
+      "objection": 1
+    },
+    "wrong_language": {},
+    "counts": {
+      "facts": 65,
+      "found": 63,
+      "cards": 67,
+      "units": 27,
+      "units_without_facts": 2,
+      "candidates": 89
+    }
+  }
+}

@@ -144,6 +144,7 @@ def result_record(run: EvalRun) -> dict[str, object]:
             "found": quality.found,
             "cards": quality.cards,
             "units": quality.units,
+            "units_without_facts": quality.units_without_facts,
             "candidates": quality.candidates,
         },
     }

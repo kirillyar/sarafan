@@ -26,3 +26,5 @@ jobs:
         run: uv run mypy
       - name: Tests
         run: uv run pytest --cov-report=xml
+      - name: Public eval (replay)
+        run: uv run sarafan eval run
