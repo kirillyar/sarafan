@@ -326,7 +326,7 @@ Replay = Annotated[
 @app.command()
 def topics(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
     export: ExportPath,
-    sample: Annotated[int, typer.Option(help="Episodes to read.", min=1)] = DEFAULT_SAMPLE,
+    sample: Annotated[int, typer.Option(help="Windows to read.", min=1)] = DEFAULT_SAMPLE,
     min_topics: Annotated[int, typer.Option(help="Smallest list size.", min=1)] = (
         DEFAULT_MIN_TOPICS
     ),
@@ -337,7 +337,7 @@ def topics(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
     budget: Budget = None,
     replay: Replay = None,
 ) -> None:
-    """Propose a topic list from a sample of episodes (never edits sarafan.toml)."""
+    """Propose a topic list from a sample of windows (never edits sarafan.toml)."""
     if min_topics > max_topics:
         raise _fail("--min-topics must not exceed --max-topics")
     workspace = _open(export)

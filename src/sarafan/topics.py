@@ -1,4 +1,4 @@
-"""`sarafan topics`: propose a topic list from a sample of episodes.
+"""`sarafan topics`: propose a topic list from a sample of windows.
 
 The sample of windows is spread evenly over time and processed in portions; one more
 request merges the portions' proposals into a list without duplicates. When
