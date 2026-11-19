@@ -129,6 +129,10 @@ class Card(_Entity):
     source_links: list[str] = Field(min_length=1)
     topic: str = Field(min_length=1)  # a configured topic title, or OTHER_TOPIC
     suggested_topic: str = ""  # with OTHER_TOPIC only
+    # A card merged by `sarafan dedup`: the anchor ids of the cards it was
+    # merged from, oldest first (the first one is its own anchor). Empty for
+    # a card as extracted.
+    merged_from: list[int] = Field(default_factory=list)
 
     @property
     def card_id(self) -> str:
@@ -137,6 +141,14 @@ class Card(_Entity):
 
     @model_validator(mode="after")
     def _check(self) -> Self:
+        if self.merged_from and (
+            self.merged_from[0] != self.anchor_id
+            or len(set(self.merged_from)) != len(self.merged_from)
+            or not set(self.merged_from) <= set(self.message_ids)
+        ):
+            raise ValueError(
+                "merged_from must start with the anchor, hold no repeats and only message ids"
+            )
         if (self.consensus == "disputed") != bool(self.dispute.strip()):
             raise ValueError("dispute is required for disputed cards and only for them")
         if self.date_to < self.date_from:

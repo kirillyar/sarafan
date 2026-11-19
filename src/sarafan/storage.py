@@ -8,7 +8,7 @@ from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Self
+from typing import Literal, Self
 
 from pydantic import TypeAdapter
 
@@ -316,6 +316,43 @@ MIGRATIONS: tuple[str, ...] = (
     DROP TABLE published_sources;
     ALTER TABLE published_sources_v11 RENAME TO published_sources;
     """,
+    # Version 12: card deduplication (`sarafan dedup`). Per topic: the hash of
+    # the card set it was grouped from and of the requests (prompt version,
+    # model, portion size), so publishing can tell a current result from a
+    # stale one; the groups of cards the model found; per group the outcome
+    # of its merge request and the merged cards. Original cards are never
+    # changed, so deleting these rows undoes every merge. New tables only.
+    """
+    CREATE TABLE dedup_topics (
+        chat_id INTEGER NOT NULL,
+        topic TEXT NOT NULL,
+        prompt_version INTEGER NOT NULL,
+        cards_hash TEXT NOT NULL,
+        request_hash TEXT NOT NULL,
+        created INTEGER NOT NULL,
+        PRIMARY KEY (chat_id, topic)
+    );
+
+    CREATE TABLE dedup_groups (
+        chat_id INTEGER NOT NULL,
+        topic TEXT NOT NULL,
+        group_no INTEGER NOT NULL,
+        member_ids TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('pending', 'merged', 'kept', 'failed')),
+        reason TEXT NOT NULL,
+        PRIMARY KEY (chat_id, topic, group_no)
+    );
+
+    CREATE TABLE dedup_cards (
+        chat_id INTEGER NOT NULL,
+        topic TEXT NOT NULL,
+        group_no INTEGER NOT NULL,
+        position INTEGER NOT NULL,
+        card TEXT NOT NULL,
+        tokens INTEGER NOT NULL,
+        PRIMARY KEY (chat_id, topic, group_no, position)
+    );
+    """,
 )
 
 SCHEMA_VERSION = len(MIGRATIONS)
@@ -338,6 +375,34 @@ class CardCandidate:
     position: int
     card: Card
     tokens: int  # estimated tokens of the card's text
+
+
+DedupStatus = Literal["pending", "merged", "kept", "failed"]
+
+
+@dataclass(frozen=True)
+class DedupGroup:
+    """Cards of one topic the model grouped as the same question, and their merge."""
+
+    group_no: int
+    member_ids: list[int]  # anchor ids of the grouped cards
+    status: DedupStatus  # pending: no merge answer yet; kept: the model merged nothing
+    reason: str  # why a merge failed or kept the cards apart
+    cards: list[tuple[Card, int]]  # merged cards with their tokens in document form
+
+
+@dataclass(frozen=True)
+class DedupTopic:
+    topic: str
+    prompt_version: int
+    cards_hash: str  # of the topic's card set the groups were found in
+    request_hash: str  # of what shapes the requests besides the cards
+    groups: list[DedupGroup]
+
+    @property
+    def complete(self) -> bool:
+        """Every group has its merge answer (or failed)."""
+        return all(group.status != "pending" for group in self.groups)
 
 
 @dataclass(frozen=True)
@@ -916,3 +981,113 @@ class Store:
                 "DELETE FROM published_sources WHERE chat_id = ? AND source_id = ?",
                 (self.chat_id, source_id),
             )
+
+    # Deduplication
+
+    def save_dedup_topic(
+        self,
+        topic: str,
+        *,
+        prompt_version: int,
+        cards_hash: str,
+        request_hash: str,
+        groups: Iterable[list[int]],
+    ) -> None:
+        """Replace a topic's grouping; every group starts pending, earlier merges go."""
+        key = (self.chat_id, topic)
+        with self.transaction():
+            self._delete_dedup(topic)
+            self.conn.execute(
+                "INSERT INTO dedup_topics VALUES (?, ?, ?, ?, ?, ?)",
+                (*key, prompt_version, cards_hash, request_hash, int(time.time())),
+            )
+            self.conn.executemany(
+                "INSERT INTO dedup_groups VALUES (?, ?, ?, ?, 'pending', '')",
+                ((*key, group_no, json.dumps(members)) for group_no, members in enumerate(groups)),
+            )
+
+    def save_dedup_merge(
+        self,
+        topic: str,
+        group_no: int,
+        *,
+        status: DedupStatus,
+        reason: str = "",
+        cards: Iterable[tuple[Card, int]] = (),
+    ) -> None:
+        """Record the merge answer of one group: its merged cards with their tokens."""
+        key = (self.chat_id, topic, group_no)
+        with self.transaction():
+            updated = self.conn.execute(
+                "UPDATE dedup_groups SET status = ?, reason = ?"
+                " WHERE chat_id = ? AND topic = ? AND group_no = ?",
+                (status, reason, *key),
+            )
+            if updated.rowcount != 1:
+                raise ValueError(f"no dedup group {group_no} in topic {topic!r}")
+            self.conn.execute(
+                "DELETE FROM dedup_cards WHERE chat_id = ? AND topic = ? AND group_no = ?", key
+            )
+            self.conn.executemany(
+                "INSERT INTO dedup_cards VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    (*key, position, card.model_dump_json(), tokens)
+                    for position, (card, tokens) in enumerate(cards)
+                ),
+            )
+
+    def load_dedup(self) -> dict[str, DedupTopic]:
+        """Every topic's grouping and merges, by topic."""
+        merged: dict[tuple[str, int], list[tuple[Card, int]]] = {}
+        for topic, group_no, card, tokens in self.conn.execute(
+            "SELECT topic, group_no, card, tokens FROM dedup_cards WHERE chat_id = ?"
+            " ORDER BY topic, group_no, position",
+            (self.chat_id,),
+        ):
+            merged.setdefault((topic, group_no), []).append(
+                (Card.model_validate_json(card), tokens)
+            )
+        groups: dict[str, list[DedupGroup]] = {}
+        for topic, group_no, members, status, reason in self.conn.execute(
+            "SELECT topic, group_no, member_ids, status, reason FROM dedup_groups"
+            " WHERE chat_id = ? ORDER BY topic, group_no",
+            (self.chat_id,),
+        ):
+            groups.setdefault(topic, []).append(
+                DedupGroup(
+                    group_no,
+                    _int_list.validate_json(members),
+                    status,
+                    reason,
+                    merged.get((topic, group_no), []),
+                )
+            )
+        rows = self.conn.execute(
+            "SELECT topic, prompt_version, cards_hash, request_hash FROM dedup_topics"
+            " WHERE chat_id = ? ORDER BY topic",
+            (self.chat_id,),
+        )
+        return {r[0]: DedupTopic(r[0], r[1], r[2], r[3], groups.get(r[0], [])) for r in rows}
+
+    def delete_dedup(self, topics: Iterable[str] | None = None) -> int:
+        """Forget the dedup results of these topics (all when None); originals stay.
+
+        Returns how many topics had results.
+        """
+        with self.transaction():
+            if topics is None:
+                topics = [
+                    r[0]
+                    for r in self.conn.execute(
+                        "SELECT topic FROM dedup_topics WHERE chat_id = ?", (self.chat_id,)
+                    )
+                ]
+            return sum(self._delete_dedup(topic) for topic in topics)
+
+    def _delete_dedup(self, topic: str) -> int:
+        key = (self.chat_id, topic)
+        for table in ("dedup_cards", "dedup_groups"):
+            self.conn.execute(f"DELETE FROM {table} WHERE chat_id = ? AND topic = ?", key)
+        return self.conn.execute(
+            "DELETE FROM dedup_topics WHERE chat_id = ? AND topic = ?", key
+        ).rowcount

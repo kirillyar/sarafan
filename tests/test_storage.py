@@ -74,6 +74,9 @@ def test_fresh_database_is_migrated(store: Store) -> None:
         "windows",
         "unit_results",
         "card_candidates",
+        "dedup_topics",
+        "dedup_groups",
+        "dedup_cards",
     }
 
 
@@ -203,6 +206,9 @@ def test_card_id() -> None:
         {"kind": "fact"},
         {"confirmations": -1},
         {"message_ids": []},
+        {"merged_from": [11, 10]},  # must start with the anchor
+        {"merged_from": [10, 10]},
+        {"merged_from": [10, 12]},  # 12 is not among its messages
     ],
 )
 def test_invalid_card(overrides: dict[str, Any]) -> None:
@@ -345,3 +351,76 @@ def test_unit_results_and_candidates(store: Store) -> None:
     assert store.load_candidates("windows", 1) == []
     store.delete_unit_results("windows", 1, ["10-20"])
     assert list(store.load_unit_results("windows", 1)) == ["21-30"]
+
+
+def test_merged_card_round_trip() -> None:
+    card = _card(message_ids=[10, 11, 20, 21], merged_from=[10, 20])
+    assert Card.model_validate_json(card.model_dump_json()) == card
+    # Cards stored before merging existed read back as not merged.
+    data = _card().model_dump(mode="json")
+    del data["merged_from"]
+    assert Card.model_validate(data).merged_from == []
+
+
+def test_dedup_results(store: Store) -> None:
+    store.save_dedup_topic(
+        "Engine oil",
+        prompt_version=1,
+        cards_hash="c1",
+        request_hash="r1",
+        groups=[[10, 20], [30, 40, 50]],
+    )
+    merged = _card(message_ids=[10, 11, 20, 21], merged_from=[10, 20])
+    store.save_dedup_merge("Engine oil", 0, status="merged", cards=[(merged, 120)])
+    store.save_dedup_topic("Tyres", prompt_version=1, cards_hash="c2", request_hash="r1", groups=[])
+    loaded = store.load_dedup()
+    assert set(loaded) == {"Engine oil", "Tyres"}
+    oil = loaded["Engine oil"]
+    assert (oil.cards_hash, oil.request_hash, oil.complete) == ("c1", "r1", False)
+    assert [(g.member_ids, g.status, g.cards) for g in oil.groups] == [
+        ([10, 20], "merged", [(merged, 120)]),
+        ([30, 40, 50], "pending", []),
+    ]
+    store.save_dedup_merge("Engine oil", 1, status="failed", reason="no valid answer")
+    assert store.load_dedup()["Engine oil"].complete
+    assert loaded["Tyres"].complete  # no groups: nothing to merge
+
+    # Grouping a topic again forgets its earlier groups and merges.
+    store.save_dedup_topic(
+        "Engine oil", prompt_version=1, cards_hash="c3", request_hash="r1", groups=[[10, 30]]
+    )
+    again = store.load_dedup()["Engine oil"]
+    assert [(g.member_ids, g.status, g.cards) for g in again.groups] == [([10, 30], "pending", [])]
+    with pytest.raises(ValueError, match="no dedup group 5"):
+        store.save_dedup_merge("Engine oil", 5, status="kept")
+
+    assert store.delete_dedup(["Tyres", "Brakes"]) == 1
+    assert set(store.load_dedup()) == {"Engine oil"}
+    assert store.delete_dedup() == 1
+    assert store.load_dedup() == {}
+    assert store.conn.execute("SELECT count(*) FROM dedup_groups").fetchone() == (0,)
+
+
+def test_dedup_of_another_chat_is_not_seen(store: Store) -> None:
+    store.save_dedup_topic(
+        "Tyres", prompt_version=1, cards_hash="c", request_hash="r", groups=[[1, 2]]
+    )
+    other = Store(store.conn, CHAT_ID + 1)
+    assert other.load_dedup() == {}
+    assert other.delete_dedup() == 0
+    assert set(store.load_dedup()) == {"Tyres"}
+
+
+def test_version_11_rows_are_kept(tmp_path: Path) -> None:
+    path = tmp_path / "state.sqlite"
+    conn = sqlite3.connect(path)
+    conn.executescript("".join(MIGRATIONS[:11]) + "PRAGMA user_version = 11;")
+    conn.execute(
+        "INSERT INTO card_candidates VALUES (?, 'windows', '1-60', 2, 0, 10, ?, 99)",
+        (CHAT_ID, _card().model_dump_json(exclude={"merged_from"})),
+    )
+    conn.commit()
+    conn.close()
+    with Store.open(path, CHAT_ID) as s:
+        assert [c.card for c in s.load_candidates("windows", 2)] == [_card()]
+        assert s.load_dedup() == {}
