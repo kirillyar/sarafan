@@ -148,3 +148,16 @@ messages, is invalid and the request is repeated.
 Result: the prompt change did almost all of the work; the check caught the
 remaining 8 answers at the price of 8 extra requests. Volume did not go
 down: what deserves a card is a separate question, still open.
+
+## 2026-11-19. Windows for both chats; duplicates are a later stage
+
+Owner's review of the prompt v2 samples: cards from windows read much better
+than cards from episodes on both chats, including chat B where episodes had
+looked good. Episodes left half of chat B's units without any card (49%;
+24% on chat A), windows almost none.
+Decision: `unit = "windows"` for both chats. The volume (9.0 and 5.4 cards
+per window) is accepted and the card definition stays as it is.
+Known weakness: some cards repeat each other. Merging inside a window and
+across overlapping windows exists; the same question asked again elsewhere
+in the chat is not merged. A deduplication stage is planned after the full
+run, so that its effect on search can be measured rather than assumed.

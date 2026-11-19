@@ -111,11 +111,10 @@ itself. Episodes stay in the code as the measured baseline.
 
 ### 11. Card prompt and 1% sample
 
-- [ ] The unit the model reads is a setting in `sarafan.toml`:
+- [x] The unit the model reads is a setting in `sarafan.toml`:
   `unit = "windows"` (default) or `"episodes"`. Both are an ordered list of
-  messages with optional context and a content hash. The 1% sample is run
-  with both units on both real chats, and the choice per chat is made from
-  those numbers.
+  messages with optional context and a content hash. The 1% sample was run
+  with both units on both real chats; the owner chose windows for both.
 - [x] `sarafan cards`: the model gets one window and returns every card it
   finds in it, or an empty list with a short reason. Useful content is a
   question with a substantive answer, or a standalone experience report.
@@ -164,9 +163,11 @@ itself. Episodes stay in the code as the measured baseline.
 - [x] `cards --sample` also prints wrong-language cards per field, cards per
   window, and pairs of cards from one unit whose message sets overlap by
   Jaccard >= 0.5.
-- [ ] One window gave the same content as both `experience` and `qa`; volume
-  was 8.5 cards per window with no empty window. A tighter card definition
-  comes from the owner through the lead; wait for it.
+- [x] One window gave the same content as both `experience` and `qa`; volume
+  was 8.5 cards per window with no empty window. Owner's review of the
+  prompt v2 sample: the volume is fine as it is, the card definition stays.
+  Repeated cards are handled later by a separate stage (15. Card
+  deduplication).
 
 ### 12. Evals
 
@@ -263,8 +264,23 @@ Part B, after publishing:
 - [ ] MIT license file.
 - [ ] Optional, last: a short terminal recording of the demo.
 
+### 15. Card deduplication
+
+After the full run and the first private evals, so the effect is measured.
+
+- [ ] A stage after `cards` that finds cards saying the same thing (the same
+  question asked again months later, the same report told twice) and merges
+  each group into one card: confirmations and objections add up, the period
+  covers all of them, all source links are kept, a later contradicting
+  answer turns the card into `disputed`.
+- [ ] Candidates are grouped inside one topic first by a cheap similarity of
+  questions; the model decides whether a group is really one question and
+  writes the merged card. The originals stay in the database and the merge
+  is reversible.
+- [ ] Measured before and after on the private eval set (found answers) and
+  by the card count; recorded in `docs/decisions.md`.
+
 ## Out of scope for v1
 
 Telegram client API, own UI or search or vector store, media content,
-channels, automatic deduplication of cards in the database, automatic
-staleness marking.
+channels, automatic staleness marking.
