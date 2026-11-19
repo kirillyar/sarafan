@@ -251,7 +251,6 @@ Part B, after publishing:
 
 ### 14. Full run and README
 
-- [ ] Batch mode in the LLM layer (half price, result within a day).
 - [ ] Private evals (task 12, part B).
 - [ ] Both real chats in full: dry-run estimate, the owner confirms the
   projected cost and the budget limit, then the run, publishing, private
@@ -283,4 +282,5 @@ After the full run and the first private evals, so the effect is measured.
 ## Out of scope for v1
 
 Telegram client API, own UI or search or vector store, media content,
-channels, automatic staleness marking.
+channels, automatic staleness marking, batch mode of the LLM provider (a full
+chat costs about $10 and takes minutes with concurrent requests).
