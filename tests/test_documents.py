@@ -343,22 +343,59 @@ def test_authors_only_with_publish_authors() -> None:
 def test_people_line_gives_way_before_the_card_outgrows_a_chunk() -> None:
     config = _config(publish_authors=True)
     many = {i: Author(f"user{i}", f"Participant With A Long Name {i}") for i in range(10, 20)}
-    card = _card(10, answer="word " * 80, message_ids=list(range(10, 20)))
-    block = card_block(card, config, "Engine", many)
-    line = block.splitlines()[-1]
-    assert line.startswith("People: Participant With A Long Name 10 (asked, 10), ")
-    assert line.endswith(", Participant With A Long Name 13 (13), +6 more")
-    assert estimate_tokens(block) <= CARD_TOKEN_LIMIT
-    # A card already near the limit keeps only the asker.
-    long = _card(10, answer="word " * 100, message_ids=list(range(10, 20)))
-    line = card_block(long, config, "Engine", many).splitlines()[-1]
-    assert line == "People: Participant With A Long Name 10 (asked, 10), +9 more"
-    # A short card names everyone; a huge single name still stays (asker kept).
+    ids = list(range(10, 20))
+    plain_tokens = {
+        words: estimate_tokens(
+            card_block(_card(10, answer="word " * words, message_ids=ids), config, "Engine")
+        )
+        for words in range(60, 130)
+    }
+    # Cards from comfortably under the limit to just under it and over it.
+    for words, tokens in plain_tokens.items():
+        card = _card(10, answer="word " * words, message_ids=ids)
+        block = card_block(card, config, "Engine", many)
+        if tokens <= CARD_TOKEN_LIMIT:
+            assert estimate_tokens(block) <= CARD_TOKEN_LIMIT, words  # never crosses
+        else:
+            assert block.splitlines()[-1].startswith("People: "), words  # already over: kept
+    # Just under the limit: the line shrinks to the asker, then goes.
+    shrinking = [
+        card_block(_card(10, answer="word " * w, message_ids=ids), config, "Engine", many)
+        for w in sorted(plain_tokens, key=plain_tokens.__getitem__)
+        if plain_tokens[w] <= CARD_TOKEN_LIMIT
+    ]
+    last_lines = [block.splitlines()[-1] for block in shrinking]
+    assert last_lines[0].startswith("People: Participant With A Long Name 10 (asked, 10), ")
+    assert "People: Participant With A Long Name 10 (asked, 10), +9 more" in last_lines
+    assert last_lines[-1].startswith("Sources: ")  # not even the asker fits
+    # A short card names everyone.
     short = card_block(_card(10, message_ids=[10, 11]), config, "Engine", many)
     assert short.endswith("(asked, 10), Participant With A Long Name 11 (11)")
+
+
+def test_authors_never_add_a_card_over_the_limit() -> None:
+    cards: list[Card] = []
+    many: dict[int, Author] = {}
+    for n in range(40):  # answers from short to over the limit
+        anchor = 1000 * (n + 1)
+        ids = list(range(anchor, anchor + 10))
+        cards.append(_card(anchor, answer="word " * (40 + 3 * n), message_ids=ids))
+        many |= {i: Author(f"user{i}", f"Participant With A Long Name {i}") for i in ids}
+    plain = build_documents(cards, _config(topic_max_cards=1000), generated_at=GENERATED)
+    named = build_documents(
+        cards,
+        _config(topic_max_cards=1000, publish_authors=True),
+        generated_at=GENERATED,
+        authors=many,
+    )
+    assert plain.over_limit > 0
+    assert named.over_limit == plain.over_limit
+    assert named.people_trimmed > 0
     huge = {10: Author("user1", "Name " * 400)}
-    built = build_documents([_card(10), _card(20)], config, generated_at=GENERATED, authors=huge)
-    assert built.over_limit == 1
+    built = build_documents(
+        [_card(10), _card(20)], _config(publish_authors=True), generated_at=GENERATED, authors=huge
+    )
+    assert (built.over_limit, built.people_trimmed) == (0, 1)  # left out, not split
 
 
 def test_people_line_without_the_anchor_author_marks_nobody() -> None:

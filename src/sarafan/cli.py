@@ -693,6 +693,11 @@ def _documents(store: Store, workspace: Workspace, *, partial: bool) -> Document
     typer.echo(
         f"documents: {len(built.documents)} from {sum(d.cards for d in built.documents)} cards"
         + (f", {built.over_limit} cards over {CARD_TOKEN_LIMIT} tokens" if built.over_limit else "")
+        + (
+            f", {built.people_trimmed} People lines shortened to keep cards in one chunk"
+            if built.people_trimmed
+            else ""
+        )
     )
     return built
 

@@ -374,7 +374,9 @@ missing; several chats may share one).
   messages it relies on, each with the number of their first message in the
   card (linked in the Sources line), the one who asked (or reported) first:
   `People: Jane Doe (asked, 1830), John Roe (1834)`. When the line would
-  take a card over one search chunk, the last names give way to `+N more`.
+  take a card over one search chunk, the last names give way to `+N more`,
+  and when not even the asker fits it is left out; `publish` reports how
+  many lines were shortened. A card over the limit without the line keeps it.
   The names come from the local database at publish time; the model never
   sees them and nothing is extracted again. The export has display names
   only, no usernames.

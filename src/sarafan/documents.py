@@ -76,6 +76,8 @@ class Documents:
     documents: list[Document] = field(default_factory=list)
     named: int = 0  # cards left out because they name a participant
     over_limit: int = 0  # cards above CARD_TOKEN_LIMIT, published anyway
+    # Cards whose People line left people out (or was left out) to stay one chunk.
+    people_trimmed: int = 0
     # Ids of cards whose text mentions a known participant: left out unless
     # `publish_mentions` is set in sarafan.toml.
     mentioning: list[str] = field(default_factory=list)
@@ -152,9 +154,10 @@ def build_documents(
                     f"and {topic!r}); rename the Misc title or a topic in sarafan.toml"
                 )
             seen[key.casefold()] = topic
-            document, over = _document(key, topic, part, config, generated_at, people)
+            document, over, trimmed = _document(key, topic, part, config, generated_at, people)
             result.documents.append(document)
             result.over_limit += over
+            result.people_trimmed += trimmed
     return result
 
 
@@ -178,10 +181,11 @@ def _document(  # noqa: PLR0913, PLR0917 - one document and what it is built fro
     config: ChatConfig,
     generated_at: dt.datetime,
     authors: Mapping[int, Author] | None,
-) -> tuple[Document, int]:
+) -> tuple[Document, int, int]:
     chat = config.chat.name
     title = f"{chat} — {key}"
-    blocks = [card_block(card, config, topic, authors) for card in order_cards(cards)]
+    built = [_card_block(card, config, topic, authors) for card in order_cards(cards)]
+    blocks = [block for block, _ in built]
     period = (
         f"{min(c.date_from for c in cards).isoformat()} — "
         f"{max(c.date_to for c in cards).isoformat()}"
@@ -204,7 +208,7 @@ def _document(  # noqa: PLR0913, PLR0917 - one document and what it is built fro
         cards=len(cards),
     )
     over = sum(estimate_tokens(block) > CARD_TOKEN_LIMIT for block in blocks)
-    return document, over
+    return document, over, sum(trimmed for _, trimmed in built)
 
 
 def _yaml_string(value: str) -> str:
@@ -221,6 +225,13 @@ def card_block(
     own topic when it has one. With `authors`, a last line names the people
     whose messages the card relies on.
     """
+    return _card_block(card, config, topic, authors)[0]
+
+
+def _card_block(
+    card: Card, config: ChatConfig, topic: str, authors: Mapping[int, Author] | None
+) -> tuple[str, bool]:
+    """The block, and whether its People line had to leave people out."""
     label = card.topic if card.topic not in {OTHER_TOPIC, topic} else topic
     lines = [
         f"## {_one_line(card.question)}",
@@ -243,24 +254,31 @@ def card_block(
         f"objections: {card.objections}. {period}.",
         f"Sources: {links}",
     ]
-    if authors is not None:
-        room = CARD_TOKEN_LIMIT - estimate_tokens("\n".join(lines)) - 1
-        lines.append(people_line(card, authors, room))
-    return "\n".join(lines)
+    block = "\n".join(lines)
+    if authors is None:
+        return block, False
+    options = people_lines(card, authors)
+    if estimate_tokens(block) > CARD_TOKEN_LIMIT:
+        # Over one chunk without it already: the line changes nothing there.
+        return f"{block}\n{options[0]}", False
+    for line in options:
+        # The same estimate that counts cards over the limit.
+        if estimate_tokens(f"{block}\n{line}") <= CARD_TOKEN_LIMIT:
+            return f"{block}\n{line}", line is not options[0]
+    return block, True  # not even the asker fits: no line rather than two chunks
 
 
-def people_line(card: Card, authors: Mapping[int, Author], room: int | None = None) -> str:
-    """`People: ` and each person once, with the number of their first message.
+def people_lines(card: Card, authors: Mapping[int, Author]) -> list[str]:
+    """The People line, full first, then shorter and shorter.
 
-    The number points into the card's Sources line, which already links
-    every message: a link per person would cost a card about as much again
-    as the Sources line and push long cards over one search chunk.
+    Each person once, with the number of their first message in the card;
+    the number points into the Sources line, which already links every
+    message (a link per person would cost a card about as much again).
     The author of the anchor (who asked, or reported) comes first and is
     marked as such; the others follow in the order of their first message.
     Every stored message has an author; were the anchor's missing, the line
-    would start with the next person, unmarked. When the line needs more
-    than `room` tokens, the last people give way to "+N more", down to the
-    first person, so the line does not push a card over one search chunk.
+    would start with the next person, unmarked. The shorter lines leave the
+    last people out as "+N more", down to the first person alone.
     """
     first: dict[str, tuple[int, Author]] = {}
     for message_id in [card.anchor_id, *card.message_ids]:
@@ -273,14 +291,12 @@ def people_line(card: Card, authors: Mapping[int, Author], room: int | None = No
         role = f"{_ROLE[card.kind]}, " if message_id == card.anchor_id else ""
         people.append(f"{name} ({role}{message_id})")
     if not people:
-        return "People: unknown"
-    shown = len(people)
-    while True:
+        return ["People: unknown"]
+    lines = []
+    for shown in range(len(people), 0, -1):
         rest = len(people) - shown
-        line = "People: " + ", ".join(people[:shown]) + (f", +{rest} more" if rest else "")
-        if room is None or shown == 1 or estimate_tokens(line) <= room:
-            return line
-        shown -= 1
+        lines.append("People: " + ", ".join(people[:shown]) + (f", +{rest} more" if rest else ""))
+    return lines
 
 
 def _sentence(text: str) -> str:
