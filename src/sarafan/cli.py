@@ -495,6 +495,14 @@ def publish(
         float,
         typer.Option(help="Seconds to wait for one document to be embedded.", min=1),
     ] = DEFAULT_TIMEOUT,
+    partial: Annotated[
+        bool,
+        typer.Option(
+            "--partial",
+            help="Publish although some units have no current cards (documents shrink and "
+            "sources of topics left empty are deleted).",
+        ),
+    ] = False,
 ) -> None:
     """Build per-topic documents and publish them to open-notebook (or to files).
 
@@ -506,7 +514,7 @@ def publish(
     config = workspace.config
     try:
         with workspace.open_store() as store, contextlib.ExitStack() as stack:
-            built = _documents(store, workspace)
+            built = _documents(store, workspace, partial=partial)
             publisher: Publisher
             if to_dir is not None:
                 publisher = FilePublisher(to_dir)
@@ -553,14 +561,24 @@ def _current_cards(store: Store, config: ChatConfig) -> tuple[list[Card], int, i
     return cards, len(units), len(current), failed
 
 
-def _documents(store: Store, workspace: Workspace) -> Documents:
+def _documents(store: Store, workspace: Workspace, *, partial: bool) -> Documents:
     """The documents of the current cards, with warnings about what is left out."""
     config = workspace.config
     cards, units, current, failed = _current_cards(store, config)
-    if current < units or failed:
+    if current < units:
+        missing = f"{units - current} of {units} {config.unit} have no current cards"
+        if not partial:
+            # Publishing a subset would shrink every document and delete
+            # the sources of topics that end up empty.
+            raise SarafanError(
+                f"{missing} (changed topics, model or messages since `sarafan cards`); "
+                "run `sarafan cards` first, or pass --partial to publish what there is"
+            )
+        typer.echo(f"warning: {missing}; publishing the rest (--partial)", err=True)
+    if failed:
         typer.echo(
-            f"warning: {units - current} of {units} {config.unit} have no "
-            f"current cards and {failed} failed; run `sarafan cards` to include them",
+            f"warning: {failed} {config.unit} failed in `sarafan cards`; run it again to "
+            "include them",
             err=True,
         )
     built = build_documents(

@@ -405,9 +405,15 @@ def test_publish_command_errors(
     config.write_text(
         config.read_text("utf-8").replace("topics = [", 'topics = [\n    "New topic",'), "utf-8"
     )
-    result = CliRunner().invoke(app, ["publish", str(export), "--to-dir", str(tmp_path / "d")])
+    to_dir = ["--to-dir", str(tmp_path / "d")]
+    result = CliRunner().invoke(app, ["publish", str(export), *to_dir])
     assert result.exit_code == 1
-    assert "have no current cards" in result.output
+    assert "error: 27 of 27 windows have no current cards" in result.output
+    assert "pass --partial" in result.output
+    assert not (tmp_path / "d").exists()
+    result = CliRunner().invoke(app, ["publish", str(export), *to_dir, "--partial"])
+    assert result.exit_code == 1
+    assert "warning: 27 of 27 windows have no current cards; publishing the rest" in (result.output)
     assert "error: no cards to publish; run `sarafan cards` first" in result.output
 
 
@@ -512,3 +518,16 @@ def test_publish_and_stats_list_cards_mentioning_a_participant(
     stats = CliRunner().invoke(app, ["stats", str(export)])
     assert "  current cards: 73, mentioning a participant: " in stats.output
     assert "mentioning a participant: 0" not in stats.output
+
+
+def test_publish_command_warns_about_failed_units(synthetic: Path, tmp_path: Path) -> None:
+    export = _copy_chat(synthetic, tmp_path)
+    with Store.open(export.parent / ".sarafan" / "state.sqlite", 1000000001) as store:
+        store.conn.execute(
+            "UPDATE unit_results SET status = 'failed' WHERE unit_id = "
+            "(SELECT min(unit_id) FROM unit_results)"
+        )
+        store.conn.commit()
+    result = CliRunner().invoke(app, ["publish", str(export), "--to-dir", str(tmp_path / "d")])
+    assert result.exit_code == 0, result.output
+    assert "warning: 1 windows failed in `sarafan cards`" in result.output

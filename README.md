@@ -251,8 +251,10 @@ uv run sarafan publish path/to/chat/result.json --to-dir docs/   # to files inst
   `OPEN_NOTEBOOK_URL` says otherwise; a password goes in
   `OPEN_NOTEBOOK_PASSWORD`. Publishing stops if open-notebook has no
   embedding model and warns if it has no chat model.
-- Cards of windows not extracted with the current topics and model are left
-  out with a warning: run `cards` first.
+- `publish` refuses to run while some windows have no cards for the current
+  topics, model and messages (run `cards` first): publishing a subset would
+  shrink the documents and delete topics left empty. `--partial` publishes
+  anyway. Windows whose extraction failed are only a warning.
 - Cards whose text mentions a known participant (a username, with or
   without `@`, or a display name of two or more words) are published but
   listed by id in a warning, to check by hand; `stats` shows their count.
