@@ -764,6 +764,25 @@ def test_a_card_in_the_window_script_passes_in_a_two_language_chat() -> None:
         UnitAnswer.model_validate(answer(greek), context=context)
     assert caught.value.errors()[0]["type"] == "card_language"
     assert foreign_script(greek, "LATIN", "CYRILLIC") == "GREEK"
+    # With a language set, only the chat's script passes.
+    strict = card_request(_config().model_copy(update={"language": "English"}), rendered)
+    assert strict.context == {"script": "LATIN", "window_script": None}
+    with pytest.raises(ValidationError) as caught:
+        UnitAnswer.model_validate(answer(RUSSIAN), context=strict.context)
+    assert caught.value.errors()[0]["type"] == "card_language"
+    UnitAnswer.model_validate(answer(ENGLISH), context=strict.context)
+    # The report counts against the chat's script either way.
+    run = CardsRun(units=1, selected=1)
+    cards = to_cards(
+        UnitAnswer(cards=[draft(anchor=1, messages=[1, 2], answer=RUSSIAN)], reason=""),
+        rendered,
+        messages,
+        _config(),
+        Rejections(),
+    )
+    unit = ReadUnit("windows", "6-7", (6, 7), (), "h")
+    _tally(run, unit, rendered, [(card, 50) for card in cards], "")
+    assert run.wrong_language == {"answer": 1}
     assert foreign_script(RUSSIAN, None, None) is None
 
 

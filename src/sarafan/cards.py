@@ -279,7 +279,12 @@ def card_request(config: ChatConfig, rendered: RenderedUnit) -> Request:
         schema=UnitAnswer.model_json_schema(),
         schema_name="cards",
         max_output_tokens=OUTPUT_TOKENS,
-        context={"script": rendered.script, "window_script": rendered.window_script},
+        # With a language set, the owner said what cards are written in: only
+        # the chat's script passes. Without it, the window's own passes too.
+        context={
+            "script": rendered.script,
+            "window_script": None if config.language else rendered.window_script,
+        },
     )
 
 
@@ -414,8 +419,9 @@ class CardsRun:
     failed: int = 0
     candidates: int = 0
     over_limit: int = 0  # candidate cards above CARD_TOKEN_LIMIT
-    # Text fields mostly in another script than their unit (the check sends
-    # these back, so only fields that slipped through by length remain).
+    # Text fields mostly in another script than the chat's: always counted
+    # against the chat, so drift the check lets through in a window of its
+    # own script (no `language` set) stays visible.
     wrong_language: Counter[str] = field(default_factory=Counter)
     overlapping: int = 0  # pairs of cards of one unit relying on mostly the same messages
     rejections: Rejections = field(default_factory=Rejections)  # this run only
@@ -575,7 +581,7 @@ def _tally(
         name
         for card in cards
         for name in TEXT_FIELDS
-        if foreign_script(getattr(card, name), script, rendered.window_script) is not None
+        if foreign_script(getattr(card, name), script) is not None
     )
     run.overlapping += sum(
         overlap(a.message_ids, b.message_ids) >= OVERLAP_SHARE

@@ -174,7 +174,8 @@ itself. Episodes stay in the code as the measured baseline.
   codes cannot make a card in the chat's language invalid. Windows whose
   own script differed from the chat's are sent again once. A field mostly
   in the window's own script passes too (chats in two languages); only a
-  third script fails.
+  third script fails. An optional `language` setting names the language in
+  the prompt and makes the check strict against the chat's script.
 
 ### 12. Evals
 
