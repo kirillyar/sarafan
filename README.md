@@ -247,6 +247,9 @@ uv run sarafan publish path/to/chat/result.json --to-dir docs/   # to files inst
   documents that no longer exist are deleted. `sarafan` deletes only sources
   it created itself (their ids are kept in `.sarafan/`), never anything else
   in the notebook.
+- With `--to-dir`, several chats can share one folder: each keeps its own
+  manifest (`.sarafan-documents-<chat id>.json`), and `sarafan` never
+  overwrites or deletes a file it did not write for that chat.
 - open-notebook is at `http://localhost:5055` unless `--url` or
   `OPEN_NOTEBOOK_URL` says otherwise; a password goes in
   `OPEN_NOTEBOOK_PASSWORD`. Publishing stops if open-notebook has no

@@ -25,7 +25,7 @@ from sarafan.storage import Store
 
 DEFAULT_TIMEOUT = 900.0  # seconds to wait for one source to be embedded
 POLL_SECONDS = 2.0
-MANIFEST_FILE = ".sarafan-documents.json"
+MANIFEST_FILE = ".sarafan-documents-{chat_id}.json"  # one per chat
 CHECK_DOCUMENT = """# Sarafan check
 
 ## Which engine oil do owners use in winter?
@@ -58,21 +58,37 @@ class Publisher(Protocol):
 class FilePublisher:
     """Documents as `<title>.md` files in one directory.
 
-    The directory keeps a manifest of the files written and their content
-    hashes; a later run rewrites only changed documents and deletes only
-    files the manifest lists.
+    Each chat keeps its own manifest in the directory, listing the files it
+    wrote and their content hashes, so several chats can share a directory.
+    A later run rewrites only changed documents and deletes only files its
+    own manifest lists; it never overwrites a file it did not write.
     """
 
-    def __init__(self, directory: Path) -> None:
+    def __init__(self, directory: Path, chat_id: int) -> None:
         self.directory = directory
+        self.chat_id = chat_id
+
+    @property
+    def manifest_path(self) -> Path:
+        return self.directory / MANIFEST_FILE.format(chat_id=self.chat_id)
 
     def publish(self, documents: Sequence[Document]) -> PublishReport:
         report = PublishReport()
-        manifest_path = self.directory / MANIFEST_FILE
+        manifest_path = self.manifest_path
         try:
             self.directory.mkdir(parents=True, exist_ok=True)
             written = self._manifest(manifest_path)
             names = _file_names(documents)
+            foreign = sorted(
+                name
+                for name in names.values()
+                if name not in written and (self.directory / name).exists()
+            )
+            if foreign:
+                raise SarafanError(
+                    f"{self.directory} already has files sarafan did not write for this chat: "
+                    f"{', '.join(foreign)}; move them or choose another folder"
+                )
             current: dict[str, str] = {}
             for document in documents:
                 name = names[document.key]

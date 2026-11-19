@@ -517,7 +517,7 @@ def publish(
             built = _documents(store, workspace, partial=partial)
             publisher: Publisher
             if to_dir is not None:
-                publisher = FilePublisher(to_dir)
+                publisher = FilePublisher(to_dir, config.chat.id)
             else:
                 password = os.environ.get("OPEN_NOTEBOOK_PASSWORD") or None
                 client = stack.enter_context(OpenNotebookClient(url, password=password))

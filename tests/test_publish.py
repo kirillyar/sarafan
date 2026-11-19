@@ -29,6 +29,7 @@ from tests.opennotebook_fake import URL, FakeOpenNotebook, serve
 
 CHAT_ID = 1234
 NOTEBOOK = "Cars"
+MANIFEST = MANIFEST_FILE.format(chat_id=CHAT_ID)
 
 
 def _doc(key: str, text: str = "5W-30") -> Document:
@@ -49,7 +50,7 @@ def _doc(key: str, text: str = "5W-30") -> Document:
 
 def test_file_publisher(tmp_path: Path) -> None:
     out = tmp_path / "docs"
-    publisher = FilePublisher(out)
+    publisher = FilePublisher(out, CHAT_ID)
     first = publisher.publish([_doc("Engine"), _doc("Tyres / wheels")])
     assert first.created == ["Example Club — Engine", "Example Club — Tyres / wheels"]
     engine = out / "Example Club — Engine.md"
@@ -67,7 +68,7 @@ def test_file_publisher(tmp_path: Path) -> None:
     assert "0W-30" in engine.read_text("utf-8")
     assert not (out / "Example Club — Tyres _ wheels.md").exists()
     assert (out / "notes.md").exists()  # not in the manifest, never touched
-    manifest = json.loads((out / MANIFEST_FILE).read_text("utf-8"))
+    manifest = json.loads((out / MANIFEST).read_text("utf-8"))
     assert manifest == {"Example Club — Engine.md": "hash of Engine 0W-30"}
 
 
@@ -77,28 +78,57 @@ def test_file_publisher_ignores_paths_in_a_tampered_manifest(tmp_path: Path) -> 
     outside = tmp_path / "keep.md"
     outside.write_text("x", "utf-8")
     (out / "keep.txt").write_text("x", "utf-8")
-    (out / MANIFEST_FILE).write_text(
-        json.dumps({"../keep.md": "h", "keep.txt": "h"}), encoding="utf-8"
-    )
-    FilePublisher(out).publish([_doc("Engine")])
+    (out / MANIFEST).write_text(json.dumps({"../keep.md": "h", "keep.txt": "h"}), encoding="utf-8")
+    FilePublisher(out, CHAT_ID).publish([_doc("Engine")])
     assert outside.exists()
     assert (out / "keep.txt").exists()
+
+
+def test_chats_share_a_folder_without_touching_each_others_files(tmp_path: Path) -> None:
+    out = tmp_path / "docs"
+    FilePublisher(out, CHAT_ID).publish([_doc("Engine")])
+    other = Document(
+        key="Engine",
+        title="Other Club — Engine",
+        topic="Engine",
+        content="# Other Club — Engine\n",
+        content_hash="h",
+        cards=1,
+    )
+    report = FilePublisher(out, 5678).publish([other])
+    assert (report.created, report.removed) == (["Other Club — Engine"], 0)
+    assert (out / "Example Club — Engine.md").exists()
+    assert (out / "Other Club — Engine.md").exists()
+    assert FilePublisher(out, CHAT_ID).publish([_doc("Engine")]).unchanged == [
+        "Example Club — Engine"
+    ]
+
+
+def test_file_publisher_never_overwrites_a_file_it_did_not_write(tmp_path: Path) -> None:
+    out = tmp_path / "docs"
+    out.mkdir()
+    mine = out / "Example Club — Engine.md"
+    mine.write_text("the owner's notes", "utf-8")
+    with pytest.raises(SarafanError, match="files sarafan did not write"):
+        FilePublisher(out, CHAT_ID).publish([_doc("Tyres"), _doc("Engine")])
+    assert mine.read_text("utf-8") == "the owner's notes"
+    assert not (out / "Example Club — Tyres.md").exists()
 
 
 def test_file_publisher_errors(tmp_path: Path) -> None:
     (tmp_path / "file").write_text("x", "utf-8")
     with pytest.raises(SarafanError, match="cannot write documents"):
-        FilePublisher(tmp_path / "file").publish([_doc("Engine")])
+        FilePublisher(tmp_path / "file", CHAT_ID).publish([_doc("Engine")])
     out = tmp_path / "docs"
     out.mkdir()
-    (out / MANIFEST_FILE).write_text("[1, 2]", "utf-8")
+    (out / MANIFEST).write_text("[1, 2]", "utf-8")
     with pytest.raises(SarafanError, match="not a sarafan manifest"):
-        FilePublisher(out).publish([_doc("Engine")])
-    (out / MANIFEST_FILE).write_text("{", "utf-8")
+        FilePublisher(out, CHAT_ID).publish([_doc("Engine")])
+    (out / MANIFEST).write_text("{", "utf-8")
     with pytest.raises(SarafanError, match="not a sarafan manifest"):
-        FilePublisher(out).publish([_doc("Engine")])
+        FilePublisher(out, CHAT_ID).publish([_doc("Engine")])
     with pytest.raises(SarafanError, match="the same file"):
-        FilePublisher(tmp_path / "other").publish([_doc("A:B"), _doc("A/B")])
+        FilePublisher(tmp_path / "other", CHAT_ID).publish([_doc("A:B"), _doc("A/B")])
 
 
 # open-notebook

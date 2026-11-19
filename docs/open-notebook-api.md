@@ -357,5 +357,9 @@ Request: `{"question": ..., "strategy_model": "model:...",
   `embedded_chunks > 0`. All with a timeout.
 - Republishing a topic is create, wait, then delete the old source; store
   the new source id as soon as it exists.
+- If the create call itself is cut off (timeout, dropped connection) after
+  the server stored the source, the client never learns its id: such a
+  source stays in the notebook and in text search until deleted by hand.
+  **unverified**, inferred from the API having no idempotency key.
 - Errors come as `{"detail": "..."}` with 400/404/500; request validation
   errors are FastAPI 422 with `detail` as a list.
