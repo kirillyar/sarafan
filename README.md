@@ -280,9 +280,11 @@ suggested one). The model may only use what the messages say, never names
 participants and writes in the chat's language; an answer breaking these
 rules (a card field of 20 letters or more mostly in another script than
 the whole chat, a pseudonym in the text, an invalid schema) is sent back
-once or twice with the error. The chat's script is counted over all its
-kept messages, so a window full of Latin model names and part numbers still
-gets cards in the chat's language. It never writes
+once or twice with the error. A field passes when it is mostly in the
+script of the whole chat (counted over all its kept messages) or of its own
+window: a window full of Latin model names in a Cyrillic chat still gets
+Cyrillic cards, a chat in two languages keeps cards in both, and only a
+third script is sent back. It never writes
 dates or links: it names the messages it relies on, and Sarafan fills dates
 and source links from them.
 

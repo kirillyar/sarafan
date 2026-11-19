@@ -4,7 +4,7 @@ assembly, windows, and the cards a run extracted."""
 from collections import Counter
 from dataclasses import dataclass
 
-from sarafan.cards import TEXT_FIELDS, chat_script, foreign_script
+from sarafan.cards import TEXT_FIELDS, chat_script, foreign_script, unit_script
 from sarafan.models import Card, Episode, StoredMessage, Window
 from sarafan.storage import CardCandidate
 from sarafan.synth.generator import GroundTruth, PlantedFact
@@ -173,7 +173,9 @@ def card_quality(  # noqa: PLR0913 - one run's outputs and what they are judged 
             extra += 1
         else:
             first[fact.fact_id] = card
-        wrong.update(n for n in TEXT_FIELDS if foreign_script(getattr(card, n), script))
+        unit = by_unit.get(candidate.unit_id)
+        own = unit_script(unit, messages) if unit is not None else None
+        wrong.update(n for n in TEXT_FIELDS if foreign_script(getattr(card, n), script, own))
 
     per_unit: dict[str, list[CardCandidate]] = {}
     for candidate in candidates:

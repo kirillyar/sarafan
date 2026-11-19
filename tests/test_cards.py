@@ -739,3 +739,29 @@ def test_chat_script_counts_the_kept_messages_of_the_whole_chat() -> None:
     russian_card = "\u0441\u0432\u0435\u0447\u0438 " * 6 + "Bosch FR7DCX"
     assert foreign_script(russian_card, rendered.script) is None
     assert foreign_script(russian_card, dominant_script(codes[5].text)) == "CYRILLIC"
+
+
+def test_a_card_in_the_window_script_passes_in_a_two_language_chat() -> None:
+    # A Latin-majority chat with a Cyrillic window: Cyrillic cards are fine there,
+    # and so are Latin ones; a third script is not.
+    english = {i: msg(i, ENGLISH) for i in range(1, 6)}
+    russian = {i: msg(i, RUSSIAN) for i in range(6, 8)}
+    messages = english | russian
+    script = chat_script(messages.values())
+    assert script == "LATIN"
+    rendered = render_unit(ReadUnit("windows", "6-7", (6, 7), (), "h"), messages, script)
+    assert rendered.window_script == "CYRILLIC"
+    context = card_request(_config(), rendered).context
+    greek = "\u03bb\u03ac\u03b4\u03b9 \u03ba\u03b9\u03bd\u03b7\u03c4\u03ae\u03c1\u03b1 " * 3
+
+    def answer(text: str) -> dict[str, object]:
+        card = draft(anchor=1, messages=[1, 2], answer=text).model_dump()
+        return {"cards": [card], "reason": ""}
+
+    UnitAnswer.model_validate(answer(RUSSIAN), context=context)
+    UnitAnswer.model_validate(answer(ENGLISH), context=context)
+    with pytest.raises(ValidationError) as caught:
+        UnitAnswer.model_validate(answer(greek), context=context)
+    assert caught.value.errors()[0]["type"] == "card_language"
+    assert foreign_script(greek, "LATIN", "CYRILLIC") == "GREEK"
+    assert foreign_script(RUSSIAN, None, None) is None

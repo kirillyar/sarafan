@@ -73,10 +73,12 @@ class CardDraft(BaseModel):
     def _check(self, info: ValidationInfo) -> Self:
         """Text rules; the error types are logged as the kinds of invalid answers.
 
-        The language check needs the unit's script in the validation context
-        and is skipped without it (e.g. when a cached answer is read back).
+        The language check needs the chat's script (and the unit's) in the
+        validation context and is skipped without it (e.g. when a cached
+        answer is read back). A field mostly in either script passes.
         """
-        script = (info.context or {}).get("script")
+        context = info.context or {}
+        script, window_script = context.get("script"), context.get("window_script")
         for name in TEXT_FIELDS:
             if _PSEUDONYM.search(getattr(self, name)):
                 raise PydanticCustomError(
@@ -96,7 +98,11 @@ class CardDraft(BaseModel):
             )
         if isinstance(script, str):
             for name in TEXT_FIELDS:
-                other = foreign_script(getattr(self, name), script)
+                other = foreign_script(
+                    getattr(self, name),
+                    script,
+                    window_script if isinstance(window_script, str) else None,
+                )
                 if other is not None:
                     raise PydanticCustomError(
                         "card_language",
@@ -123,6 +129,7 @@ class RenderedUnit:
     numbers: dict[int, int]  # message number in the prompt -> message id
     window_numbers: frozenset[int]  # numbers of unit messages (not context)
     script: str | None  # dominant script of the whole chat: the language cards are in
+    window_script: str | None  # of the unit's own message texts; cards may be in it too
 
 
 def render_unit(
@@ -131,7 +138,9 @@ def render_unit(
     """Messages and context in id order, numbered from 1, with reply arrows.
 
     `script` is the chat's (`chat_script`), not the unit's: a window full of
-    Latin model names and codes is still a window of a Cyrillic chat.
+    Latin model names and codes is still a window of a Cyrillic chat. Cards
+    in the unit's own script pass the language check too, for chats in two
+    languages.
     """
     ids = sorted({*unit.message_ids, *unit.context_ids})
     number_of = {message_id: n for n, message_id in enumerate(ids, start=1)}
@@ -152,7 +161,14 @@ def render_unit(
         numbers={n: message_id for message_id, n in number_of.items()},
         window_numbers=frozenset(number_of[i] for i in unit.message_ids),
         script=script,
+        window_script=unit_script(unit, messages),
     )
+
+
+def unit_script(unit: ReadUnit, messages: dict[int, StoredMessage]) -> str | None:
+    """The dominant script of the unit's message texts (context included)."""
+    ids = sorted({*unit.message_ids, *unit.context_ids})
+    return dominant_script(" ".join(messages[i].text for i in ids))
 
 
 def chat_script(messages: Iterable[StoredMessage]) -> str | None:
@@ -222,16 +238,17 @@ def dominant_script(text: str) -> str | None:
     return counts.most_common(1)[0][0] if counts else None
 
 
-def foreign_script(text: str, script: str | None) -> str | None:
-    """The script of `text` when more than half its letters are not in `script`.
+def foreign_script(text: str, *allowed: str | None) -> str | None:
+    """The script of `text` when more than half its letters are in none of `allowed`.
 
     None when the text is short (fewer than LANGUAGE_MIN_LETTERS letters),
-    mostly in `script`, or when `script` is unknown.
+    mostly in the allowed scripts, or when no script is known.
     """
     scripts = _scripts(text)
-    if script is None or len(scripts) < LANGUAGE_MIN_LETTERS:
+    known = {s for s in allowed if s is not None}
+    if not known or len(scripts) < LANGUAGE_MIN_LETTERS:
         return None
-    counts = Counter(s for s in scripts if s != script)
+    counts = Counter(s for s in scripts if s not in known)
     if sum(counts.values()) * 2 <= len(scripts):
         return None
     return counts.most_common(1)[0][0]
@@ -257,7 +274,7 @@ def card_request(config: ChatConfig, rendered: RenderedUnit) -> Request:
         schema=UnitAnswer.model_json_schema(),
         schema_name="cards",
         max_output_tokens=OUTPUT_TOKENS,
-        context={"script": rendered.script},
+        context={"script": rendered.script, "window_script": rendered.window_script},
     )
 
 
@@ -267,7 +284,9 @@ def request_hash(client: LLMClient, config: ChatConfig) -> str:
     Instructions (with the topic list and chat description), schema, model
     and provider options: a stored result is reused only while this matches.
     """
-    template = replace(card_request(config, RenderedUnit("", {}, frozenset(), None)), turns=())
+    template = replace(
+        card_request(config, RenderedUnit("", {}, frozenset(), None, None)), turns=()
+    )
     key = client.full_key(template, client.key("", ""))
     return hashlib.sha256(f"{key.model}\n{key.request_hash}".encode()).hexdigest()
 
@@ -551,7 +570,7 @@ def _tally(
         name
         for card in cards
         for name in TEXT_FIELDS
-        if foreign_script(getattr(card, name), script) is not None
+        if foreign_script(getattr(card, name), script, rendered.window_script) is not None
     )
     run.overlapping += sum(
         overlap(a.message_ids, b.message_ids) >= OVERLAP_SHARE

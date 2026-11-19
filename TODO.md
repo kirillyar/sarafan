@@ -172,7 +172,9 @@ itself. Episodes stay in the code as the measured baseline.
   in eight): the language check and hint use the dominant script of the
   whole chat, not of the window, so a window full of Latin model names and
   codes cannot make a card in the chat's language invalid. Windows whose
-  own script differed from the chat's are sent again once.
+  own script differed from the chat's are sent again once. A field mostly
+  in the window's own script passes too (chats in two languages); only a
+  third script fails.
 
 ### 12. Evals
 
