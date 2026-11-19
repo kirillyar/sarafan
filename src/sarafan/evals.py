@@ -183,5 +183,23 @@ def regressions(
     return worse
 
 
+# Counts a share is taken of: when one drops to zero, the shares over it read
+# as perfect, so the check fails on the count itself.
+GUARDED_COUNTS = ("cards", "found", "units_without_facts")
+
+
+def vanished(record: dict[str, object], quality: CardQuality) -> list[str]:
+    """Guarded counts that were above zero in `record` and are zero now."""
+    counts = record.get("counts")
+    if not isinstance(counts, dict):
+        return []
+    now = {
+        "cards": quality.cards,
+        "found": quality.found,
+        "units_without_facts": quality.units_without_facts,
+    }
+    return [name for name in GUARDED_COUNTS if counts.get(name) and not now[name]]
+
+
 def better_direction(name: str) -> str:
     return "higher" if name in HIGHER_IS_BETTER else "lower"

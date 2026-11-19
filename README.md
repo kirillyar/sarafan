@@ -279,8 +279,8 @@ messages; conversations interleave and some replies have no reply link.
 Hard cases: a second question by the same person in the same conversation,
 an answer refuted much later, an experience report whose author answers
 a follow-up question (one card expected), and a long stretch of off-topic
-talk without any fact (no card expected from windows over it). It uses templates, not an LLM, so
-the same seed always gives the same files:
+talk without any fact (no card expected from windows over it). It uses
+templates, not an LLM, so the same seed always gives the same files:
 
 ```sh
 uv run python -m sarafan.synth --seed 42 --out demo
@@ -322,23 +322,28 @@ uv run sarafan eval table                  # all versions as the Markdown table 
 
 Metrics: recall (facts that got a card; per hard case in the results
 file), noise (cards matching no fact; per message role in the results
-file), consensus and topic match (of the first card per found fact),
-merged cards per found fact, duplicates within a window (extra cards on a
-fact already matched there) and qa/experience pairs on one fact, cards per
-window, empty share (of all windows, and of windows without any fact
-message), and card fields in another script than their window.
+file), found facts whose card relies on the question alone (neither the
+answer nor the report), consensus and topic match (of the first card per
+found fact), merged cards per found fact, duplicates within a window (extra
+cards on a fact already matched there) and qa/experience pairs on one fact,
+cards per window, empty share of windows with a fact message (lower is
+better) and of windows without one (higher is better), and card fields in
+another script than their window. A check also fails when the number of
+cards, of found facts or of windows without a fact falls to zero, since the
+shares over it would then read as perfect.
 
 | Metric (better) | v2 |
 |---|---:|
 | recall (higher) | 1.000 |
 | noise (lower) | 0.069 |
+| question_only (lower) | 0.015 |
 | consensus_match (higher) | 0.846 |
 | topic_match (higher) | 0.800 |
 | merged_per_fact (lower) | 1.046 |
 | duplicates_in_unit (lower) | 0.010 |
 | kind_pairs (lower) | 0.000 |
 | cards_per_unit (lower) | 3.593 |
-| empty_share (lower) | 0.074 |
+| empty_share_with_facts (lower) | 0.000 |
 | empty_share_without_facts (higher) | 1.000 |
 | wrong_language (lower) | 0.000 |
 

@@ -23,6 +23,7 @@ from sarafan.evals import (
     regressions,
     run_public_eval,
     save_results,
+    vanished,
 )
 from sarafan.models import Card, StoredMessage
 from sarafan.storage import CardCandidate
@@ -190,7 +191,26 @@ def test_card_quality() -> None:
     assert metrics["merged_per_fact"] == pytest.approx(4 / 3, abs=1e-4)
     assert metrics["cards_per_unit"] == pytest.approx(5 / 3, abs=1e-4)
     assert metrics["empty_share_without_facts"] == 1.0
+    assert metrics["empty_share_with_facts"] == 0.0  # the empty unit has no fact message
+    assert metrics["question_only"] == 0.0
     assert metrics["wrong_language"] == 1.0
+
+
+def test_a_card_on_the_question_alone_is_counted() -> None:
+    units = [ReadUnit("windows", "1-3", (1, 2, 3), (), "h")]
+    asked = CardCandidate("1-3", 0, _card(1, [1]), 50)
+    quality = card_quality(
+        TRUTH, units, [asked], [asked], messages=_messages([1, 2, 3]), topic_titles=TITLES
+    )
+    assert (quality.found, quality.question_only) == (1, 1)
+    assert quality.metrics()["question_only"] == 1.0
+
+
+def test_a_count_falling_to_zero_fails_the_check() -> None:
+    nothing = card_quality(TRUTH, [], [], [], messages={}, topic_titles=TITLES)
+    record: dict[str, object] = {"counts": {"cards": 5, "found": 0, "units_without_facts": 2}}
+    assert vanished(record, nothing) == ["cards", "units_without_facts"]
+    assert vanished({}, nothing) == []
 
 
 def test_card_quality_of_nothing() -> None:
@@ -307,6 +327,9 @@ def test_eval_commands(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     failed = runner.invoke(app, ["eval", "run"])
     assert failed.exit_code == 1
     assert "worse: recall 1.0000 -> " in failed.output
+    with monkeypatch.context() as patched:
+        patched.setattr("sarafan.cli.vanished", lambda record, quality: ["cards"])
+        assert "worse: cards fell to 0" in runner.invoke(app, ["eval", "run"]).output
 
     diff = runner.invoke(app, ["eval", "diff", "1", version])
     assert diff.exit_code == 0, diff.output

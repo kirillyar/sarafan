@@ -43,6 +43,7 @@ from sarafan.evals import (
     result_record,
     run_public_eval,
     save_results,
+    vanished,
 )
 from sarafan.llm.check import run_check
 from sarafan.llm.client import BudgetExceeded
@@ -707,8 +708,11 @@ def eval_run(
     worse = regressions(before, metrics)
     for name, old_value, new_value in worse:
         typer.echo(f"worse: {name} {old_value:.4f} -> {new_value:.4f}", err=True)
-    if worse:
-        raise _fail(f"{len(worse)} metrics are worse than recorded")
+    gone = vanished(recorded, quality)
+    for name in gone:
+        typer.echo(f"worse: {name} fell to 0", err=True)
+    if worse or gone:
+        raise _fail(f"{len(worse) + len(gone)} metrics are worse than recorded")
     typer.echo("no metric is worse than recorded")
 
 

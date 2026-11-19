@@ -88,6 +88,7 @@ class CardQuality:
     cards: int  # merged cards
     noise: int  # merged cards matching no fact
     noise_by_role: dict[str, int]  # by the commonest role of the messages they rely on
+    question_only: int  # found facts whose first card relies on neither answer nor report
     consensus_match: int  # found facts whose first card has the planted consensus
     topic_match: int  # found facts whose first card has the planted topic
     extra_merged: int  # merged cards beyond the first per found fact
@@ -109,13 +110,17 @@ class CardQuality:
         return {
             "recall": share(self.found, self.facts),
             "noise": share(self.noise, self.cards),
+            "question_only": share(self.question_only, self.found),
             "consensus_match": share(self.consensus_match, self.found),
             "topic_match": share(self.topic_match, self.found),
             "merged_per_fact": share(self.found + self.extra_merged, self.found),
             "duplicates_in_unit": share(self.duplicates_in_unit, self.candidates),
             "kind_pairs": float(self.kind_pairs),
             "cards_per_unit": share(self.candidates, self.units),
-            "empty_share": share(self.empty_units, self.units),
+            # Over windows with a fact message: a quiet window should be empty.
+            "empty_share_with_facts": share(
+                self.empty_units - self.empty_without_facts, self.units - self.units_without_facts
+            ),
             "empty_share_without_facts": share(self.empty_without_facts, self.units_without_facts),
             "wrong_language": float(sum(self.wrong_language.values())),
         }
@@ -190,6 +195,10 @@ def card_quality(  # noqa: PLR0913 - one run's outputs and what they are judged 
         cards=len(merged),
         noise=sum(noise_roles.values()),
         noise_by_role=dict(sorted(noise_roles.items())),
+        question_only=sum(
+            not {planted[f].answer_message_id, planted[f].report_message_id} & set(c.message_ids)
+            for f, c in first.items()
+        ),
         consensus_match=sum(c.consensus == planted[f].consensus for f, c in first.items()),
         topic_match=sum(c.topic == topic_titles.get(planted[f].topic) for f, c in first.items()),
         extra_merged=extra,

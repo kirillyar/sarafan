@@ -4,13 +4,14 @@
     "metrics": {
       "recall": 1.0,
       "noise": 0.0685,
+      "question_only": 0.0154,
       "consensus_match": 0.8462,
       "topic_match": 0.8,
       "merged_per_fact": 1.0462,
       "duplicates_in_unit": 0.0103,
       "kind_pairs": 0.0,
       "cards_per_unit": 3.5926,
-      "empty_share": 0.0741,
+      "empty_share_with_facts": 0.0,
       "empty_share_without_facts": 1.0,
       "wrong_language": 0.0
     },
