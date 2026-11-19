@@ -10,8 +10,8 @@ import pytest
 from sarafan.tokens import UPPER_BOUND, TokenCounter, chunk_counter, upper_bound
 from tests.test_documents import ANSWERS, NAMES
 
-RUSSIAN = "абвгдеёжзийклм"
-OTHERS = "ЀЉ€—«»…№\U0001f600\U0001d4d0ü中"
+RUSSIAN = "".join(map(chr, [*range(0x430, 0x43D), 0x451]))  # a to m, and yo
+OTHERS = "\u0400\u0409\u20ac\u2014\u00ab\u00bb\u2026\u2116\U0001f600\U0001d4d0\u00fc\u4e2d"
 
 
 @pytest.fixture
@@ -46,8 +46,8 @@ def test_upper_bound_is_never_below_o200k(exact: TokenCounter) -> None:
 def test_upper_bound_by_character() -> None:
     assert upper_bound("") == 0
     assert upper_bound("abc 123") == 7  # ASCII: one each
-    assert upper_bound("привет") == 6  # Russian letters: one each
-    assert upper_bound("Љ") == 2  # other Cyrillic: its two bytes
+    assert upper_bound("\u043f\u0440\u0438\u0432\u0435\u0442") == 6  # Russian letters: one each
+    assert upper_bound("\u0409") == 2  # other Cyrillic: its two bytes
     assert upper_bound("\U0001f600") == 4  # emoji: four bytes
     assert UPPER_BOUND("abc") == 3
     assert not UPPER_BOUND.exact

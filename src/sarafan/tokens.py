@@ -18,9 +18,10 @@ ENCODING = "o200k_base"
 # (a byte-level BPE token holds at least one byte). Checked with tiktoken: no
 # single such character, and no random string of them (50,000 strings of up
 # to 120 characters, mixed with emoji, styled letters and other scripts at
-# their byte counts), took more. Rarer Cyrillic letters such as "Ѐ" or "Љ"
+# their byte counts), took more. Rarer Cyrillic letters such as U+0400 or U+0409
 # take two tokens, which their two bytes cover.
-_ONE_TOKEN = frozenset("абвгдеёжзийклмнопрстуфхцчшщъыьэюяАБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ")
+# The 66 letters of the Russian alphabet: U+0410..U+044F, and U+0401, U+0451.
+_ONE_TOKEN = frozenset(map(chr, [*range(0x410, 0x450), 0x401, 0x451]))
 
 
 def upper_bound(text: str) -> int:
