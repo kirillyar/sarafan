@@ -168,6 +168,11 @@ itself. Episodes stay in the code as the measured baseline.
   prompt v2 sample: the volume is fine as it is, the card definition stays.
   Repeated cards are handled later by a separate stage (15. Card
   deduplication).
+- [x] After the full run on chat B (630 `card_language` retries, one window
+  in eight): the language check and hint use the dominant script of the
+  whole chat, not of the window, so a window full of Latin model names and
+  codes cannot make a card in the chat's language invalid. Windows whose
+  own script differed from the chat's are sent again once.
 
 ### 12. Evals
 

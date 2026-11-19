@@ -16,6 +16,7 @@ from pathlib import Path
 from sarafan.cards import (
     PROMPT_VERSION,
     card_text,
+    chat_script,
     current_units,
     merge_candidates,
     render_unit,
@@ -71,6 +72,7 @@ def review_items(  # noqa: PLR0913 - one sample with what it is drawn from
     by_id = {u.unit_id: u for u in units}
     candidates = [c for c in store.load_candidates(unit_kind, PROMPT_VERSION) if c.unit_id in by_id]
     messages = {m.message_id: m for m in store.load_messages()}
+    script = chat_script(messages.values())
     items: list[tuple[tuple[int, int], ReviewItem]] = []
     if kind == ReviewKind.CARDS:
         merged = merge_candidates(candidates, {u.unit_id: u.order for u in units})
@@ -85,7 +87,7 @@ def review_items(  # noqa: PLR0913 - one sample with what it is drawn from
             result = reasons.get(unit.unit_id)
             if unit.unit_id in with_cards or result is None or result.status != "empty":
                 continue
-            text = f"{render_unit(unit, messages).text}\n--- no cards: {result.reason}"
+            text = f"{render_unit(unit, messages, script).text}\n--- no cards: {result.reason}"
             items.append((unit.order, ReviewItem(f"{unit.kind} {unit.unit_id}", text)))
     else:
         groups: dict[int, list[CardCandidate]] = {}

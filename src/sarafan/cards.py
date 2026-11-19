@@ -122,11 +122,17 @@ class RenderedUnit:
     text: str
     numbers: dict[int, int]  # message number in the prompt -> message id
     window_numbers: frozenset[int]  # numbers of unit messages (not context)
-    script: str | None  # dominant script of the message texts, markup left out
+    script: str | None  # dominant script of the whole chat: the language cards are in
 
 
-def render_unit(unit: ReadUnit, messages: dict[int, StoredMessage]) -> RenderedUnit:
-    """Messages and context in id order, numbered from 1, with reply arrows."""
+def render_unit(
+    unit: ReadUnit, messages: dict[int, StoredMessage], script: str | None
+) -> RenderedUnit:
+    """Messages and context in id order, numbered from 1, with reply arrows.
+
+    `script` is the chat's (`chat_script`), not the unit's: a window full of
+    Latin model names and codes is still a window of a Cyrillic chat.
+    """
     ids = sorted({*unit.message_ids, *unit.context_ids})
     number_of = {message_id: n for n, message_id in enumerate(ids, start=1)}
     lines = []
@@ -145,14 +151,21 @@ def render_unit(unit: ReadUnit, messages: dict[int, StoredMessage]) -> RenderedU
         text="\n".join(lines),
         numbers={n: message_id for message_id, n in number_of.items()},
         window_numbers=frozenset(number_of[i] for i in unit.message_ids),
-        script=unit_script(unit, messages),
+        script=script,
     )
 
 
-def unit_script(unit: ReadUnit, messages: dict[int, StoredMessage]) -> str | None:
-    """The dominant script of the unit's message texts (context included), markup left out."""
-    ids = sorted({*unit.message_ids, *unit.context_ids})
-    return dominant_script(" ".join(messages[i].text for i in ids))
+def chat_script(messages: Iterable[StoredMessage]) -> str | None:
+    """The dominant script of the kept message texts of the whole chat."""
+    counts: Counter[str] = Counter()
+    for message in messages:
+        if message.drop_reason is None:
+            counts.update(_scripts(message.text))
+    return counts.most_common(1)[0][0] if counts else None
+
+
+def _scripts(text: str) -> list[str]:
+    return [unicodedata.name(char, "?").split(" ")[0] for char in text if char.isalpha()]
 
 
 def instructions(config: ChatConfig) -> str:
@@ -205,9 +218,7 @@ def _topic_line(topic: TopicSpec) -> str:
 
 def dominant_script(text: str) -> str | None:
     """The writing system of most letters in `text` (e.g. "CYRILLIC", "LATIN")."""
-    counts: Counter[str] = Counter(
-        unicodedata.name(char, "?").split(" ")[0] for char in text if char.isalpha()
-    )
+    counts: Counter[str] = Counter(_scripts(text))
     return counts.most_common(1)[0][0] if counts else None
 
 
@@ -217,7 +228,7 @@ def foreign_script(text: str, script: str | None) -> str | None:
     None when the text is short (fewer than LANGUAGE_MIN_LETTERS letters),
     mostly in `script`, or when `script` is unknown.
     """
-    scripts = [unicodedata.name(char, "?").split(" ")[0] for char in text if char.isalpha()]
+    scripts = _scripts(text)
     if script is None or len(scripts) < LANGUAGE_MIN_LETTERS:
         return None
     counts = Counter(s for s in scripts if s != script)
@@ -418,6 +429,7 @@ def extract_cards(  # noqa: PLR0913 - one stage run with its options
             random.Random(seed).sample(units, min(count, len(units))), key=lambda u: u.order
         )
     messages = {m.message_id: m for m in store.load_messages()}
+    script = chat_script(messages.values())
     results = store.load_unit_results(kind, PROMPT_VERSION)
     stored_cards: dict[str, list[CardCandidate]] = {}
     for candidate in store.load_candidates(kind, PROMPT_VERSION):
@@ -427,14 +439,14 @@ def extract_cards(  # noqa: PLR0913 - one stage run with its options
     to_send: list[tuple[ReadUnit, RenderedUnit, str]] = []
     for unit in selected:
         stored = results.get(unit.unit_id)
-        rendered = render_unit(unit, messages)
+        rendered = render_unit(unit, messages, script)
         unit_hash = unit_request_hash(fingerprint, rendered)
         if stored and stored.status != "failed" and _up_to_date(stored, unit, unit_hash):
             run.reused += 1
             if not dry_run:
                 kept = sorted(stored_cards.get(unit.unit_id, []), key=lambda c: c.position)
                 sized = [(c.card, c.tokens) for c in kept]
-                _tally(run, unit, messages, sized, stored.reason)
+                _tally(run, unit, rendered, sized, stored.reason)
             continue
         to_send.append((unit, rendered, unit_hash))
     jobs = [
@@ -505,7 +517,7 @@ def _store_answer(  # noqa: PLR0913 - one unit's answer with what it was read fr
     cards = to_cards(answer, rendered, messages, config, run.rejections)
     sized = [(card, card_tokens(card)) for card in cards]
     reason = "" if cards else _empty_reason(answer)
-    _tally(run, unit, messages, sized, reason)
+    _tally(run, unit, rendered, sized, reason)
     store.save_unit_result(
         unit.kind,
         unit.unit_id,
@@ -527,11 +539,11 @@ def _empty_reason(answer: UnitAnswer) -> str:
 def _tally(
     run: CardsRun,
     unit: ReadUnit,
-    messages: dict[int, StoredMessage],
+    rendered: RenderedUnit,
     sized: list[tuple[Card, int]],
     reason: str,
 ) -> None:
-    script = unit_script(unit, messages)
+    script = rendered.script
     cards = [card for card, _ in sized]
     run.candidates += len(cards)
     run.over_limit += sum(tokens > CARD_TOKEN_LIMIT for _, tokens in sized)
@@ -550,7 +562,7 @@ def _tally(
     else:
         run.empty += 1
     if run.sampling:
-        run.samples.append((unit, render_unit(unit, messages), cards, reason))
+        run.samples.append((unit, rendered, cards, reason))
 
 
 def overlap(first: list[int], second: list[int]) -> float:
@@ -573,11 +585,14 @@ def current_units(store: Store, kind: UnitKind, fingerprint: str) -> list[ReadUn
     """Units whose stored result matches their content and the current request."""
     results = store.load_unit_results(kind, PROMPT_VERSION)
     messages = {m.message_id: m for m in store.load_messages()}
+    script = chat_script(messages.values())
     return [
         u
         for u in load_units(store, kind)
         if _up_to_date(
-            results.get(u.unit_id), u, unit_request_hash(fingerprint, render_unit(u, messages))
+            results.get(u.unit_id),
+            u,
+            unit_request_hash(fingerprint, render_unit(u, messages, script)),
         )
     ]
 

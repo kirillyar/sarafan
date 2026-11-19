@@ -25,6 +25,7 @@ from sarafan.cards import (
     _tally,
     card_request,
     card_tokens,
+    chat_script,
     dominant_script,
     extract_cards,
     foreign_script,
@@ -110,7 +111,7 @@ def test_render_numbers_marks_context_and_replies() -> None:
     messages[6] = msg(6, "answer", reply=5)
     messages[9] = msg(9, "late", reply=1)
     unit = ReadUnit("windows", "5-6", (5, 6), (1, 9), "h")
-    rendered = render_unit(unit, messages)
+    rendered = render_unit(unit, messages, "LATIN")
     assert rendered.text.splitlines() == [
         "[1] (context, 2024-03-02, user_1) hello",
         "[2] (2024-03-06, user_5) hello",
@@ -119,7 +120,7 @@ def test_render_numbers_marks_context_and_replies() -> None:
     ]
     assert rendered.numbers == {1: 1, 2: 5, 3: 6, 4: 9}
     assert rendered.window_numbers == {2, 3}
-    lonely = render_unit(ReadUnit("windows", "6-6", (6,), (), "h"), messages)
+    lonely = render_unit(ReadUnit("windows", "6-6", (6,), (), "h"), messages, "LATIN")
     assert lonely.text.endswith("(2024-03-07, user_6, reply to earlier) answer")
 
 
@@ -186,7 +187,7 @@ def test_answer_in_another_language_is_rejected() -> None:
 def test_to_cards_fills_ids_dates_links_and_topics() -> None:
     messages = {i: msg(i) for i in (1, 5, 6, 7)}
     unit = ReadUnit("windows", "5-7", (5, 6, 7), (1,), "h")
-    rendered = render_unit(unit, messages)  # numbers: 1->1, 2->5, 3->6, 4->7
+    rendered = render_unit(unit, messages, "LATIN")  # numbers: 1->1, 2->5, 3->6, 4->7
     answer = UnitAnswer(
         cards=[
             draft(anchor=2, messages=[3, 4, 99]),  # unknown numbers are ignored
@@ -212,7 +213,7 @@ def test_to_cards_fills_ids_dates_links_and_topics() -> None:
 def test_card_tokens_estimate() -> None:
     card = to_cards(
         UnitAnswer(cards=[draft(answer="word " * 400)], reason=""),
-        render_unit(ReadUnit("windows", "2-3", (2, 3), (), "h"), {2: msg(2), 3: msg(3)}),
+        render_unit(ReadUnit("windows", "2-3", (2, 3), (), "h"), {2: msg(2), 3: msg(3)}, "LATIN"),
         {2: msg(2), 3: msg(3)},
         _config(),
         Rejections(),
@@ -568,7 +569,7 @@ def test_cards_command_reports_language_retries(
 def test_tally_counts_wrong_language_and_overlapping_cards() -> None:
     unit = ReadUnit("windows", "1-3", (1, 2, 3), (), "h")
     messages = {i: msg(i, RUSSIAN) for i in (1, 2, 3)}
-    rendered = render_unit(unit, messages)
+    rendered = render_unit(unit, messages, chat_script(messages.values()))
     qa = to_cards(
         UnitAnswer(cards=[draft(anchor=1, messages=[2, 3])], reason=""),
         rendered,
@@ -579,7 +580,7 @@ def test_tally_counts_wrong_language_and_overlapping_cards() -> None:
     english = qa.model_copy(update={"answer": ENGLISH, "kind": "experience"})
     elsewhere = qa.model_copy(update={"message_ids": [1]})
     run = CardsRun(units=1, selected=1)
-    _tally(run, unit, messages, [(qa, 50), (english, 50), (elsewhere, 50)], "")
+    _tally(run, unit, rendered, [(qa, 50), (english, 50), (elsewhere, 50)], "")
     assert run.wrong_language == {"answer": 1}
     assert run.overlapping == 1  # qa and its english copy; [1] shares a third with them
     assert overlap([1, 2], [2, 3]) == pytest.approx(1 / 3)
@@ -716,18 +717,25 @@ def test_script_hint_for_non_latin_chats() -> None:
     assert dominant_script("which oil?") == "LATIN"
     assert dominant_script("123 ?!") is None
     unit = ReadUnit("windows", "1-1", (1,), (), "h")
-    hinted = card_request(_config(), render_unit(unit, {1: msg(1, cyrillic)}))
+    hinted = card_request(_config(), render_unit(unit, {1: msg(1, cyrillic)}, "CYRILLIC"))
     assert "written mostly in Cyrillic script" in hinted.turns[0].text
-    plain = card_request(_config(), render_unit(unit, {1: msg(1, "which oil?")}))
+    plain = card_request(_config(), render_unit(unit, {1: msg(1, "which oil?")}, "LATIN"))
     assert "script" not in plain.turns[0].text
 
 
-def test_script_hint_ignores_the_latin_markup() -> None:
-    # Short Cyrillic replies are outnumbered by the Latin dates, labels and arrows.
+def test_chat_script_counts_the_kept_messages_of_the_whole_chat() -> None:
+    # Short Cyrillic replies are outnumbered by the Latin dates, labels and arrows
+    # of a rendered window; the script comes from the message texts alone.
     yes, no, sure = "\u0434\u0430?", "\u043d\u0435\u0442", "\u0430\u0433\u0430"
-    unit = ReadUnit("windows", "1-3", (2, 3), (1,), "h")
     messages = {1: msg(1, yes), 2: msg(2, no, reply=1), 3: msg(3, sure, reply=5)}
-    rendered = render_unit(unit, messages)
-    assert dominant_script(rendered.text) == "LATIN"
-    assert rendered.script == "CYRILLIC"
+    dropped = msg(4, "a long English sticker caption, dropped by the prefilter")
+    messages[4] = dropped.model_copy(update={"drop_reason": "sticker"})
+    assert chat_script(messages.values()) == "CYRILLIC"
+    assert chat_script([]) is None
+    # A window of Latin model names in a Cyrillic chat: Cyrillic cards are not foreign.
+    codes = {5: msg(5, "Bosch FR7DCX, NGK BKR6E, Denso K20TT")}
+    rendered = render_unit(ReadUnit("windows", "5-5", (5,), (), "h"), codes, "CYRILLIC")
     assert "written mostly in Cyrillic script" in card_request(_config(), rendered).turns[0].text
+    russian_card = "\u0441\u0432\u0435\u0447\u0438 " * 6 + "Bosch FR7DCX"
+    assert foreign_script(russian_card, rendered.script) is None
+    assert foreign_script(russian_card, dominant_script(codes[5].text)) == "CYRILLIC"

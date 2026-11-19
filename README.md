@@ -277,8 +277,11 @@ consensus (`agreed`, `disputed` with what the dispute is about, or `single`),
 confirmations, objections, and a topic from the list (or `other` with a
 suggested one). The model may only use what the messages say, never names
 participants and writes in the chat's language; an answer breaking these
-rules (a card field mostly in another script, a pseudonym in the text, an
-invalid schema) is sent back once or twice with the error. It never writes
+rules (a card field of 20 letters or more mostly in another script than
+the whole chat, a pseudonym in the text, an invalid schema) is sent back
+once or twice with the error. The chat's script is counted over all its
+kept messages, so a window full of Latin model names and part numbers still
+gets cards in the chat's language. It never writes
 dates or links: it names the messages it relies on, and Sarafan fills dates
 and source links from them.
 
