@@ -468,7 +468,7 @@ def test_publish_command_to_files(
     out = tmp_path / "docs"
     result = CliRunner().invoke(app, ["publish", str(export), "--to-dir", str(out)])
     assert result.exit_code == 0, result.output
-    assert "documents: 5 from 73 cards" in result.output
+    assert "documents: 5 from 88 cards" in result.output
     assert "5 new, 0 changed, 0 unchanged, 0 removed" in result.output
     files = sorted(p.name for p in out.glob("*.md"))
     assert len(files) == 5
@@ -485,7 +485,7 @@ def test_publish_command_to_files(
     # Topics below the new minimum move into Misc: their files are removed, by name.
     config = export.parent / "sarafan.toml"
     config.write_text(
-        config.read_text("utf-8").replace("topic_min_cards = 10", "topic_min_cards = 12"),
+        config.read_text("utf-8").replace("topic_min_cards = 10", "topic_min_cards = 14"),
         "utf-8",
     )
     merged = CliRunner().invoke(app, ["publish", str(export), "--to-dir", str(out)])
@@ -568,12 +568,12 @@ def test_publish_command_errors(
     to_dir = ["--to-dir", str(tmp_path / "d")]
     result = CliRunner().invoke(app, ["publish", str(export), *to_dir])
     assert result.exit_code == 1
-    assert "error: 27 of 27 windows have no current cards" in result.output
+    assert "error: 31 of 31 windows have no current cards" in result.output
     assert "pass --partial" in result.output
     assert not (tmp_path / "d").exists()
     result = CliRunner().invoke(app, ["publish", str(export), *to_dir, "--partial"])
     assert result.exit_code == 1
-    assert "warning: 27 of 27 windows have no current cards; publishing the rest" in (result.output)
+    assert "warning: 31 of 31 windows have no current cards; publishing the rest" in (result.output)
     assert "error: no cards to publish; run `sarafan cards` first" in result.output
 
 
@@ -679,9 +679,9 @@ def test_publish_and_stats_list_cards_mentioning_a_participant(
     assert card_id in result.output
     assert "left out; set publish_mentions = true" in result.output
     left_out = int(result.output.split("documents: ")[1].split(" from ")[1].split()[0])
-    assert left_out < 73
+    assert left_out < 88
     stats = CliRunner().invoke(app, ["stats", str(export)])
-    assert "  current cards: 73, mentioning a participant: " in stats.output
+    assert "  current cards: 88, mentioning a participant: " in stats.output
     assert "mentioning a participant: 0" not in stats.output
     assert card_id in stats.output
 
@@ -692,7 +692,7 @@ def test_publish_and_stats_list_cards_mentioning_a_participant(
     )
     allowed = CliRunner().invoke(app, ["publish", str(export), *to_dir])
     assert "published (publish_mentions = true)" in allowed.output
-    assert "documents: 5 from 73 cards" in allowed.output
+    assert "documents: 5 from 88 cards" in allowed.output
 
 
 def test_publish_names_the_people_of_each_card(synthetic: Path, tmp_path: Path) -> None:
@@ -706,7 +706,7 @@ def test_publish_names_the_people_of_each_card(synthetic: Path, tmp_path: Path) 
     out = tmp_path / "docs"
     result = CliRunner().invoke(app, ["publish", str(export), "--to-dir", str(out)])
     assert result.exit_code == 0, result.output
-    assert "documents: 5 from 73 cards" in result.output
+    assert "documents: 5 from 88 cards" in result.output
     with Store.open(export.parent / ".sarafan" / "state.sqlite", 1000000001) as store:
         names = {p.name or "deleted account" for p in store.load_pseudonyms()}
     lines = [
@@ -718,9 +718,9 @@ def test_publish_names_the_people_of_each_card(synthetic: Path, tmp_path: Path) 
     counter = chunk_counter()
     assert f"(tokens counted {counter.name})" in result.output
     if counter.exact:
-        assert len(lines) == 73  # the synthetic cards are small: every one has room
+        assert len(lines) == 88  # the synthetic cards are small: every one has room
     else:  # the bound leaves the line out of the cards it cannot prove fit
-        assert 0 < len(lines) < 73
+        assert 0 < len(lines) < 88
     assert all(line.count(" (asked, ") + line.count(" (reported, ") == 1 for line in lines)
     missing = [line for line in lines if not any(f"{name} (" in line for name in names)]
     assert not missing, (missing[:3], sorted(names)[:10])
@@ -791,7 +791,7 @@ def test_publish_refuses_a_mixed_state_unless_partial(synthetic: Path, tmp_path:
     export = _copy_chat(synthetic, tmp_path)
     to_dir = ["--to-dir", str(tmp_path / "d")]
     full = CliRunner().invoke(app, ["publish", str(export), *to_dir])
-    assert "documents: 5 from 73 cards" in full.output
+    assert "documents: 5 from 88 cards" in full.output
     # Three windows out of date (as after a `cards` run that stopped early).
     with Store.open(export.parent / ".sarafan" / "state.sqlite", 1000000001) as store:
         store.conn.execute(
@@ -801,12 +801,12 @@ def test_publish_refuses_a_mixed_state_unless_partial(synthetic: Path, tmp_path:
         store.conn.commit()
     refused = CliRunner().invoke(app, ["publish", str(export), *to_dir])
     assert refused.exit_code == 1
-    assert "error: 3 of 27 windows have no current cards" in refused.output
+    assert "error: 3 of 31 windows have no current cards" in refused.output
     assert "run `sarafan cards` first, or pass --partial" in refused.output
     assert "unchanged" not in refused.output  # nothing was touched
 
     partial = CliRunner().invoke(app, ["publish", str(export), *to_dir, "--partial"])
     assert partial.exit_code == 0, partial.output
-    assert "warning: 3 of 27 windows have no current cards; publishing the rest" in (partial.output)
+    assert "warning: 3 of 31 windows have no current cards; publishing the rest" in (partial.output)
     published = int(partial.output.split(" from ")[1].split()[0])
-    assert 0 < published < 73
+    assert 0 < published < 88

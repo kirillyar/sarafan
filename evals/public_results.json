@@ -3,40 +3,40 @@
     "model": "claude-haiku-5-5",
     "metrics": {
       "recall": 1.0,
-      "noise": 0.0822,
-      "consensus_match": 0.8615,
-      "topic_match": 0.7846,
-      "merged_per_fact": 1.0308,
+      "noise": 0.0114,
+      "consensus_match": 0.8625,
+      "topic_match": 0.8375,
+      "merged_per_fact": 1.0875,
       "duplicates_in_unit": 0.0,
       "kind_pairs": 0.0,
-      "cards_per_unit": 3.5926,
+      "cards_per_unit": 3.8387,
       "empty_share_with_facts": 0.0,
       "carded_share_without_facts": 0.0,
       "wrong_language": 0.0
     },
     "runs": 3,
     "mean": {
-      "recall": 0.9949,
-      "noise": 0.0905,
-      "consensus_match": 0.8454,
-      "topic_match": 0.8196,
-      "merged_per_fact": 1.0361,
-      "duplicates_in_unit": 0.0035,
-      "kind_pairs": 0.0,
-      "cards_per_unit": 3.5679,
+      "recall": 0.9917,
+      "noise": 0.0115,
+      "consensus_match": 0.8487,
+      "topic_match": 0.8277,
+      "merged_per_fact": 1.084,
+      "duplicates_in_unit": 0.0028,
+      "kind_pairs": 0.3333,
+      "cards_per_unit": 3.8495,
       "empty_share_with_facts": 0.0,
       "carded_share_without_facts": 0.0,
       "wrong_language": 0.0
     },
     "spread": {
-      "recall": 0.0154,
-      "noise": 0.0137,
-      "consensus_match": 0.0307,
-      "topic_match": 0.0616,
-      "merged_per_fact": 0.0154,
-      "duplicates_in_unit": 0.0106,
-      "kind_pairs": 0.0,
-      "cards_per_unit": 0.1481,
+      "recall": 0.0125,
+      "noise": 0.0002,
+      "consensus_match": 0.0397,
+      "topic_match": 0.0147,
+      "merged_per_fact": 0.0127,
+      "duplicates_in_unit": 0.0083,
+      "kind_pairs": 1.0,
+      "cards_per_unit": 0.0323,
       "empty_share_with_facts": 0.0,
       "carded_share_without_facts": 0.0,
       "wrong_language": 0.0
@@ -47,8 +47,8 @@
         4
       ],
       "plain": [
-        54,
-        54
+        69,
+        69
       ],
       "refuted_later": [
         3,
@@ -60,19 +60,16 @@
       ]
     },
     "noise_by_role": {
-      "argument": 1,
-      "objection": 3,
-      "offtopic": 1,
-      "question": 1
+      "offtopic": 1
     },
     "wrong_language": {},
     "counts": {
-      "facts": 65,
-      "found": 65,
-      "cards": 73,
-      "units": 27,
+      "facts": 80,
+      "found": 80,
+      "cards": 88,
+      "units": 31,
       "units_without_facts": 2,
-      "candidates": 97
+      "candidates": 119
     }
   }
 }

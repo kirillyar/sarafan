@@ -251,7 +251,7 @@ def test_public_eval_records_then_replays(tmp_path: Path) -> None:
     cache = tmp_path / "evals" / CACHE_FILE
     provider = _provider()
     live = run_public_eval(tmp_path / "live", cache, live=True, provider=provider)
-    assert live.quality.facts == 65
+    assert live.quality.facts == 80
     assert live.quality.units == len(provider.requests)  # one request per window
     assert live.quality.found > 0
     assert live.summary.requests == len(provider.requests)
@@ -336,7 +336,7 @@ def test_eval_commands(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert "found by case: follow_up " in saved.output
     results = json.loads((tmp_path / "evals" / RESULTS_FILE).read_text("utf-8"))
     version = str(PROMPT_VERSION)
-    assert results[version]["counts"]["facts"] == 65
+    assert results[version]["counts"]["facts"] == 80
 
     checked = runner.invoke(app, ["eval", "run"])
     assert checked.exit_code == 0, checked.output

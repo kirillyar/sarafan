@@ -347,6 +347,10 @@ def test_hard_cases(demo: tuple[dict[str, Any], GroundTruth]) -> None:
         ({"kind": "experience"}, "a qa fact needs questions"),
         ({"report": ["x"], "kind": "experience", "question": []}, "is a qa fact"),
         ({"late_objections": True, "objections": []}, "late_objections without objections"),
+        ({"contradicts": True}, "contradicts without repeats"),
+        ({"repeats": "engine-oil", "near": "engine-oil"}, "neither a near miss"),
+        ({"repeats": "no-such-fact"}, "repeats must name an earlier fact"),
+        ({"near": "thermostat"}, "near must name an earlier fact"),  # a later one
     ],
 )
 def test_template_shapes_are_checked(change: dict[str, Any], message: str) -> None:
@@ -365,3 +369,39 @@ def test_templates_need_a_title_for_every_fact_topic() -> None:
     del data["forum_topics"]["offtopic"]
     with pytest.raises(ValueError, match="forum_topics lacks"):
         Templates.model_validate(data)
+
+
+def test_repeats_and_near_misses_are_checked() -> None:
+    data = load_templates().model_dump()
+    data["facts"][2] |= {"near": "engine-oil"}  # winter tyres: another topic
+    with pytest.raises(ValueError, match="same topic"):
+        Templates.model_validate(data)
+    data = load_templates().model_dump()
+    experience = next(f for f in data["facts"] if f["id"] == "engine-noise")
+    experience |= {"repeats": "engine-oil"}  # a report cannot repeat a question
+    with pytest.raises(ValueError, match="same kind"):
+        Templates.model_validate(data)
+    data = load_templates().model_dump()
+    again = next(f for f in data["facts"] if f["id"] == "coolant-again")
+    data["facts"].append(again | {"id": "x", "repeats": "engine-oil-again"})
+    with pytest.raises(ValueError, match="no repeat or follow-up"):
+        Templates.model_validate(data)
+
+
+def test_repeats_come_after_their_originals(demo: tuple[dict[str, Any], GroundTruth]) -> None:
+    _, truth = demo
+    facts = {f.fact_id: f for f in truth.facts}
+    roles = {m.message_id: m for m in truth.messages}
+    repeats = [f for f in truth.facts if f.repeat_of]
+    assert len(repeats) >= 8
+    assert sum(f.contradicts for f in repeats) >= 2
+    assert sum(f.kind == "experience" for f in repeats) >= 2
+    assert max(Counter(f.repeat_of for f in repeats).values()) >= 2  # asked three times
+    for fact in repeats:
+        original = facts[fact.repeat_of or ""]
+        assert (fact.topic, fact.kind) == (original.topic, original.kind)
+        assert min(fact.message_ids) > max(original.message_ids)
+        assert roles[min(fact.message_ids)].thread_id != roles[original.message_ids[0]].thread_id
+    near = [f for f in truth.facts if f.near_of]
+    assert len(near) >= 5
+    assert all(facts[f.near_of or ""].topic == f.topic for f in near)

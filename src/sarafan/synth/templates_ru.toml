@@ -1104,3 +1104,204 @@ consensus = "single"
 answer = [
   "Зимой печка дула еле тёплым, заменил термостат на 89 градусов, стало жарко через 10 минут.",
 ]
+
+# Repeats: the same question asked again much later in another conversation,
+# worded differently, with its own answer (`repeats` names the original; the
+# generator puts originals in the first half of the chat and repeats in the
+# second). `contradicts = true`: the new answer contradicts the original, so
+# a merged card is disputed. Experience reports can be told twice too. The
+# card dedup eval expects each repeat merged with its original.
+
+[[facts]]
+id = "engine-oil-again"
+topic = "engine"
+kind = "qa"
+consensus = "agreed"
+repeats = "engine-oil"
+question = [
+  "Подскажите, какое моторное масло подходит для 1.6 и сколько его заливать?",
+]
+answer = [
+  "Синтетику 5W-30, входит примерно четыре литра вместе с фильтром.",
+]
+
+[[facts]]
+id = "winter-tyres-again"
+topic = "tyres"
+kind = "qa"
+consensus = "agreed"
+repeats = "winter-tyres"
+question = [
+  "На родные диски зимняя резина какого размера подойдёт?",
+]
+answer = [
+  "Ставил 205/55 на шестнадцатые, всё встало, нигде не задевает.",
+]
+
+[[facts]]
+id = "battery-again"
+topic = "electrics"
+kind = "qa"
+consensus = "agreed"
+repeats = "battery"
+question = [
+  "Какой аккумулятор ставить взамен штатного, на сколько ампер-часов?",
+]
+answer = [
+  "Бери на 60 ампер-часов с прямой полярностью, выше по габариту не встанет.",
+]
+
+[[facts]]
+id = "coolant-again"
+topic = "engine"
+kind = "qa"
+consensus = "single"
+repeats = "coolant"
+question = [
+  "Что за охлаждайка залита с завода и чем её доливать?",
+]
+answer = [
+  "С завода красная G12, доливай только такую же.",
+]
+
+[[facts]]
+id = "fuel-again"
+topic = "engine"
+kind = "qa"
+consensus = "single"
+repeats = "fuel"
+contradicts = true
+question = [
+  "Можно ли заправлять Стриж девяносто вторым бензином?",
+]
+answer = [
+  "Езжу на 92 уже два года, никакой детонации ни разу не было.",
+]
+
+[[facts]]
+id = "wheel-bolts-again"
+topic = "tyres"
+kind = "qa"
+consensus = "single"
+repeats = "wheel-bolts"
+contradicts = true
+question = [
+  "С каким усилием затягивать колёса после шиномонтажа?",
+]
+answer = [
+  "Затягиваю на 120 ньютон-метров, на 110 у меня один раз ослабли болты.",
+]
+
+[[facts]]
+id = "brake-squeal-again"
+topic = "brakes"
+kind = "experience"
+consensus = "single"
+repeats = "brake-squeal"
+answer = [
+  "Тормоза скрипели на каждом светофоре, помогла медная смазка на направляющих суппорта, колодки менять не пришлось.",
+]
+
+[[facts]]
+id = "alarm-drain-again"
+topic = "electrics"
+kind = "experience"
+consensus = "single"
+repeats = "alarm-drain"
+answer = [
+  "После отпуска машина не завелась, виновата оказалась сигнализация, утечка была больше 100 мА.",
+]
+
+[[facts]]
+id = "headlight-bulb-again"
+topic = "electrics"
+kind = "qa"
+consensus = "agreed"
+repeats = "headlight-bulb"
+question = [
+  "Какая лампочка стоит в ближнем свете?",
+]
+answer = [
+  "Там H7, доступ из-под капота через резиновый колпак на фаре.",
+]
+
+[[facts]]
+id = "headlight-bulb-third"
+topic = "electrics"
+kind = "qa"
+consensus = "single"
+repeats = "headlight-bulb"
+question = [
+  "Перегорел ближний, какую лампу покупать?",
+]
+answer = [
+  "Бери H7, меняется без снятия фары.",
+]
+
+# Near misses: the same subject as an earlier fact (`near`), a different
+# question. The card dedup eval expects them never merged with it.
+
+[[facts]]
+id = "oil-brand"
+topic = "engine"
+kind = "qa"
+consensus = "single"
+near = "engine-oil"
+question = [
+  "Масло какой фирмы берёте, Шелл или Мобил?",
+]
+answer = [
+  "Беру Мобил, у Шелла слишком много подделок.",
+]
+
+[[facts]]
+id = "winter-tyres-when"
+topic = "tyres"
+kind = "qa"
+consensus = "agreed"
+near = "winter-tyres"
+question = [
+  "Когда пора переобуваться на зимнюю резину?",
+]
+answer = [
+  "Как только ночью стабильно ниже плюс пяти градусов.",
+]
+
+[[facts]]
+id = "battery-charging"
+topic = "electrics"
+kind = "qa"
+consensus = "single"
+near = "battery"
+question = [
+  "Каким током заряжать штатный аккумулятор зарядным устройством?",
+]
+answer = [
+  "Десятая часть ёмкости, то есть 6 ампер, заряжать до 14.4 вольта.",
+]
+
+[[facts]]
+id = "headlight-aim"
+topic = "electrics"
+kind = "qa"
+consensus = "single"
+near = "headlight-bulb"
+question = [
+  "Как отрегулировать ближний свет по высоте?",
+]
+answer = [
+  "Винтом сверху на корпусе фары под капотом, крестовой отвёрткой.",
+]
+
+[[facts]]
+id = "cabin-filter-interval"
+topic = "maintenance"
+kind = "qa"
+consensus = "agreed"
+near = "cabin-filter"
+question = [
+  "Как часто меняете салонный фильтр?",
+]
+answer = [
+  "Раз в год перед летом, угольный лучше обычного.",
+]

@@ -7,9 +7,12 @@ are interleaved, and some replies have no reply link. Hard cases: a second
 question asked in the same conversation, an answer refuted much later, and
 an experience report whose author answers a follow-up question (one qa card
 expected), and a quiet stretch of off-topic talk with no fact in it (windows
-over it should give no card). No LLM is involved: text comes from the templates in
-`templates_ru.toml`, so the same seed always gives the same bytes. The
-format follows docs/telegram-export-format.md.
+over it should give no card). For card deduplication, some facts are asked
+again in the second half of the chat with other words (repeats, a few with a
+contradicting answer), and some ask something else about the same subject as
+an earlier fact (near misses, never to be merged). No LLM is involved: text
+comes from the templates in `templates_ru.toml`, so the same seed always gives
+the same bytes. The format follows docs/telegram-export-format.md.
 """
 
 import datetime as dt
@@ -84,6 +87,12 @@ class FactTemplate(BaseModel):
     # A "qa" fact that starts as an experience report: the reporter answers a
     # follow-up question about it. One qa card is expected, not two.
     report: list[str] = []
+    # The same question as this earlier fact, asked again much later in
+    # another conversation; `contradicts`: with an answer that contradicts it.
+    repeats: str = ""
+    contradicts: bool = False
+    # The same subject as this earlier fact, but a different question.
+    near: str = ""
 
     @property
     def case(self) -> Case:
@@ -103,6 +112,10 @@ class FactTemplate(BaseModel):
             raise ValueError(f"{self.id}: a report with a follow-up question is a qa fact")
         if self.late_objections and not self.objections:
             raise ValueError(f"{self.id}: late_objections without objections")
+        if self.contradicts and not self.repeats:
+            raise ValueError(f"{self.id}: contradicts without repeats")
+        if self.repeats and (self.near or self.follows):
+            raise ValueError(f"{self.id}: a repeat is neither a near miss nor a follow-up")
         return self
 
 
@@ -136,6 +149,20 @@ class Templates(BaseModel):
             base = earlier.get(fact.follows) if fact.follows else None
             if fact.follows and (base is None or base.kind != "qa" or base.case != "plain"):
                 raise ValueError(f"{fact.id}: follows must name an earlier plain qa fact")
+            for name in ("repeats", "near"):
+                other = earlier.get(getattr(fact, name)) if getattr(fact, name) else None
+                if getattr(fact, name) and (
+                    other is None
+                    or other.topic != fact.topic
+                    or other.repeats
+                    or other.follows
+                    or (name == "repeats" and other.kind != fact.kind)
+                ):
+                    raise ValueError(
+                        f"{fact.id}: {name} must name an earlier fact of the same topic that "
+                        "is no repeat or follow-up"
+                        + (" and of the same kind" if name == "repeats" else "")
+                    )
             earlier[fact.id] = fact
         return self
 
@@ -165,6 +192,9 @@ class PlantedFact(BaseModel):
     confirmation_message_ids: list[int]
     objection_message_ids: list[int]
     message_ids: list[int] = []  # every message of the fact, thanks included
+    repeat_of: str | None = None  # the fact this one asks again
+    contradicts: bool = False  # a repeat whose answer contradicts the original
+    near_of: str | None = None  # the fact this one is a near miss of
 
     @property
     def key_message_ids(self) -> set[int]:
@@ -400,6 +430,7 @@ class Generator:
         threads += [self.chain_thread("unanswered", lines) for lines in self.templates.unanswered]
         threads += [self.single_noise() for _ in range(len(self.templates.facts) * 5)]
         self.rng.shuffle(threads)
+        threads = self._repeats_later(threads)
         quiet = [self.chain_thread("offtopic", lines) for lines in self.templates.quiet]
         self.rng.shuffle(quiet)
         for thread_id, thread in enumerate(threads + quiet):
@@ -412,6 +443,26 @@ class Generator:
         everything = threads + quiet
         topics = self._place_in_topics(everything, first_thread_id=len(everything) + 1)
         return topics + self._interleave(threads, late, quiet)
+
+    def _repeats_later(self, threads: list[list[Planned]]) -> list[list[Planned]]:
+        """Originals of repeated facts in the first half of the chat, repeats in the second.
+
+        The halves are mixed apart (see _interleave), so a repeat always comes
+        after its original, with the quiet stretch between them.
+        """
+        repeats = {f.id for f in self.templates.facts if f.repeats}
+        originals = {f.repeats for f in self.templates.facts if f.repeats}
+        first = [t for t in threads if t[0].fact_id in originals]
+        second = [t for t in threads if t[0].fact_id in repeats]
+        rest = [t for t in threads if t[0].fact_id not in originals | repeats]
+        room = len(threads) // 2 - len(first)
+        if room < 0:
+            raise ValueError("too many repeated facts to keep their originals in the first half")
+        first += rest[:room]
+        second += rest[room:]
+        self.rng.shuffle(first)
+        self.rng.shuffle(second)
+        return first + second
 
     def _place_in_topics(self, threads: list[list[Planned]], first_thread_id: int) -> list[Planned]:
         admin = self.people[0]
@@ -615,6 +666,9 @@ def ground_truth(seed: int, plan: list[Planned], templates: Templates) -> Ground
                 confirmation_message_ids=[m.message_id for m in mine if m.role == "confirmation"],
                 objection_message_ids=[m.message_id for m in mine if m.role == "objection"],
                 message_ids=sorted(m.message_id for m in mine),
+                repeat_of=template.repeats or None,
+                contradicts=template.contradicts,
+                near_of=template.near or None,
             )
         )
     roles = [

@@ -71,7 +71,7 @@ model proposes a topic list) and the evals sit beside the main line.
 ## Quick start
 
 No API key and no open-notebook needed. The public eval builds a synthetic
-chat (705 messages in Telegram's export format, 65 planted questions and
+chat (826 messages in Telegram's export format, 80 planted questions and
 answers among noise) with the eval settings, runs prefilter, windows and
 card extraction with the model answers recorded in
 `evals/public_cache.jsonl`, and scores the cards against the planted ground
@@ -85,7 +85,7 @@ uv run sarafan eval run --keep demo
 uv run sarafan publish demo/result.json --to-dir demo/documents
 ```
 
-`demo/documents/` now holds five topic documents with 73 cards, one
+`demo/documents/` now holds five topic documents with 88 cards, one
 markdown file per topic. `demo/` is an ordinary chat folder, but its
 `sarafan.toml` has the eval settings (smaller windows, a fixed topic list)
 and its cards come from the committed model answers, not from a model.
@@ -129,19 +129,19 @@ miss or on a metric worse than recorded.
 
 | Metric (better) | v2 |
 |---|---:|
-| recall (higher) | 0.995 (0.015) |
-| noise (lower) | 0.090 (0.014) |
-| consensus_match (higher) | 0.845 (0.031) |
-| topic_match (higher) | 0.820 (0.062) |
-| merged_per_fact (lower) | 1.036 (0.015) |
-| duplicates_in_unit (lower) | 0.004 (0.011) |
-| kind_pairs (lower) | 0.000 (0.000) |
-| cards_per_unit (lower) | 3.568 (0.148) |
+| recall (higher) | 0.992 (0.013) |
+| noise (lower) | 0.011 (0.000) |
+| consensus_match (higher) | 0.849 (0.040) |
+| topic_match (higher) | 0.828 (0.015) |
+| merged_per_fact (lower) | 1.084 (0.013) |
+| duplicates_in_unit (lower) | 0.003 (0.008) |
+| kind_pairs (lower) | 0.333 (1.000) |
+| cards_per_unit (lower) | 3.849 (0.032) |
 | empty_share_with_facts (lower) | 0.000 (0.000) |
 | carded_share_without_facts (lower) | 0.000 (0.000) |
 | wrong_language (lower) | 0.000 (0.000) |
 
-Prompt v2, `claude-haiku-5-5`, 3 runs, 65 facts, 27 windows (2 without a fact).
+Prompt v2, `claude-haiku-5-5`, 3 runs, 80 facts, 31 windows (2 without a fact).
 
 The synthetic chat is built from templates, so it is easier than a real one:
 these numbers catch regressions, they do not promise quality on real chats.
@@ -522,12 +522,14 @@ uv run sarafan eval run                    # public eval, replay, as in CI
 ```
 
 The synthetic chat comes from a deterministic generator: a Telegram-format
-export about a fictional car, with 65 planted facts hidden among greetings,
+export about a fictional car, with 80 planted facts hidden among greetings,
 off-topic talk, arguments, unanswered questions, stickers, photos, bot posts
 and service messages; conversations interleave and some replies have no
 reply link. Hard cases: two questions by one person in one conversation, an
 answer refuted much later, a report whose author answers a follow-up
-question, a long stretch without any fact. `--forum` makes it a forum.
+question, a long stretch without any fact. For deduplication, some questions
+are asked again later in other words (a few with a contradicting answer) and
+some ask something else about the same subject. `--forum` makes it a forum.
 
 ```sh
 uv run python -m sarafan.synth --seed 42 --out demo2
