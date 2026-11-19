@@ -278,14 +278,20 @@ def test_participant_pattern() -> None:
     assert participant_pattern(_people(("user1", "Max"), ("@", None))) is None
 
 
-def test_cards_mentioning_a_participant_are_published_and_listed() -> None:
+def test_cards_mentioning_a_participant_are_left_out_unless_allowed() -> None:
     cards = [_card(10, answer="Ivan Petrov uses 5W-30."), _card(20, conditions="Ask @road_runner")]
-    built = build_documents(
-        [*cards, _card(30)],
-        _config(),
-        generated_at=GENERATED,
-        pseudonyms=_people(("user1", "Ivan Petrov"), ("@road_runner", None)),
-    )
+    people = _people(("user1", "Ivan Petrov"), ("@road_runner", None))
+    plain = [_card(30), _card(40)]
+    built = build_documents([*cards, *plain], _config(), generated_at=GENERATED, pseudonyms=people)
     assert built.mentioning == ["1234:10", "1234:20"]
-    assert built.documents[0].cards == 3
+    assert built.documents[0].cards == 2
+    assert "Ivan Petrov" not in built.documents[0].content
+    allowed = build_documents(
+        [*cards, *plain],
+        _config(publish_mentions=True),
+        generated_at=GENERATED,
+        pseudonyms=people,
+    )
+    assert allowed.mentioning == ["1234:10", "1234:20"]
+    assert allowed.documents[0].cards == 4
     assert build_documents(cards, _config(), generated_at=GENERATED).mentioning == []

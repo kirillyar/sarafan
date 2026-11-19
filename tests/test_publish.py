@@ -541,13 +541,28 @@ def test_publish_and_stats_list_cards_mentioning_a_participant(
         store.save_pseudonyms(
             [Pseudonym(key="user999", number=known + 1, name=" ".join(words[:2]))]
         )
-    result = CliRunner().invoke(app, ["publish", str(export), "--to-dir", str(tmp_path / "d")])
+    card_id = f"1000000001:{first.card.anchor_id}"
+    to_dir = ["--to-dir", str(tmp_path / "d")]
+    result = CliRunner().invoke(app, ["publish", str(export), *to_dir])
     assert result.exit_code == 0, result.output
     assert "warning: cards mentioning a participant: " in result.output
-    assert f"1000000001:{first.card.anchor_id}" in result.output
+    assert card_id in result.output
+    assert "left out; set publish_mentions = true" in result.output
+    left_out = int(result.output.split("documents: ")[1].split(" from ")[1].split()[0])
+    assert left_out < 73
     stats = CliRunner().invoke(app, ["stats", str(export)])
     assert "  current cards: 73, mentioning a participant: " in stats.output
     assert "mentioning a participant: 0" not in stats.output
+    assert card_id in stats.output
+
+    config = export.parent / "sarafan.toml"
+    config.write_text(
+        config.read_text("utf-8").replace("publish_mentions = false", "publish_mentions = true"),
+        "utf-8",
+    )
+    allowed = CliRunner().invoke(app, ["publish", str(export), *to_dir])
+    assert "published (publish_mentions = true)" in allowed.output
+    assert "documents: 5 from 73 cards" in allowed.output
 
 
 def test_publish_command_warns_about_failed_units(synthetic: Path, tmp_path: Path) -> None:

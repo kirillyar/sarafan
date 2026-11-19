@@ -259,8 +259,9 @@ uv run sarafan publish path/to/chat/result.json --to-dir docs/   # to files inst
   shrink the documents and delete topics left empty. `--partial` publishes
   anyway. Windows whose extraction failed are only a warning.
 - Cards whose text mentions a known participant (a username, with or
-  without `@`, or a display name of two or more words) are published but
-  listed by id in a warning, to check by hand; `stats` shows their count.
+  without `@`, or a display name of two or more words) are left out of the
+  documents and listed by id in a warning and in `stats`, to check by hand;
+  `publish_mentions = true` in `sarafan.toml` publishes them.
 
 `uv run sarafan notebook-check` checks the whole flow against a live
 open-notebook: it uploads one tiny invented document to a new notebook,

@@ -124,6 +124,8 @@ class ChatConfig(BaseModel):
     unit: Literal["windows", "episodes"] = "windows"
     topic_min_cards: int = Field(default=DEFAULT_TOPIC_MIN_CARDS, ge=1)
     topic_max_cards: int = Field(default=DEFAULT_TOPIC_MAX_CARDS, ge=1)
+    # Publish cards whose text mentions a known participant (left out by default).
+    publish_mentions: bool = False
     llm: LLMSettings = Field(default_factory=LLMSettings)
 
     @model_validator(mode="after")
@@ -211,12 +213,7 @@ def dump_config(config: ChatConfig) -> str:
     doc.add("window_max_tokens", config.window_max_tokens)
     doc.add(tomlkit.comment("What the card model reads: windows (default) or episodes."))
     doc.add("unit", config.unit)
-    doc.add(tomlkit.comment("Documents: a topic with fewer cards than topic_min_cards goes into"))
-    doc.add(
-        tomlkit.comment("the Misc document; one with more than topic_max_cards is split by year.")
-    )
-    doc.add("topic_min_cards", config.topic_min_cards)
-    doc.add("topic_max_cards", config.topic_max_cards)
+    _add_document_settings(doc, config)
     doc.add(tomlkit.nl())
 
     chat = tomlkit.table()
@@ -229,6 +226,18 @@ def dump_config(config: ChatConfig) -> str:
     doc.add(tomlkit.nl())
     doc.add("llm", _llm_table(config.llm))
     return tomlkit.dumps(doc)
+
+
+def _add_document_settings(doc: tomlkit.TOMLDocument, config: ChatConfig) -> None:
+    doc.add(tomlkit.comment("Documents: a topic with fewer cards than topic_min_cards goes into"))
+    doc.add(
+        tomlkit.comment("the Misc document; one with more than topic_max_cards is split by year.")
+    )
+    doc.add("topic_min_cards", config.topic_min_cards)
+    doc.add("topic_max_cards", config.topic_max_cards)
+    doc.add(tomlkit.comment("Cards mentioning a known participant (a username, or a display name"))
+    doc.add(tomlkit.comment("of two or more words) are left out of documents unless this is true."))
+    doc.add("publish_mentions", config.publish_mentions)
 
 
 def _llm_table(llm: LLMSettings) -> tomlkit.items.Table:

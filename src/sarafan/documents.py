@@ -57,7 +57,8 @@ class Documents:
     documents: list[Document] = field(default_factory=list)
     named: int = 0  # cards left out because they name a participant
     over_limit: int = 0  # cards above CARD_TOKEN_LIMIT, published anyway
-    # Ids of published cards whose text mentions a known participant.
+    # Ids of cards whose text mentions a known participant: left out unless
+    # `publish_mentions` is set in sarafan.toml.
     mentioning: list[str] = field(default_factory=list)
 
 
@@ -92,7 +93,8 @@ def build_documents(
     generated_at: dt.datetime,
     pseudonyms: Iterable[Pseudonym] = (),
 ) -> Documents:
-    """`pseudonyms`: the chat's people, to warn about cards that mention them."""
+    """`pseudonyms`: the chat's people; cards mentioning them are listed in
+    `mentioning` and left out unless `publish_mentions` is set."""
     result = Documents()
     pattern = participant_pattern(pseudonyms)
     titles = {t.title for t in config.topics}
@@ -103,6 +105,8 @@ def build_documents(
             continue
         if mentions_participant(card, pattern):
             result.mentioning.append(card.card_id)
+            if not config.publish_mentions:
+                continue
         by_topic.setdefault(card.topic, []).append(card)
     misc: list[Card] = []
     groups: list[tuple[str, list[Card]]] = []

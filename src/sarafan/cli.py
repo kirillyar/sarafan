@@ -594,7 +594,12 @@ def _documents(store: Store, workspace: Workspace, *, partial: bool) -> Document
     if built.mentioning:
         typer.echo(
             f"warning: cards mentioning a participant: {len(built.mentioning)} "
-            f"({', '.join(built.mentioning)}); published, check them by hand",
+            f"({', '.join(built.mentioning)}); "
+            + (
+                "published (publish_mentions = true)"
+                if workspace.config.publish_mentions
+                else "left out; set publish_mentions = true in sarafan.toml to include them"
+            ),
             err=True,
         )
     typer.echo(
@@ -664,8 +669,10 @@ def _echo_mentions(store: Store, config: ChatConfig) -> None:
     except SarafanError:  # no units built
         cards = []
     pattern = participant_pattern(store.load_pseudonyms())
-    mentioning = sum(mentions_participant(card, pattern) for card in cards)
-    typer.echo(f"  current cards: {len(cards)}, mentioning a participant: {mentioning}")
+    mentioning = [card.card_id for card in cards if mentions_participant(card, pattern)]
+    typer.echo(f"  current cards: {len(cards)}, mentioning a participant: {len(mentioning)}")
+    if mentioning:
+        typer.echo(f"    {', '.join(mentioning)}")
 
 
 def _echo_window_totals(store: Store) -> None:
