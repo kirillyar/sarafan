@@ -267,6 +267,8 @@ Part B, after publishing:
   (schema v11): a source is recorded as pending before sarafan waits for
   it, so an interrupted run's source is deleted by the next run. Cards
   naming a participant (`user_N`) are left out of documents.
+- [x] `publish_authors` (off by default): every card names the people it
+  relies on, linked to their messages, resolved locally at publish time.
 
 ### 14. Full run and README
 
