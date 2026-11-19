@@ -340,6 +340,19 @@ def test_ask_all_never_exceeds_the_budget() -> None:
     assert client.summary.cost <= budget
 
 
+@pytest.fixture
+def ctrl_c() -> Iterator[None]:
+    """Ctrl-C raises KeyboardInterrupt here, also where the run inherited it ignored.
+
+    A shell starts background jobs with SIGINT ignored, and Python then
+    installs no handler: the signal the fake sends would do nothing.
+    """
+    before = signal.signal(signal.SIGINT, signal.default_int_handler)
+    yield
+    signal.signal(signal.SIGINT, before)
+
+
+@pytest.mark.usefixtures("ctrl_c")
 def test_ctrl_c_while_waiting_keeps_the_requests_in_flight() -> None:
     provider = ThreadedProvider()
     client, cache, _ = _client(provider, concurrency=3)
@@ -371,6 +384,7 @@ def test_ctrl_c_in_the_caller_still_caches_the_requests_in_flight() -> None:
     assert len(provider.started) == 3  # nothing paid twice
 
 
+@pytest.mark.usefixtures("ctrl_c")
 def test_a_second_ctrl_c_quits_without_waiting() -> None:
     provider = ThreadedProvider()
     client, cache, _ = _client(provider, concurrency=2)
