@@ -1,11 +1,14 @@
 """Deterministic synthetic Telegram export with planted knowledge.
 
 The chat is about a fictional car. Known questions and answers (facts) are
-hidden among noise: greetings, off-topic talk, arguments, stickers, photos,
-bot posts and service messages. Conversations are interleaved, and some
-replies have no reply link. No LLM is involved: text comes from the
-templates in `templates_ru.toml`, so the same seed always gives the same
-bytes. The format follows docs/telegram-export-format.md.
+hidden among noise: greetings, off-topic talk, arguments, unanswered
+questions, stickers, photos, bot posts and service messages. Conversations
+are interleaved, and some replies have no reply link. Hard cases: a second
+question asked in the same conversation, an answer refuted much later, and
+an experience report whose author answers a follow-up question (one qa card
+expected). No LLM is involved: text comes from the templates in
+`templates_ru.toml`, so the same seed always gives the same bytes. The
+format follows docs/telegram-export-format.md.
 """
 
 import datetime as dt
@@ -34,10 +37,12 @@ P_LONG_PAUSE = 0.05  # hours pass before the next message
 P_EDITED = 0.15  # a knowledge message was edited
 P_REACTIONS = 0.7  # an answer got emoji reactions
 P_GENERAL = 0.2  # forum mode: a fact is discussed in General, not its topic
+LATE_OBJECTION_GAP = (40, 80)  # messages between an answer and its late refutation
 
 Role = Literal[
     "question",
     "answer",
+    "report",  # an experience report that a follow-up question asks about
     "confirmation",
     "objection",
     "thanks",
@@ -48,7 +53,11 @@ Role = Literal[
     "photo",
     "bot",
     "service",
+    "unanswered",  # a question nobody answers, and its bump
 ]
+
+# How a fact is planted; the evals report recall per case.
+Case = Literal["plain", "second_question", "refuted_later", "follow_up"]
 
 
 # Templates
@@ -66,6 +75,34 @@ class FactTemplate(BaseModel):
     objections: list[str] = []
     dispute: str = ""
     confirmations: list[str] = []  # fact-specific; the generic list otherwise
+    # Asked by the same person later in the conversation of that fact.
+    follows: str = ""
+    # The objections come much later, outside the conversation: the answer
+    # is refuted after the talk has moved on.
+    late_objections: bool = False
+    # A "qa" fact that starts as an experience report: the reporter answers a
+    # follow-up question about it. One qa card is expected, not two.
+    report: list[str] = []
+
+    @property
+    def case(self) -> Case:
+        if self.follows:
+            return "second_question"
+        if self.late_objections:
+            return "refuted_later"
+        if self.report:
+            return "follow_up"
+        return "plain"
+
+    @model_validator(mode="after")
+    def _check_shape(self) -> Self:
+        if (self.kind == "qa") != bool(self.question):
+            raise ValueError(f"{self.id}: a qa fact needs questions, an experience none")
+        if self.report and self.kind != "qa":
+            raise ValueError(f"{self.id}: a report with a follow-up question is a qa fact")
+        if self.late_objections and not self.objections:
+            raise ValueError(f"{self.id}: late_objections without objections")
+        return self
 
 
 class Templates(BaseModel):
@@ -80,6 +117,7 @@ class Templates(BaseModel):
     greetings: list[str]
     offtopic: list[list[str]]
     arguments: list[list[str]]
+    unanswered: list[list[str]]  # a question and maybe a bump, never answered
     facts: list[FactTemplate]
     # Forum mode: topic key (a fact topic, or "offtopic") -> topic title.
     forum_topics: dict[str, str]
@@ -90,6 +128,12 @@ class Templates(BaseModel):
         missing = {f.topic for f in self.facts} - set(self.forum_topics)
         if missing or "offtopic" not in self.forum_topics:
             raise ValueError(f"forum_topics lacks {sorted(missing) or ['offtopic']}")
+        earlier: dict[str, FactTemplate] = {}
+        for fact in self.facts:
+            base = earlier.get(fact.follows) if fact.follows else None
+            if fact.follows and (base is None or base.kind != "qa" or base.case != "plain"):
+                raise ValueError(f"{fact.id}: follows must name an earlier plain qa fact")
+            earlier[fact.id] = fact
         return self
 
 
@@ -108,13 +152,22 @@ class PlantedFact(BaseModel):
     topic: str
     kind: Literal["qa", "experience"]
     consensus: Literal["agreed", "disputed", "single"]
+    case: Case = "plain"
     question: str | None
     answer: str
     dispute: str | None
     question_message_id: int | None
     answer_message_id: int
+    report_message_id: int | None = None  # follow_up only
     confirmation_message_ids: list[int]
     objection_message_ids: list[int]
+    message_ids: list[int] = []  # every message of the fact, thanks included
+
+    @property
+    def key_message_ids(self) -> set[int]:
+        """The messages a card about this fact must rely on (one is enough)."""
+        ids = {self.answer_message_id, self.question_message_id, self.report_message_id}
+        return {i for i in ids if i is not None}
 
 
 class MessageRole(BaseModel):
@@ -219,12 +272,27 @@ class Generator:
 
     # Threads: each is a list of planned messages in their own order.
 
-    def fact_thread(self, fact: FactTemplate) -> list[Planned]:
-        expert, asker = self.rng.sample(self.people, 2)
+    def fact_thread(
+        self, fact: FactTemplate, asker: Person | None = None
+    ) -> tuple[list[Planned], Person, list[Planned]]:
+        """The fact's conversation, its asker, and objections that come much later."""
+        expert, chosen = self.rng.sample(self.people if asker is None else self._others(asker), 2)
+        asker = asker or chosen
         thread: list[Planned] = []
+        report = None
+        if fact.report:
+            report = Planned("report", expert, self._pick(fact.report), fact.id)
+            thread.append(report)
         question = None
         if fact.kind == "qa":
-            question = Planned("question", asker, self._pick(fact.question), fact.id)
+            question = Planned(
+                "question",
+                asker,
+                self._pick(fact.question),
+                fact.id,
+                reply_to=report,
+                reply_linked=report is not None and self.rng.random() < P_ANSWER_LINKED,
+            )
             thread.append(question)
         answer = Planned(
             "answer",
@@ -240,13 +308,19 @@ class Generator:
         reactors = self.rng.sample(self._others(expert, asker), confirming + len(fact.objections))
         for person in reactors[:confirming]:
             thread.append(self._reply("confirmation", person, answer, fact))
+        late: list[Planned] = []
         for person, text in zip(reactors[confirming:], fact.objections, strict=True):
-            thread.append(self._reply("objection", person, answer, fact, text))
+            objection = self._reply("objection", person, answer, fact, text)
+            if fact.late_objections:
+                objection.reply_linked = True  # the only way to tell what it refutes
+                late.append(objection)
+            else:
+                thread.append(objection)
         if question is not None and self.rng.random() < P_THANKS:
             thanks = Planned("thanks", asker, self._pick(self.templates.thanks), fact.id)
             thanks.reply_to, thanks.reply_linked = answer, False
             thread.append(thanks)
-        return thread
+        return thread, asker, late
 
     def _reply(
         self,
@@ -302,20 +376,32 @@ class Generator:
         return [Planned("service", person, extra={"action": "join_group_by_link"})]
 
     def plan(self) -> list[Planned]:
-        threads = [self.fact_thread(f) for f in self.templates.facts]
+        threads: list[list[Planned]] = []
+        conversations: dict[str, tuple[list[Planned], Person]] = {}
+        late: list[Planned] = []
+        for fact in self.templates.facts:
+            base = conversations.get(fact.follows) if fact.follows else None
+            thread, asker, refutations = self.fact_thread(fact, base[1] if base else None)
+            late += refutations
+            if base is not None:
+                base[0].extend(thread)  # the same asker goes on in the same conversation
+            else:
+                threads.append(thread)
+                conversations[fact.id] = (thread, asker)
         threads += [self.chain_thread("offtopic", lines) for lines in self.templates.offtopic]
         threads += [self.chain_thread("argument", lines) for lines in self.templates.arguments]
+        threads += [self.chain_thread("unanswered", lines) for lines in self.templates.unanswered]
         threads += [self.single_noise() for _ in range(len(self.templates.facts) * 5)]
         self.rng.shuffle(threads)
         for thread_id, thread in enumerate(threads):
             for message in thread:
                 message.thread_id = thread_id
         if not self.forum:
-            return self._interleave(threads)
+            return self._interleave(threads, late)
         # Forum mode draws extra random numbers only here, after everything
         # the default mode draws, and puts the topics first.
         topics = self._place_in_topics(threads, first_thread_id=len(threads) + 1)
-        return topics + self._interleave(threads)
+        return topics + self._interleave(threads, late)
 
     def _place_in_topics(self, threads: list[list[Planned]], first_thread_id: int) -> list[Planned]:
         admin = self.people[0]
@@ -343,7 +429,7 @@ class Generator:
                 message.topic = topic
         return list(topics.values())
 
-    def _interleave(self, threads: list[list[Planned]]) -> list[Planned]:
+    def _interleave(self, threads: list[list[Planned]], late: list[Planned]) -> list[Planned]:
         pending = list(threads)
         active: list[list[Planned]] = []
         result: list[Planned] = []
@@ -354,6 +440,13 @@ class Generator:
             result.append(thread.pop(0))
             if not thread:
                 active.remove(thread)
+        # Late refutations: well after their answer, in its conversation and topic.
+        for objection in late:
+            answer = objection.reply_to
+            assert answer is not None
+            objection.thread_id, objection.topic = answer.thread_id, answer.topic
+            at = result.index(answer) + self.rng.randint(*LATE_OBJECTION_GAP)
+            result.insert(min(at, len(result)), objection)
         # Pin one answer near the end, as admins do with useful messages.
         answers = [m for m in result if m.role == "answer"]
         admin = self.people[0]
@@ -480,19 +573,23 @@ def ground_truth(seed: int, plan: list[Planned], templates: Templates) -> Ground
         mine = [m for m in plan if m.fact_id == template.id]
         question = next((m for m in mine if m.role == "question"), None)
         answer = next(m for m in mine if m.role == "answer")
+        report = next((m for m in mine if m.role == "report"), None)
         facts.append(
             PlantedFact(
                 fact_id=template.id,
                 topic=template.topic,
                 kind=template.kind,
                 consensus=template.consensus,
+                case=template.case,
                 question=question.text if question else None,
                 answer=answer.text,
                 dispute=template.dispute or None,
                 question_message_id=question.message_id if question else None,
                 answer_message_id=answer.message_id,
+                report_message_id=report.message_id if report else None,
                 confirmation_message_ids=[m.message_id for m in mine if m.role == "confirmation"],
                 objection_message_ids=[m.message_id for m in mine if m.role == "objection"],
+                message_ids=sorted(m.message_id for m in mine),
             )
         )
     roles = [

@@ -258,10 +258,13 @@ uv run pytest
 
 Real chats never go into the repository. For tests, demos and evals, a
 generator builds a Telegram-format export about a fictional car, with known
-questions and answers hidden among greetings, off-topic talk, arguments,
-stickers, photos, bot posts and service messages; conversations interleave
-and some replies have no reply link. It uses templates, not an LLM, so the
-same seed always gives the same files:
+questions and answers (65 facts) hidden among greetings, off-topic talk,
+arguments, unanswered questions, stickers, photos, bot posts and service
+messages; conversations interleave and some replies have no reply link.
+Hard cases: a second question by the same person in the same conversation,
+an answer refuted much later, and an experience report whose author answers
+a follow-up question (one card expected). It uses templates, not an LLM, so
+the same seed always gives the same files:
 
 ```sh
 uv run python -m sarafan.synth --seed 42 --out demo
@@ -269,8 +272,9 @@ uv run sarafan init demo/result.json
 uv run sarafan prefilter demo/result.json
 ```
 
-`demo/ground_truth.json` lists every planted fact (topic, kind, consensus)
-with the ids of its question, answer, confirmation and objection messages,
+`demo/ground_truth.json` lists every planted fact (topic, kind, consensus,
+hard case) with the ids of its question, answer, report, confirmation and
+objection messages,
 and the role of every message (its conversation and the message it really
 answers, linked or not). The tests measure episode assembly on this chat:
 how often a question and its answer share an episode, and how many episodes

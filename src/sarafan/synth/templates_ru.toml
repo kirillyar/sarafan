@@ -155,6 +155,32 @@ arguments = [
   ],
 ]
 
+# Questions nobody answers (no card expected); each used once. The second
+# line, if any, is a bump by someone else that adds no answer.
+unanswered = [
+  [
+    "Кто-нибудь ставил на Стриж фаркоп? Какой брали?",
+    "Тоже интересно, поддержу вопрос.",
+  ],
+  [
+    "Где в городе можно поменять лобовое стекло на Стриж с подогревом?",
+  ],
+  [
+    "Ребят, что за писк из-под панели на холостых?",
+    "Ап, у меня такая же история.",
+  ],
+  [
+    "Есть ли у кого схема подключения штатной сигнализации?",
+  ],
+  [
+    "Как снять обшивку задней двери, чтобы не поломать клипсы?",
+    "Присоединяюсь к вопросу.",
+  ],
+  [
+    "Подойдут ли диски от Стрижа-кросс на обычный?",
+  ],
+]
+
 # Forum mode: topic titles by key. Keys are the `topic` values of the facts
 # below, plus "offtopic" for chats and arguments.
 [forum_topics]
@@ -164,6 +190,7 @@ electrics = "Электрика"
 brakes = "Тормоза"
 maintenance = "Обслуживание своими руками"
 service = "Сервис и гарантия"
+body = "Кузов и салон"
 offtopic = "Флуд"
 
 # Planted knowledge. Optional `confirmations` replace the generic ones for
@@ -172,6 +199,12 @@ offtopic = "Флуд"
 # "agreed" (answer confirmed), "disputed" (answer objected to) or "single"
 # (nobody reacted). Each list holds alternative phrasings; the first one is
 # the canonical text in the ground truth.
+#
+# Hard cases: `follows` names an earlier qa fact whose asker asks this one
+# later in the same conversation; `late_objections = true` refutes the answer
+# much later, after the talk has moved on; `report` makes a qa fact start as
+# an experience report whose author then answers the question (one qa card
+# expected, not an experience card and a qa card).
 [[facts]]
 id = "engine-oil"
 topic = "engine"
@@ -330,4 +363,667 @@ question = [
 ]
 answer = [
   "Только 95, на 92 появляется детонация на подъёмах.",
+]
+
+[[facts]]
+id = "oil-filter"
+topic = "engine"
+kind = "qa"
+consensus = "single"
+follows = "engine-oil"
+question = [
+  "А фильтр какой брать, оригинал или аналог?",
+]
+answer = [
+  "Аналог от Фильтрон подходит, номер ОР 520, разницы с оригиналом не заметил.",
+]
+
+[[facts]]
+id = "idle-rpm"
+topic = "engine"
+kind = "qa"
+consensus = "agreed"
+question = [
+  "Какие должны быть обороты на холостых после прогрева?",
+]
+answer = [
+  "Около 750–800 оборотов, на холодную до 1200 нормально.",
+]
+
+[[facts]]
+id = "coolant"
+topic = "engine"
+kind = "qa"
+consensus = "agreed"
+question = [
+  "Какой антифриз заливать? Красный или зелёный?",
+  "Что за тосол залит с завода?",
+]
+answer = [
+  "С завода красный G12, доливать только его, зелёный смешивать нельзя.",
+]
+
+[[facts]]
+id = "spark-plugs"
+topic = "engine"
+kind = "qa"
+consensus = "disputed"
+late_objections = true
+question = [
+  "Когда менять свечи на 1.6?",
+]
+answer = [
+  "Свечи меняю каждые 30 тысяч, иридиевые не нужны.",
+]
+objections = [
+  "Насчёт свечей выше писали про 30 тысяч: по новому регламенту там иридиевые на 60 тысяч, обычные ставить нельзя.",
+]
+dispute = "Одни меняют обычные свечи каждые 30 тысяч, по новому регламенту нужны иридиевые на 60 тысяч."
+
+[[facts]]
+id = "engine-noise"
+topic = "engine"
+kind = "experience"
+consensus = "agreed"
+answer = [
+  "Цокот на холодную оказался гидрокомпенсаторами, после замены масла на 5W-30 ушёл через неделю.",
+]
+
+[[facts]]
+id = "air-filter"
+topic = "engine"
+kind = "qa"
+consensus = "single"
+question = [
+  "Воздушный фильтр как часто меняете?",
+]
+answer = [
+  "Раз в 15 тысяч, а если ездить по грунтовкам, то каждые 10.",
+]
+
+[[facts]]
+id = "fuel-consumption"
+topic = "engine"
+kind = "qa"
+consensus = "disputed"
+question = [
+  "Какой у вас реальный расход в городе?",
+]
+answer = [
+  "Девять литров на сотню зимой и около восьми летом.",
+]
+objections = [
+  "У меня в пробках все одиннадцать, девять это по трассе.",
+]
+dispute = "Расход в городе называют от 8–9 до 11 литров на сотню в пробках."
+
+[[facts]]
+id = "summer-tyres"
+topic = "tyres"
+kind = "qa"
+consensus = "agreed"
+question = [
+  "Летнюю резину какую берёте, 16 или 17 дюймов?",
+]
+answer = [
+  "На 17 дисках 215/45 R17, но по ямам жёстко, на 16 комфортнее.",
+]
+
+[[facts]]
+id = "wheel-bolts"
+topic = "tyres"
+kind = "qa"
+consensus = "agreed"
+question = [
+  "Какой момент затяжки колёсных болтов?",
+]
+answer = [
+  "110 ньютон-метров, крест-накрест, после 50 км подтянуть.",
+]
+
+[[facts]]
+id = "spare-wheel"
+topic = "tyres"
+kind = "experience"
+consensus = "single"
+answer = [
+  "Докатка в багажнике держит 80 км/ч, я на ней 200 км проехал до шиномонтажа без проблем.",
+]
+
+[[facts]]
+id = "studs"
+topic = "tyres"
+kind = "qa"
+consensus = "disputed"
+question = [
+  "Шипы или липучка для города?",
+]
+answer = [
+  "Для города липучка, шипы на чистом асфальте только хуже тормозят.",
+]
+objections = [
+  "Не согласен, на гололёде во дворах без шипов никак.",
+]
+dispute = "Спорят, нужна ли в городе шипованная резина или хватает липучки."
+
+[[facts]]
+id = "tpms"
+topic = "tyres"
+kind = "qa"
+consensus = "agreed"
+report = [
+  "После смены резины загорелась лампа давления, хотя всё накачано нормально.",
+]
+question = [
+  "А как ты её погасил?",
+]
+answer = [
+  "Кнопкой сброса под рулём, держать пять секунд при включённом зажигании, потом 10 минут езды.",
+]
+
+[[facts]]
+id = "balancing"
+topic = "tyres"
+kind = "qa"
+consensus = "single"
+question = [
+  "Руль бьёт на 110, это балансировка?",
+]
+answer = [
+  "Скорее всего да, у меня так было, после балансировки всех колёс прошло.",
+]
+
+[[facts]]
+id = "headlight-bulb"
+topic = "electrics"
+kind = "qa"
+consensus = "agreed"
+question = [
+  "Какая лампа в ближнем свете?",
+  "Что за цоколь у ближнего?",
+]
+answer = [
+  "H7, меняется через капот, сначала снять резиновую крышку.",
+]
+
+[[facts]]
+id = "fuse-box"
+topic = "electrics"
+kind = "qa"
+consensus = "single"
+follows = "headlight-bulb"
+question = [
+  "И ещё, где блок предохранителей в салоне?",
+]
+answer = [
+  "Слева под рулём за крышкой, схема на обратной стороне крышки.",
+]
+
+[[facts]]
+id = "alarm-drain"
+topic = "electrics"
+kind = "experience"
+consensus = "agreed"
+answer = [
+  "Аккумулятор садился за неделю стоянки, оказалась сигнализация, ток утечки был 120 мА.",
+]
+
+[[facts]]
+id = "alternator"
+topic = "electrics"
+kind = "qa"
+consensus = "disputed"
+question = [
+  "Какое напряжение должно быть на заведённом?",
+]
+answer = [
+  "От 13.8 до 14.4 вольт, меньше 13.5 это генератор.",
+]
+objections = [
+  "У меня 14.7 и всё нормально, так что выше тоже бывает.",
+]
+dispute = "Нормой называют 13.8–14.4 В, но у кого-то 14.7 В без проблем."
+
+[[facts]]
+id = "drl"
+topic = "electrics"
+kind = "qa"
+consensus = "agreed"
+question = [
+  "Можно ли отключить дневные ходовые огни?",
+]
+answer = [
+  "Отключается в меню бортового компьютера, пункт Освещение, без дилера.",
+]
+
+[[facts]]
+id = "usb-charging"
+topic = "electrics"
+kind = "qa"
+consensus = "single"
+question = [
+  "Почему телефон от штатного USB еле заряжается?",
+]
+answer = [
+  "Там всего 0.5 ампера, поставил адаптер в прикуриватель на 2.4 ампера.",
+]
+
+[[facts]]
+id = "horn"
+topic = "electrics"
+kind = "qa"
+consensus = "agreed"
+report = [
+  "Перестал работать сигнал, предохранитель целый.",
+]
+question = [
+  "Нашёл в итоге причину?",
+]
+answer = [
+  "Да, окислился разъём на самом сигнале за решёткой, почистил и всё заработало.",
+]
+
+[[facts]]
+id = "brake-fluid"
+topic = "brakes"
+kind = "qa"
+consensus = "agreed"
+question = [
+  "Какую тормозную жидкость лить и как часто менять?",
+]
+answer = [
+  "DOT 4, менять раз в два года независимо от пробега.",
+]
+
+[[facts]]
+id = "rear-drums"
+topic = "brakes"
+kind = "qa"
+consensus = "single"
+question = [
+  "Сзади барабаны или диски?",
+]
+answer = [
+  "На 1.6 сзади барабаны, диски только на версии 2.0.",
+]
+
+[[facts]]
+id = "brake-squeal"
+topic = "brakes"
+kind = "experience"
+consensus = "agreed"
+answer = [
+  "Скрип тормозов убрал, смазав направляющие суппорта медной смазкой, колодки тут ни при чём.",
+]
+
+[[facts]]
+id = "abs-light"
+topic = "brakes"
+kind = "qa"
+consensus = "disputed"
+late_objections = true
+question = [
+  "Горит ABS, что смотреть первым делом?",
+]
+answer = [
+  "Первым делом датчик на переднем колесе, у меня был оборван провод.",
+]
+objections = [
+  "Про ABS тут раньше советовали датчик, а у меня горела из-за низкого заряда аккумулятора, датчик был ни при чём.",
+]
+dispute = "Одни винят датчик ABS на колесе, у других лампа горела из-за слабого аккумулятора."
+
+[[facts]]
+id = "handbrake"
+topic = "brakes"
+kind = "qa"
+consensus = "agreed"
+question = [
+  "Ручник плохо держит, где регулировать?",
+]
+answer = [
+  "Гайка под консолью между сиденьями, затягивать до 5–6 щелчков.",
+]
+
+[[facts]]
+id = "disc-wear"
+topic = "brakes"
+kind = "qa"
+consensus = "single"
+question = [
+  "Какая минимальная толщина передних дисков?",
+]
+answer = [
+  "Новый 22 мм, минимум 20 мм, выбито на ступице диска.",
+]
+
+[[facts]]
+id = "gearbox-oil"
+topic = "maintenance"
+kind = "qa"
+consensus = "disputed"
+question = [
+  "Масло в механике менять или оно на весь срок?",
+]
+answer = [
+  "Завод пишет на весь срок, но я менял на 60 тысяч, стало мягче включаться.",
+]
+objections = [
+  "Не трогай, если не хрустит, на весь срок значит на весь срок.",
+]
+dispute = "Одни меняют масло в коробке на 60 тысяч, другие считают, что оно залито на весь срок."
+
+[[facts]]
+id = "washer-fluid"
+topic = "maintenance"
+kind = "qa"
+consensus = "agreed"
+question = [
+  "Сколько литров входит в бачок омывателя?",
+]
+answer = [
+  "Четыре литра, горловина справа под капотом.",
+]
+
+[[facts]]
+id = "jack-points"
+topic = "maintenance"
+kind = "qa"
+consensus = "single"
+question = [
+  "Где правильно ставить домкрат?",
+]
+answer = [
+  "На порог у меток-вырезов, 20 см от колёсных арок.",
+]
+
+[[facts]]
+id = "serpentine-belt"
+topic = "maintenance"
+kind = "experience"
+consensus = "agreed"
+answer = [
+  "Поменял ремень генератора сам за полчаса, нужен ключ на 16 для натяжителя.",
+]
+
+[[facts]]
+id = "bulb-rear"
+topic = "maintenance"
+kind = "qa"
+consensus = "agreed"
+follows = "wipers"
+question = [
+  "А задний фонарь как снимается?",
+]
+answer = [
+  "Два винта со стороны багажника под заглушками, фонарь тянуть на себя.",
+]
+
+[[facts]]
+id = "tow-hook"
+topic = "maintenance"
+kind = "qa"
+consensus = "single"
+question = [
+  "Куда вкручивается буксировочный крюк?",
+]
+answer = [
+  "Справа в переднем бампере под заглушкой, резьба левая.",
+]
+
+[[facts]]
+id = "service-interval"
+topic = "maintenance"
+kind = "qa"
+consensus = "disputed"
+late_objections = true
+question = [
+  "Какой интервал ТО у Стрижа?",
+]
+answer = [
+  "ТО каждые 15 тысяч или раз в год, что раньше.",
+]
+objections = [
+  "По поводу ТО раз в 15 тысяч: с этого года регламент поменяли, теперь каждые 10 тысяч, проверил в новой книжке.",
+]
+dispute = "Интервал ТО называли 15 тысяч, но по новому регламенту теперь 10 тысяч."
+
+[[facts]]
+id = "warranty-length"
+topic = "service"
+kind = "qa"
+consensus = "agreed"
+question = [
+  "Какая гарантия на Стриж?",
+]
+answer = [
+  "Три года или 100 тысяч километров, на кузов от коррозии восемь лет.",
+]
+
+[[facts]]
+id = "recall"
+topic = "service"
+kind = "experience"
+consensus = "agreed"
+answer = [
+  "Приходило письмо об отзывной кампании по замку капота, у дилера поменяли за час бесплатно.",
+]
+
+[[facts]]
+id = "dealer-price"
+topic = "service"
+kind = "qa"
+consensus = "disputed"
+question = [
+  "Сколько стоит первое ТО у дилера?",
+]
+answer = [
+  "Отдал 12 тысяч рублей с маслом и фильтрами.",
+]
+objections = [
+  "У меня вышло 18, они ещё жидкости поменяли.",
+]
+dispute = "Цену первого ТО у дилера называют от 12 до 18 тысяч рублей."
+
+[[facts]]
+id = "warranty-repair"
+topic = "service"
+kind = "qa"
+consensus = "agreed"
+report = [
+  "По гарантии меняли стартер, ждал запчасть почти месяц.",
+]
+question = [
+  "А подменную машину на это время дали?",
+]
+answer = [
+  "Нет, подменную не дают, но дилер оплатил такси до работы по чекам.",
+]
+
+[[facts]]
+id = "independent-service"
+topic = "service"
+kind = "qa"
+consensus = "single"
+question = [
+  "Какую диагностику использовать, если не у дилера?",
+]
+answer = [
+  "Подходит любой сканер с OBD2, коды двигателя читаются стандартные.",
+]
+
+[[facts]]
+id = "software-update"
+topic = "service"
+kind = "qa"
+consensus = "agreed"
+question = [
+  "Обновление прошивки мультимедиа делают бесплатно?",
+]
+answer = [
+  "Да, на любом ТО у дилера бесплатно, занимает около 40 минут.",
+]
+
+[[facts]]
+id = "rust-wheel-arch"
+topic = "body"
+kind = "experience"
+consensus = "agreed"
+answer = [
+  "На третий год пошла рыжина на задних арках, по гарантии от коррозии перекрасили без вопросов.",
+]
+
+[[facts]]
+id = "door-seal"
+topic = "body"
+kind = "qa"
+consensus = "single"
+question = [
+  "Двери зимой примерзают, чем мазать уплотнители?",
+]
+answer = [
+  "Силиконовой смазкой, раз в месяц, и больше не примерзают.",
+]
+
+[[facts]]
+id = "trunk-volume"
+topic = "body"
+kind = "qa"
+consensus = "agreed"
+question = [
+  "Какой объём багажника у седана?",
+]
+answer = [
+  "480 литров, со сложенными сиденьями около 1200.",
+]
+
+[[facts]]
+id = "seat-heating"
+topic = "body"
+kind = "qa"
+consensus = "agreed"
+follows = "battery"
+question = [
+  "А подогрев сидений сильно сажает аккумулятор?",
+]
+answer = [
+  "Каждое сиденье берёт около 4 ампер, на заведённой машине это не страшно.",
+]
+
+[[facts]]
+id = "windshield-crack"
+topic = "body"
+kind = "experience"
+consensus = "single"
+answer = [
+  "Трещину на лобовом от камня заделали полимером за 2 тысячи, она дальше не пошла уже год.",
+]
+
+[[facts]]
+id = "roof-rails"
+topic = "body"
+kind = "qa"
+consensus = "disputed"
+question = [
+  "Какую нагрузку держат штатные рейлинги?",
+]
+answer = [
+  "По инструкции 75 кг вместе с поперечинами.",
+]
+objections = [
+  "У меня в книжке 50 кг, видимо зависит от года выпуска.",
+]
+dispute = "Допустимую нагрузку на рейлинги называют 75 кг и 50 кг."
+
+[[facts]]
+id = "interior-smell"
+topic = "body"
+kind = "qa"
+consensus = "agreed"
+report = [
+  "Из печки пошёл запах сырости, особенно когда включаешь кондиционер.",
+]
+question = [
+  "Чем в итоге вылечил?",
+]
+answer = [
+  "Почистил испаритель пенным очистителем через дренаж и поменял салонный фильтр, запах ушёл.",
+]
+
+[[facts]]
+id = "paint-code"
+topic = "body"
+kind = "qa"
+consensus = "single"
+question = [
+  "Где найти код краски?",
+]
+answer = [
+  "На табличке в проёме водительской двери, три символа после слова Paint.",
+]
+
+[[facts]]
+id = "ac-refill"
+topic = "body"
+kind = "qa"
+consensus = "agreed"
+question = [
+  "Сколько фреона в кондиционере?",
+]
+answer = [
+  "450 грамм R134a, заправка раз в 3–4 года.",
+]
+
+[[facts]]
+id = "mirror-fold"
+topic = "body"
+kind = "qa"
+consensus = "single"
+question = [
+  "Зеркала складываются с кнопки?",
+]
+answer = [
+  "Только в комплектации Люкс, в остальных руками.",
+]
+
+[[facts]]
+id = "clutch-wear"
+topic = "maintenance"
+kind = "experience"
+consensus = "agreed"
+answer = [
+  "Сцепление прошло 120 тысяч и начало пробуксовывать, менял корзину, диск и выжимной одним комплектом.",
+]
+
+[[facts]]
+id = "snow-chains"
+topic = "tyres"
+kind = "qa"
+consensus = "single"
+question = [
+  "Цепи противоскольжения на 205/55 R16 влезают?",
+]
+answer = [
+  "Влезают тонкие 9 мм, толще будут цеплять за подкрылок.",
+]
+
+[[facts]]
+id = "parking-sensors"
+topic = "electrics"
+kind = "qa"
+consensus = "agreed"
+question = [
+  "Парктроники ложно пищат в дождь, это нормально?",
+]
+answer = [
+  "Да, у всех так, датчики надо протирать, и после мойки проходит.",
+]
+
+[[facts]]
+id = "thermostat"
+topic = "engine"
+kind = "experience"
+consensus = "single"
+answer = [
+  "Зимой печка дула еле тёплым, заменил термостат на 89 градусов, стало жарко через 10 минут.",
 ]

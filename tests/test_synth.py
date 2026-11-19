@@ -17,7 +17,7 @@ from sarafan.synth import GroundTruth, generate, write
 from sarafan.synth.generator import CHAT_ID, LOCAL_OFFSET, Templates, load_templates
 from sarafan.workspace import init_workspace, open_workspace
 
-KNOWLEDGE_ROLES = {"question", "answer", "confirmation", "objection"}
+KNOWLEDGE_ROLES = {"question", "answer", "report", "confirmation", "objection"}
 
 
 @pytest.fixture(scope="module")
@@ -178,10 +178,12 @@ def test_ground_truth_threads(demo: tuple[dict[str, Any], GroundTruth]) -> None:
             assert parent.thread_id == message.thread_id
         else:
             assert not message.reply_linked
-    # A thread holds one fact at most, and every fact has its own thread.
-    assert all(len(facts) == 1 for facts in threads.values())
+    # A thread holds one fact, or a fact and the second question of its asker;
+    # every other fact has its own thread.
+    second = {f.fact_id for f in truth.facts if f.case == "second_question"}
+    assert all(len(facts - second) == 1 for facts in threads.values())
     fact_threads = [t for t, facts in threads.items() if facts != {None}]
-    assert len(fact_threads) == len(truth.facts)
+    assert len(fact_threads) == len(truth.facts) - len(second)
     unlinked = [m for m in truth.messages if m.reply_to is not None and not m.reply_linked]
     assert any(m.role in {"offtopic", "argument"} for m in unlinked)
 
@@ -281,6 +283,65 @@ def test_forum_command_line(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
         runpy.run_module("sarafan.synth", run_name="__main__")
     assert exc_info.value.code == 0
     assert json.loads((out / "ground_truth.json").read_text("utf-8"))["topics"]
+
+
+def test_hard_cases(demo: tuple[dict[str, Any], GroundTruth]) -> None:
+    export, truth = demo
+    messages = _by_id(export)
+    roles = {m.message_id: m for m in truth.messages}
+    facts = {f.fact_id: f for f in truth.facts}
+    templates = {f.id: f for f in load_templates().facts}
+    assert 60 <= len(truth.facts) <= 80
+    cases = Counter(f.case for f in truth.facts)
+    assert all(cases[c] >= 3 for c in ("second_question", "refuted_later", "follow_up"))
+    for fact in truth.facts:
+        assert fact.key_message_ids <= set(fact.message_ids)
+        assert {roles[i].fact_id for i in fact.message_ids} == {fact.fact_id}
+        if fact.case == "second_question":
+            base = facts[templates[fact.fact_id].follows]
+            assert fact.question_message_id is not None
+            assert base.question_message_id is not None
+            first, then = roles[base.question_message_id], roles[fact.question_message_id]
+            assert first.thread_id == then.thread_id
+            assert then.message_id > base.answer_message_id
+            asked_by = {messages[i]["from_id"] for i in (first.message_id, then.message_id)}
+            assert len(asked_by) == 1  # the same person asks both
+        if fact.case == "refuted_later":
+            (late,) = fact.objection_message_ids
+            assert late - fact.answer_message_id >= 40
+            assert roles[late].reply_linked
+            assert roles[late].reply_to == fact.answer_message_id
+        if fact.case == "follow_up":
+            assert fact.kind == "qa"
+            report, question = fact.report_message_id, fact.question_message_id
+            assert report is not None
+            assert question is not None
+            assert report < question < fact.answer_message_id
+            assert roles[report].role == "report"
+            assert roles[question].reply_to == report
+            author = messages[fact.answer_message_id]["from_id"]
+            assert messages[report]["from_id"] == author  # the reporter answers
+        else:
+            assert fact.report_message_id is None
+    unanswered = [m for m in truth.messages if m.role == "unanswered"]
+    assert len({m.thread_id for m in unanswered}) == len(load_templates().unanswered)
+    assert all(m.fact_id is None for m in unanswered)
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"follows": "no-such-fact"}, "follows must name an earlier plain qa fact"),
+        ({"kind": "experience"}, "a qa fact needs questions"),
+        ({"report": ["x"], "kind": "experience", "question": []}, "is a qa fact"),
+        ({"late_objections": True, "objections": []}, "late_objections without objections"),
+    ],
+)
+def test_template_shapes_are_checked(change: dict[str, Any], message: str) -> None:
+    data = load_templates().model_dump()
+    data["facts"][1] |= change
+    with pytest.raises(ValueError, match=message):
+        Templates.model_validate(data)
 
 
 def test_templates_need_a_title_for_every_fact_topic() -> None:
