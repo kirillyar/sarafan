@@ -18,7 +18,20 @@ PAGE_SIZE = 100  # the most GET /api/sources returns at once
 
 
 class OpenNotebookError(SarafanError):
-    """open-notebook is unreachable or answered with an error."""
+    """open-notebook is unreachable or answered with an error.
+
+    `status` and `detail` are set when it answered (None when unreachable).
+    """
+
+    def __init__(self, message: str, status: int | None = None, detail: str = "") -> None:
+        super().__init__(message)
+        self.status = status
+        self.detail = detail
+
+
+# What GET /api/commands/jobs/{id} answers for a job id it does not know
+# (docs/open-notebook-api.md); other errors there mean nothing about the job.
+UNKNOWN_JOB = (500, "Failed to fetch job status")
 
 
 @dataclass(frozen=True)
@@ -82,9 +95,11 @@ class OpenNotebookClient:
                 f"open-notebook at {self.url} asks for a password: set OPEN_NOTEBOOK_PASSWORD"
             )
         if response.is_error:
+            detail = _detail(response)
             raise OpenNotebookError(
-                f"open-notebook: {method} {path} failed with {response.status_code}: "
-                f"{_detail(response)}"
+                f"open-notebook: {method} {path} failed with {response.status_code}: {detail}",
+                status=response.status_code,
+                detail=detail,
             )
         try:
             return response.json()
@@ -159,8 +174,14 @@ class OpenNotebookClient:
             raise OpenNotebookError(f"open-notebook started no embedding job for {source_id}")
         return str(command)
 
-    def job(self, command_id: str) -> Job:
-        data = self._call("GET", f"/commands/jobs/{command_id}")
+    def job(self, command_id: str) -> Job | None:
+        """The job's state; None when open-notebook answers that it does not know it."""
+        try:
+            data = self._call("GET", f"/commands/jobs/{command_id}")
+        except OpenNotebookError as exc:
+            if (exc.status, exc.detail) == UNKNOWN_JOB:
+                return None
+            raise
         result = data.get("result") or {}
         success = result.get("success")
         return Job(

@@ -25,7 +25,7 @@ from sarafan.publish import (
     run_notebook_check,
 )
 from sarafan.storage import Store
-from tests.opennotebook_fake import URL, FakeOpenNotebook, serve
+from tests.opennotebook_fake import URL, FakeJob, FakeOpenNotebook, serve
 
 CHAT_ID = 1234
 NOTEBOOK = "Cars"
@@ -294,8 +294,9 @@ def test_timeout_keeps_the_source_pending_until_open_notebook_is_done(store: Sto
         assert report.created == ["Example Club — Engine"]
         assert report.removed == 0
         assert report.warnings == [
-            "a source of 'Engine' from an interrupted run is still being embedded "
-            "(job running); it is kept pending and deleted by a later run"
+            f"source {second.source_id} of 'Engine' from an interrupted run may still be "
+            "being embedded (job running); it stays pending, and a later run deletes it "
+            "once that is over"
         ]
         assert second.source_id in fake.sources
         assert sorted(s.state for s in store.load_sources()) == ["live", "pending"]
@@ -308,29 +309,79 @@ def test_timeout_keeps_the_source_pending_until_open_notebook_is_done(store: Sto
     assert list(fake.sources) == [live.source_id]
 
 
-def test_pending_source_whose_job_open_notebook_forgot_is_cleaned_up(store: Store) -> None:
+def _pending(store: Store, source_id: str, notebook_id: str, command: str) -> None:
+    store.save_source(
+        PublishedSource(
+            chat_id=CHAT_ID,
+            source_id=source_id,
+            document_key="Engine",
+            notebook_id=notebook_id,
+            content_hash="h",
+            state="pending",
+            published_at=dt.datetime(2025, 1, 1, tzinfo=dt.UTC),
+            embed_command=command,
+        )
+    )
+
+
+@pytest.mark.parametrize("error", [503, 502, 500, "timeout"])
+def test_pending_source_is_kept_when_its_job_cannot_be_asked_about(
+    store: Store, error: int | str
+) -> None:
     fake = FakeOpenNotebook()
     notebook_id = fake.add_notebook(NOTEBOOK)
     left = fake.add_source(notebook_id, "Example Club — Engine")
-    for source_id in (left, "source:already-gone"):
-        store.save_source(
-            PublishedSource(
-                chat_id=CHAT_ID,
-                source_id=source_id,
-                document_key="Engine",
-                notebook_id=notebook_id,
-                content_hash="h",
-                state="pending",
-                published_at=dt.datetime(2025, 1, 1, tzinfo=dt.UTC),
-                embed_command="command:forgotten",  # open-notebook answers 500 for it
-            )
-        )
+    fake.jobs["command:busy"] = FakeJob(left, ["running"])
+    _pending(store, left, notebook_id, "command:busy")
+    fake.job_errors = [error]
     with serve(fake), OpenNotebookClient(URL) as client:
         report = _publisher(client, store).publish([_doc("Engine")])
-    assert report.warnings == []
-    assert report.removed == 2
-    assert left in fake.deleted
-    assert [s.state for s in store.load_sources()] == ["live"]
+    assert f"source {left} of 'Engine'" in report.warnings[0]
+    assert "job status unavailable" in report.warnings[0]
+    assert left in fake.sources
+    assert left not in fake.deleted
+    assert sorted(s.state for s in store.load_sources()) == ["live", "pending"]
+
+
+def test_pending_source_whose_job_open_notebook_forgot(store: Store) -> None:
+    fake = FakeOpenNotebook()
+    notebook_id = fake.add_notebook(NOTEBOOK)
+    embedded = fake.add_source(notebook_id, "Example Club — Engine")  # 3 chunks
+    unembedded = fake.add_source(notebook_id, "Example Club — Engine")
+    fake.sources[unembedded].chunks = 0
+    # open-notebook answers 500 "Failed to fetch job status" for all three.
+    _pending(store, embedded, notebook_id, "command:forgotten-1")
+    _pending(store, unembedded, notebook_id, "command:forgotten-2")
+    _pending(store, "source:already-gone", notebook_id, "command:forgotten-3")
+    with serve(fake), OpenNotebookClient(URL) as client:
+        report = _publisher(client, store).publish([_doc("Engine")])
+    assert report.removed == 2  # the embedded one and the one already gone
+    assert embedded in fake.deleted
+    assert unembedded in fake.sources  # its job may not have written yet
+    assert report.warnings == [
+        f"source {unembedded} of 'Engine' from an interrupted run may still be being "
+        "embedded (open-notebook no longer knows its job, and it has no chunks yet); it "
+        "stays pending, and a later run deletes it once that is over"
+    ]
+    assert sorted((s.source_id == unembedded, s.state) for s in store.load_sources()) == [
+        (False, "live"),
+        (True, "pending"),
+    ]
+
+
+def test_an_embedding_job_open_notebook_forgets_while_waiting_keeps_the_source(
+    store: Store,
+) -> None:
+    fake = FakeOpenNotebook(forget_jobs=True)
+    with (
+        serve(fake),
+        OpenNotebookClient(URL) as client,
+        pytest.raises(SarafanError, match="does not know the embedding job"),
+    ):
+        _publisher(client, store).publish([_doc("Engine")])
+    [source] = store.load_sources()
+    assert source.state == "pending"
+    assert source.source_id in fake.sources
 
 
 def test_no_embedded_chunks_after_the_job_is_a_failure(store: Store) -> None:

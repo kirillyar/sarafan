@@ -43,8 +43,7 @@ def test_failed_job_reports_its_error() -> None:
         assert client.job(command) == Job(
             status="completed", success=False, chunks=0, error="Embedding count mismatch"
         )
-        with pytest.raises(OpenNotebookError, match="Failed to fetch job status"):
-            client.job("command:unknown")
+        assert client.job("command:unknown") is None  # the answer for an unknown id
 
 
 def test_password_is_sent_as_bearer_token() -> None:
@@ -80,6 +79,21 @@ def test_unreachable() -> None:
             pytest.raises(OpenNotebookError, match=f"cannot reach open-notebook at {URL}"),
         ):
             client.model_defaults()
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        httpx.Response(500, json={"detail": "Database unavailable"}),
+        httpx.Response(503, text="restarting"),
+    ],
+)
+def test_only_the_unknown_job_answer_means_unknown(response: httpx.Response) -> None:
+    with respx.mock(base_url=URL) as router:
+        router.get("/api/commands/jobs/command:x").mock(return_value=response)
+        with OpenNotebookClient(URL) as client, pytest.raises(OpenNotebookError) as caught:
+            client.job("command:x")
+    assert caught.value.status == response.status_code
 
 
 def test_embedding_without_a_job_is_an_error() -> None:

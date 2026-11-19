@@ -53,6 +53,10 @@ class FakeOpenNotebook:
     lost_creates: int = 0
     # Creates that fail with 500 before storing anything.
     failed_creates: int = 0
+    # Answers to job status requests before the real one: a status code, or
+    # "timeout" for a request that times out.
+    job_errors: list[int | str] = field(default_factory=list)
+    forget_jobs: bool = False  # jobs vanish from the job store once started
     calls: list[str] = field(default_factory=list)
     _ids: Iterator[int] = field(default_factory=lambda: itertools.count(1))
 
@@ -250,7 +254,8 @@ class FakeOpenNotebook:
                 },
             )
         command_id = self.new_id("command")
-        self.jobs[command_id] = FakeJob(source.id, list(self.job_statuses), self.job_success)
+        if not self.forget_jobs:
+            self.jobs[command_id] = FakeJob(source.id, list(self.job_statuses), self.job_success)
         return httpx.Response(
             200,
             json={
@@ -263,6 +268,11 @@ class FakeOpenNotebook:
         )
 
     def _job(self, request: httpx.Request, command_id: str) -> httpx.Response:
+        if self.job_errors:
+            error = self.job_errors.pop(0)
+            if error == "timeout":
+                raise httpx.ReadTimeout("timed out", request=request)
+            return httpx.Response(int(error), json={"detail": "Service unavailable"})
         job = self.jobs.get(command_id)
         if job is None:
             return httpx.Response(500, json={"detail": "Failed to fetch job status"})

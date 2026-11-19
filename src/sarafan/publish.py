@@ -241,8 +241,9 @@ class OpenNotebookPublisher:
             busy = self._embedding_busy(source)
             if busy:
                 warnings.append(
-                    f"a source of {source.document_key!r} from an interrupted run is still "
-                    f"being embedded ({busy}); it is kept pending and deleted by a later run"
+                    f"source {source.source_id} of {source.document_key!r} from an interrupted "
+                    f"run may still be being embedded ({busy}); it stays pending, and a later "
+                    "run deletes it once that is over"
                 )
                 continue
             self._remove(source)
@@ -255,12 +256,18 @@ class OpenNotebookPublisher:
             return ""  # embedding never started
         try:
             job = self.client.job(source.embed_command)
-        except OpenNotebookError:
-            # open-notebook no longer knows the job (it answers 500 for an
-            # unknown id): its record is gone, so the job is long over. Kept
-            # pending, the source would be warned about on every run.
+        except OpenNotebookError as exc:
+            # A timeout or a restart says nothing about the job.
+            return f"job status unavailable: {exc}"
+        if job is not None:
+            return "" if job.status in _JOB_OVER else f"job {job.status}"
+        # open-notebook no longer knows the job. Its chunks are written in one
+        # bulk insert, so chunks on the source mean the job finished; a source
+        # already gone has nothing left to delete.
+        chunks = self.client.embedded_chunks(source.source_id)
+        if chunks is None or chunks > 0:
             return ""
-        return "" if job.status in _JOB_OVER else f"job {job.status}"
+        return "open-notebook no longer knows its job, and it has no chunks yet"
 
     def _remove(self, source: PublishedSource) -> None:
         """Delete a source sarafan stored, then forget it (also if it was already gone)."""
@@ -387,6 +394,10 @@ class Waiter:
             started(command)
         while True:
             job = client.job(command)
+            if job is None:  # not EmbeddingFailed: the job may still write chunks
+                raise SarafanError(
+                    f"open-notebook does not know the embedding job {command} of {title!r}"
+                )
             if job.status == "completed":
                 if not job.success or job.chunks == 0:
                     raise EmbeddingFailed(f"embedding {title!r} failed: {job.error or 'no chunks'}")
