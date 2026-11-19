@@ -359,7 +359,9 @@ fewer and fuller cards. It works inside each topic, in two steps:
   joined group above 50 cards would be too long a list for that: it falls
   back to the groups the requests returned, and the run says how many did.
   If that second grouping fails, its cards stay as they are, with the
-  reason stored; the rest of the topic is merged.
+  reason stored, and the rest of the topic is merged; a failed recheck or
+  merge is tried again by the next `sarafan dedup` run, and the run says
+  how many groups are still failing.
 - **Merging.** One request per group shows the full cards. The model writes
   one card per set of cards that really ask the same question and may keep
   any card apart. The answer keeps what the answers agree on and records

@@ -973,10 +973,13 @@ def _echo_dedup(run: DedupRun, cost: float) -> None:
             f"joined groups above {RECHECK_CAP} cards, split back into the groups the "
             f"requests returned: {run.capped}"
         )
-    if run.unchecked:
+    if run.rechecked:
+        typer.echo(f"rechecks that failed before, tried again: {run.rechecked}")
+    if run.still_failing:
         typer.echo(
-            f"warning: the recheck of {run.unchecked} joined groups failed; their cards are "
-            "kept as they are",
+            f"warning: {run.still_failing} groups still failing (their merge, or the recheck "
+            "of a joined group); their cards are published as they are; run `sarafan dedup` "
+            "again to retry them",
             err=True,
         )
     if not run.counts:

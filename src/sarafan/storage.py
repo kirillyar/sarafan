@@ -353,6 +353,26 @@ MIGRATIONS: tuple[str, ...] = (
         PRIMARY KEY (chat_id, topic, group_no, position)
     );
     """,
+    # Version 13: a dedup group whose recheck failed has a status of its own,
+    # 'unchecked', so the next run tries it again. SQLite cannot change a
+    # CHECK constraint, so dedup_groups is copied into a new table; every row
+    # is kept as it is.
+    """
+    CREATE TABLE dedup_groups_v13 (
+        chat_id INTEGER NOT NULL,
+        topic TEXT NOT NULL,
+        group_no INTEGER NOT NULL,
+        member_ids TEXT NOT NULL,
+        status TEXT NOT NULL
+            CHECK (status IN ('pending', 'merged', 'kept', 'failed', 'unchecked')),
+        reason TEXT NOT NULL,
+        PRIMARY KEY (chat_id, topic, group_no)
+    );
+    INSERT INTO dedup_groups_v13
+        SELECT chat_id, topic, group_no, member_ids, status, reason FROM dedup_groups;
+    DROP TABLE dedup_groups;
+    ALTER TABLE dedup_groups_v13 RENAME TO dedup_groups;
+    """,
 )
 
 SCHEMA_VERSION = len(MIGRATIONS)
@@ -377,7 +397,11 @@ class CardCandidate:
     tokens: int  # estimated tokens of the card's text
 
 
-DedupStatus = Literal["pending", "merged", "kept", "failed"]
+# pending: no merge answer yet; merged; kept: the model merged nothing;
+# failed: the merge request failed; unchecked: a joined group whose recheck
+# failed. Failed and unchecked groups keep their cards as they are and are
+# tried again by the next run.
+DedupStatus = Literal["pending", "merged", "kept", "failed", "unchecked"]
 
 
 @dataclass(frozen=True)
@@ -386,8 +410,8 @@ class DedupGroup:
 
     group_no: int
     member_ids: list[int]  # anchor ids of the grouped cards
-    status: DedupStatus  # pending: no merge answer yet; kept: the model merged nothing
-    reason: str  # why a merge failed or kept the cards apart
+    status: DedupStatus
+    reason: str  # why a merge or recheck failed, or the cards were kept apart
     cards: list[tuple[Card, int]]  # merged cards with their tokens in document form
 
 
@@ -401,7 +425,7 @@ class DedupTopic:
 
     @property
     def complete(self) -> bool:
-        """Every group has its merge answer (or failed)."""
+        """Every group has its merge answer (or failed, or its recheck did)."""
         return all(group.status != "pending" for group in self.groups)
 
 
@@ -1033,6 +1057,27 @@ class Store:
                 (
                     (*key, position, card.model_dump_json(), tokens)
                     for position, (card, tokens) in enumerate(cards)
+                ),
+            )
+
+    def replace_dedup_group(self, topic: str, group_no: int, groups: Iterable[list[int]]) -> None:
+        """Put these groups (pending) in place of one group, e.g. after a recheck."""
+        key = (self.chat_id, topic)
+        with self.transaction():
+            for table in ("dedup_cards", "dedup_groups"):
+                self.conn.execute(
+                    f"DELETE FROM {table} WHERE chat_id = ? AND topic = ? AND group_no = ?",
+                    (*key, group_no),
+                )
+            (last,) = self.conn.execute(
+                "SELECT max(group_no) FROM dedup_groups WHERE chat_id = ? AND topic = ?", key
+            ).fetchone()
+            first = max(group_no, -1 if last is None else last) + 1
+            self.conn.executemany(
+                "INSERT INTO dedup_groups VALUES (?, ?, ?, ?, 'pending', '')",
+                (
+                    (*key, number, json.dumps(members))
+                    for number, members in enumerate(groups, start=first)
                 ),
             )
 

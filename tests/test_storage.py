@@ -394,6 +394,13 @@ def test_dedup_results(store: Store) -> None:
     with pytest.raises(ValueError, match="no dedup group 5"):
         store.save_dedup_merge("Engine oil", 5, status="kept")
 
+    store.save_dedup_merge("Engine oil", 0, status="unchecked", reason="recheck failed: x")
+    store.replace_dedup_group("Engine oil", 0, [[10], [30, 40]])
+    replaced = store.load_dedup()["Engine oil"].groups
+    assert [(g.group_no, g.member_ids, g.status) for g in replaced] == [
+        (1, [10], "pending"),
+        (2, [30, 40], "pending"),
+    ]
     assert store.delete_dedup(["Tyres", "Brakes"]) == 1
     assert set(store.load_dedup()) == {"Engine oil"}
     assert store.delete_dedup() == 1
@@ -424,3 +431,26 @@ def test_version_11_rows_are_kept(tmp_path: Path) -> None:
     with Store.open(path, CHAT_ID) as s:
         assert [c.card for c in s.load_candidates("windows", 2)] == [_card()]
         assert s.load_dedup() == {}
+
+
+def test_version_12_dedup_rows_are_kept(tmp_path: Path) -> None:
+    path = tmp_path / "state.sqlite"
+    conn = sqlite3.connect(path)
+    conn.executescript("".join(MIGRATIONS[:12]) + "PRAGMA user_version = 12;")
+    conn.execute("INSERT INTO dedup_topics VALUES (?, 'Engine oil', 1, 'c', 'r', 0)", (CHAT_ID,))
+    conn.execute(
+        "INSERT INTO dedup_groups VALUES (?, 'Engine oil', 0, '[10, 20]', 'failed', 'x')",
+        (CHAT_ID,),
+    )
+    with pytest.raises(sqlite3.IntegrityError):  # v12 knows no 'unchecked'
+        conn.execute(
+            "INSERT INTO dedup_groups VALUES (?, 'Engine oil', 1, '[30, 40]', 'unchecked', '')",
+            (CHAT_ID,),
+        )
+    conn.commit()
+    conn.close()
+    with Store.open(path, CHAT_ID) as s:
+        (group,) = s.load_dedup()["Engine oil"].groups
+        assert (group.member_ids, group.status, group.reason) == ([10, 20], "failed", "x")
+        s.save_dedup_merge("Engine oil", 0, status="unchecked", reason="recheck failed: y")
+        assert s.load_dedup()["Engine oil"].groups[0].status == "unchecked"

@@ -497,7 +497,7 @@ def group_topics(
         if isinstance(answer, LLMError):
             members = sorted(card.anchor_id for card in cards)
             topic.groups.append(members)
-            topic.unchecked[tuple(members)] = f"recheck failed, cards kept as they are: {answer}"
+            topic.unchecked[tuple(members)] = f"recheck failed: {answer}"
         else:
             topic.groups += [sorted(g) for g in answer_groups(answer, cards)]
     for topic in topics:
@@ -612,8 +612,12 @@ def apply_dedup(
         applied.cards.extend(merged)
         applied.merged += len(merged)
         applied.replaced += len(replaced)
-        applied.failed += sum(group.status == "failed" for group in result.groups)
+        applied.failed += sum(group.status in FAILING for group in result.groups)
     return applied
+
+
+# Groups whose cards stay as they are until the next run tries them again.
+FAILING = frozenset({"failed", "unchecked"})
 
 
 # The stage
@@ -649,7 +653,11 @@ class DedupRun:
     counts: list[TopicCounts] = field(default_factory=list)  # current topics, after the run
     largest_recheck: int = 0  # cards of the largest joined group grouped again in one request
     capped: int = 0  # joined groups above RECHECK_CAP, split back into the answers' groups
-    unchecked: int = 0  # joined groups whose recheck failed: their cards kept as they are
+    unchecked: int = 0  # joined groups whose recheck failed in this run
+    rechecked: int = 0  # groups whose recheck failed before and was tried again
+    # Groups of current topics left failing after the run (merge or recheck):
+    # their cards are published as they are, the next run tries them again.
+    still_failing: int = 0
     estimated_cost: float | None = None  # dry run: requests known now
     projected_cost: float | None = None  # dry run: merges of topics not grouped yet
     stopped: str = ""
@@ -689,7 +697,9 @@ def run_dedup(  # noqa: PLR0913 - one stage run with its options
     if dry_run:
         return _estimate(client, config, run, pending, stored, by_topic, fingerprint)
     try:
-        run.grouping_requests = group_topics(
+        # Rechecks that failed in an earlier run, in topics grouped then.
+        run.rechecked = _recheck_again(store, client, config, by_topic, fingerprint)
+        run.grouping_requests = run.rechecked + group_topics(
             client, config, pending, progress=progress("dedup: grouping") if progress else None
         )
     except (BudgetExceeded, ProviderError) as exc:
@@ -708,7 +718,48 @@ def run_dedup(  # noqa: PLR0913 - one stage run with its options
     if sample is None and not run.stopped:
         store.delete_dedup([t for t in store.load_dedup() if t not in by_topic])
     run.counts = topic_counts(store.load_dedup(), by_topic, fingerprint)
+    run.still_failing = sum(c.failed for c in run.counts)
     return run
+
+
+def _unchecked(
+    stored: Mapping[str, DedupTopic], by_topic: Mapping[str, list[Card]], fingerprint: str
+) -> list[tuple[str, DedupGroup, list[Card]]]:
+    """Groups whose recheck failed, in current topics, with their cards in date order."""
+    return [
+        (topic, group, by_date(c for c in by_topic[topic] if c.anchor_id in group.member_ids))
+        for topic, result in stored.items()
+        if topic in by_topic and is_current(result, by_topic[topic], fingerprint)
+        for group in result.groups
+        if group.status == "unchecked"
+    ]
+
+
+def _recheck_again(
+    store: Store,
+    client: LLMClient,
+    config: ChatConfig,
+    by_topic: Mapping[str, list[Card]],
+    fingerprint: str,
+) -> int:
+    """Group again the joined groups whose recheck failed; returns the requests made.
+
+    A group that gets an answer is replaced by the groups found in it, which
+    the merge step then takes; one that fails again keeps its cards and the
+    new reason.
+    """
+    todo = _unchecked(store.load_dedup(), by_topic, fingerprint)
+    jobs = [(grouping_request(config, cards), _key(client, cards, "group")) for *_, cards in todo]
+    for index, answer in client.ask_all(jobs, GroupingAnswer):
+        topic, group, cards = todo[index]
+        if isinstance(answer, LLMError):
+            store.save_dedup_merge(
+                topic, group.group_no, status="unchecked", reason=f"recheck failed: {answer}"
+            )
+        else:
+            found = [sorted(g) for g in answer_groups(answer, cards)]
+            store.replace_dedup_group(topic, group.group_no, sorted(found))
+    return len(jobs)
 
 
 def _store_grouping(store: Store, grouping: TopicGrouping, fingerprint: str) -> None:
@@ -724,7 +775,7 @@ def _store_grouping(store: Store, grouping: TopicGrouping, fingerprint: str) -> 
         for group_no, members in enumerate(grouping.groups):
             reason = grouping.unchecked.get(tuple(members))
             if reason is not None:
-                store.save_dedup_merge(grouping.topic, group_no, status="kept", reason=reason)
+                store.save_dedup_merge(grouping.topic, group_no, status="unchecked", reason=reason)
 
 
 def _merge(  # noqa: PLR0913, PLR0917 - the merge step of one run
@@ -846,7 +897,7 @@ def topic_counts(
                 groups=len(result.groups),
                 merged=len(merged),
                 replaced=len({i for card in merged for i in card.merged_from}),
-                failed=sum(group.status == "failed" for group in result.groups),
+                failed=sum(group.status in FAILING for group in result.groups),
             )
         )
     return counts
@@ -866,6 +917,10 @@ def _estimate(  # noqa: PLR0913, PLR0917 - a dry run of the stage
         (grouping_request(config, batch), _key(client, batch, "group"))
         for topic in pending
         for batch in topic.batches
+    ]
+    jobs += [
+        (grouping_request(config, cards), _key(client, cards, "group"))
+        for *_, cards in _unchecked(stored, by_topic, fingerprint)
     ]
     for topic, result in stored.items():
         if topic in by_topic and is_current(result, by_topic[topic], fingerprint):

@@ -535,13 +535,27 @@ def test_a_failed_recheck_keeps_its_cards_and_not_the_topic_back(store: Store) -
     assert (run.grouped, run.failed_topics, run.unchecked) == (2, [], 1)
     groups = store.load_dedup()["Engine"].groups
     oil = next(g for g in groups if g.member_ids == [10, 30, 60])
-    assert oil.status == "kept"
-    assert oil.reason.startswith("recheck failed, cards kept as they are: ")
+    assert oil.status == "unchecked"
+    assert oil.reason.startswith("recheck failed: ")
+    assert run.still_failing == 1
     applied = _applied(store, _config(portion_size=2))
-    assert applied.stale == []
+    assert (applied.stale, applied.failed) == ([], 1)
     assert {c.anchor_id: c.merged_from for c in applied.cards if c.merged_from} == {20: [20, 50]}
     with pytest.raises(LLMError, match="a recheck at portion size 2 failed"):
         compare_portions(_client(store, BrokenRecheck()), _config(), CARDS[:6], (400, 2))
+    # It fails again: kept, with the new reason, and nothing else is sent.
+    again, client = _run(store, BrokenRecheck(), _config(portion_size=2))
+    assert (again.rechecked, again.still_failing, again.merges_sent) == (1, 1, 0)
+    assert client.summary.requests == 3  # the recheck and its two retries
+    # The next ordinary run gets an answer: the group is merged.
+    retry, _ = _run(store, DedupProvider(), _config(portion_size=2))
+    assert (retry.rechecked, retry.grouped, retry.merges_sent) == (1, 0, 1)
+    assert retry.still_failing == 0
+    merged = _applied(store, _config(portion_size=2))
+    assert {c.anchor_id: c.merged_from for c in merged.cards if c.merged_from} == {
+        10: [10, 30, 60],
+        20: [20, 50],
+    }
 
 
 def test_a_failed_grouping_leaves_its_topic_unmerged(store: Store) -> None:
@@ -756,10 +770,15 @@ def test_dedup_command_reports_capped_and_unchecked_groups(
     assert runner.invoke(app, ["dedup", export, "--reset"]).exit_code == 0
     unchecked = runner.invoke(app, ["dedup", export])
     assert unchecked.exit_code == 0, unchecked.output
-    assert "the recheck of 2 joined groups failed; their cards are kept as they are" in (
+    assert "2 groups still failing (their merge, or the recheck of a joined group)" in (
         unchecked.stderr
     )
-    assert "  Engine: 5 -> 5 (2, 0 from 0, 0)" in unchecked.output
+    assert "  Engine: 5 -> 5 (2, 0 from 0, 2)" in unchecked.output
+    monkeypatch.setattr("sarafan.llm.factory.make_provider", lambda settings: ChatProvider())
+    retried = runner.invoke(app, ["dedup", export])
+    assert "rechecks that failed before, tried again: 2" in retried.output
+    assert "  Engine: 5 -> 3 (2, 2 from 4, 0)" in retried.output
+    assert "still failing" not in retried.stderr
 
 
 class Stopping(ChatProvider):
