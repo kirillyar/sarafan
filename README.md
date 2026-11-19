@@ -53,14 +53,14 @@ to `demo/documents/`.
  result.json (Telegram Desktop export)
      │
      ▼
- prefilter ─────► windows ───────────► cards ──────────────► publish ──────────► open-notebook
- drop service,    60 consecutive       LLM: question,         one document per     one source per
- stickers, bots;  messages, overlap    answer, conditions,    topic, one card =    topic, vector
- pseudonymise     20, reply threads    consensus, counts;     one ## block;        search and ask
- authors          as context           our code adds dates    only changed ones
-                                       and links              are re-uploaded
-     │                 │                    │                     │
-     └─────────────────┴──── .sarafan/state.sqlite (per chat) ────┘
+ prefilter ─────► windows ───────────► cards ──────────────► dedup ──────────► publish ──────────► open-notebook
+ drop service,    60 consecutive       LLM: question,         LLM: groups       one document per     one source per
+ stickers, bots;  messages, overlap    answer, conditions,    cards asking      topic, one card =    topic, vector
+ pseudonymise     20, reply threads    consensus, counts;     the same thing    one ## block;        search and ask
+ authors          as context           our code adds dates    per topic, one    only changed ones
+                                       and links              card per group    are re-uploaded
+     │                 │                    │                     │                 │
+     └─────────────────┴──────── .sarafan/state.sqlite (per chat) ┴─────────────────┘
 ```
 
 Every stage runs on its own, stores its result and is idempotent: a rerun on
@@ -221,6 +221,8 @@ uv run sarafan windows chat/result.json
 uv run --env-file .env sarafan topics chat/result.json  # propose topics, copy them into sarafan.toml
 uv run --env-file .env sarafan cards chat/result.json --sample 1%   # look at cost and quality first
 uv run --env-file .env sarafan cards chat/result.json --budget 15
+uv run --env-file .env sarafan dedup chat/result.json --sample 50   # read the merged cards first
+uv run --env-file .env sarafan dedup chat/result.json --budget 3
 uv run sarafan publish chat/result.json --limit 3        # a quick first try: the 3 smallest documents
 uv run sarafan publish chat/result.json                  # the rest
 uv run sarafan eval private run chat/result.json        # after writing chat/eval_questions.toml
@@ -339,6 +341,52 @@ the one relying on more messages wins; all candidates stay stored.
 - Changed topics, description, model or prompt version send every window
   again; otherwise only new or changed windows are sent.
 
+### `dedup`
+
+Merges cards that say the same thing (the same question asked again months
+later, the same report told twice) into one card, so the documents carry
+fewer and fuller cards. It works inside each topic, in two steps:
+
+- **Grouping.** The model reads the questions of a topic's cards in date
+  order and returns groups of cards asking the same question, in other words
+  too; a shared subject is not enough. A topic of up to two portions
+  (`[dedup] portion_size`, 400 cards) is one request; a larger one is a
+  request per pair of portions, so every two cards of a topic meet once.
+  Groups found in different requests are joined; a joined group that no
+  single answer held whole, or one above eight cards, is grouped once more
+  on its own cards, so two loose answers cannot chain unrelated cards.
+- **Merging.** One request per group shows the full cards. The model writes
+  one card per set of cards that really ask the same question and may keep
+  any card apart. The answer keeps what the answers agree on and records
+  what they disagree on; a later contradicting answer, or any disputed
+  card, makes the merged card `disputed`. Sarafan adds up confirmations and
+  objections, spans the period and keeps every message id; the merged card
+  is a `qa` card if any of its cards is. Its Sources line lists the
+  question of every merged card, newest first: as links while the card
+  stays one chunk, then as plain message numbers, and `+N more` only as a
+  last resort. Merged cards obey the card rules (no names, the chat's
+  language) and must fit in one chunk, or they are sent back.
+
+Original cards stay stored; `dedup --reset` (or `--reset --topic T`) forgets
+the merges and `publish` uses the originals again. A topic's merges are
+current while its cards, the model and the portion size are those they were
+made from; `publish` uses them then and refuses while some topic's are
+missing or out of date (`--partial` publishes those topics unmerged).
+
+- `--sample 50` groups every topic but merges only a seeded 50 groups and
+  writes them with their cards to `.sarafan/dedup_sample.txt` (real chat
+  text, local only); a later full run merges the rest.
+- `--dry-run`, `--budget`, `[llm] concurrency` and resuming work as in
+  `cards`. The dry run prices grouping exactly and merging from the groups
+  already known; for topics not grouped yet it assumes a fifth of the cards
+  repeat.
+- The output gives per topic the cards before and after, the groups and
+  how many cards were merged into how many.
+- `--compare 400,100 --topic T` groups one topic at two portion sizes and
+  prints, as counts only, the groups, grouped cards and card pairs of each,
+  and the pairs each size found that the other missed: how much recall a
+  long list costs the model.
+
 ### Manual review
 
 What the numbers cannot check, the owner checks by hand. `review write`
@@ -403,6 +451,11 @@ missing; several chats may share one).
 - `publish` refuses while some windows have no cards for the current topics
   and model (`--partial` publishes anyway): a partial set would shrink the
   documents and delete topics that look empty.
+- After `sarafan dedup`, merged cards stand in for the cards they were
+  merged from, in every topic whose merges are current; `publish` refuses
+  while some topic's are missing or out of date (`--partial` publishes those
+  topics unmerged). Without any dedup results it publishes the cards as
+  they are and says so.
 - Cards that mention a known participant (a username or a full display
   name) are left out and listed by id; `publish_mentions = true` publishes
   them.
@@ -512,9 +565,10 @@ and the public eval use the synthetic chat.
 
 ## Limitations
 
-- **Repeated cards.** The same question asked again months later gives
-  another card; only cards from overlapping windows are merged. A
-  deduplication stage is planned (`TODO.md`, section 15).
+- **Repeated cards.** `dedup` merges questions asked again, but how many
+  repeats it finds in a topic of a thousand cards is not measured by the
+  synthetic eval, whose topics hold twenty; `dedup --compare` shows what
+  smaller portions would find on a real topic.
 - **Opinions with dates, not truth.** A card is what participants said;
   nothing marks an answer as outdated except its date.
 - **Text only.** Photos, voice messages and files are not read; the model

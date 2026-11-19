@@ -301,19 +301,36 @@ Part B, after publishing:
 
 ### 15. Card deduplication
 
-After the full run and the first private evals, so the effect is measured.
+Moved ahead of the full upload: the owner's embedding quota makes the card
+count the cost of publishing.
 
-- [ ] A stage after `cards` that finds cards saying the same thing (the same
-  question asked again months later, the same report told twice) and merges
-  each group into one card: confirmations and objections add up, the period
-  covers all of them, all source links are kept, a later contradicting
-  answer turns the card into `disputed`.
-- [ ] Candidates are grouped inside one topic first by a cheap similarity of
-  questions; the model decides whether a group is really one question and
-  writes the merged card. The originals stay in the database and the merge
-  is reversible.
-- [ ] Measured before and after on the private eval set (found answers) and
-  by the card count; recorded in `docs/decisions.md`.
+- [x] `sarafan dedup`, a stage between `cards` and `publish`, finds cards
+  saying the same thing (the same question asked again months later, the
+  same report told twice) and merges each group into one card:
+  confirmations and objections add up, the period covers all of them, every
+  message id is kept, a later contradicting answer turns the card into
+  `disputed`. Sources list every merged card's question, newest first, as
+  links while the card fits one chunk, then as numbers, then `+N more`.
+- [x] Grouping inside one topic by the model, not by lexical similarity:
+  portions of `[dedup] portion_size` cards (400), one request per pair of
+  portions; joined groups no answer held whole, or above eight cards, are
+  grouped again. One request per group confirms it and writes the merged
+  card. The originals stay in the database; `dedup --reset` undoes the
+  merges (schema v12, new tables only).
+- [x] `publish` uses merged cards where they are current and refuses while
+  some topic's are stale (`--partial` publishes those unmerged).
+- [x] Run controls as in `cards` (cache, `--dry-run`, `--budget`,
+  concurrency, resume, `--sample N` to `.sarafan/dedup_sample.txt`), and
+  `--compare A,B --topic T`: counts of what two portion sizes find on one
+  topic.
+- [x] Public eval: planted repeats and near misses; repeats merged, wrong
+  merges, near misses merged, contradictions disputed, cards before and
+  after; recorded three times, CI replays one (`evals/dedup_results.json`).
+- [ ] Chat B: `dedup --compare 400,100` on a large topic to choose the
+  default portion size, then the full run; groups, cards merged, and cards
+  before and after per topic (numbers only) for the decision record.
+- [ ] Measured before and after on the private eval set (found answers);
+  recorded in `docs/decisions.md`.
 
 ## Out of scope for v1
 

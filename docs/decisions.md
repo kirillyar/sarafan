@@ -248,3 +248,34 @@ questions and found the answers. Not measured yet: the private eval set.
 Lesson for the evals: the synthetic chat needs long conversations with many
 participants and windows dominated by Latin terms, or it will keep passing
 what real chats break.
+
+## 2026-11-19. Repeated cards: the model groups, a second request merges
+
+Why: the owner's open-notebook embeds on a free daily quota, so the card
+count is the cost of publishing, and chat B (22,857 cards) repeats itself.
+Lexical similarity of questions misses paraphrases ("which oil" asked again
+as "what engine oil fits, and how much"), so the model decides what is the
+same question.
+
+Decision: `sarafan dedup`, inside each topic. The model reads a topic's
+questions in date order and returns groups; a topic of up to two portions
+of 400 cards is one request, a larger one a request per pair of portions,
+so every two cards meet once (chat B: 79 grouping requests, about $0.25).
+Groups joined across requests that no answer held whole, or above eight
+cards, are grouped again on their own. One request per group sees the full
+cards and writes the merged card; it may keep any card apart, and our code
+adds up the counts, spans the dates and keeps every message id. Estimate
+for chat B: about $0.9 and 13 minutes, if a fifth of the cards repeat.
+
+First measurement, synthetic chat (ten planted repeats, five near misses,
+portions of 6 so the small topics are grouped in pairs of portions, three
+live runs): 88% of the planted repeat pairs merged, no wrong merge, no near
+miss merged, both contradicting repeats marked disputed. The first prompt
+grouped only questions one answer would "fully" answer and missed two
+paraphrases that asked a little more; grouping now leans toward recall,
+and the merge request kept every wrongly grouped pair apart.
+
+Not measured: recall on a topic of a thousand cards, which the synthetic
+chat cannot show. `dedup --compare 400,100 --topic T` counts what the two
+portion sizes find on a real topic, to choose the default; and the private
+eval before and after.
