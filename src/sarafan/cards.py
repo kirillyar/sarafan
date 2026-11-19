@@ -549,13 +549,15 @@ def merged_cards(store: Store, kind: UnitKind, fingerprint: str) -> list[CardCan
     Units whose stored result is out of date (changed content, topics or
     model, not yet extracted again) contribute nothing.
     """
-    results = store.load_unit_results(kind, PROMPT_VERSION)
-    order = {
-        u.unit_id: u.order
-        for u in load_units(store, kind)
-        if _up_to_date(results.get(u.unit_id), u, fingerprint)
-    }
+    order = {u.unit_id: u.order for u in current_units(store, kind, fingerprint)}
     return merge_candidates(store.load_candidates(kind, PROMPT_VERSION), order)
+
+
+def current_units(store: Store, kind: UnitKind, fingerprint: str) -> list[ReadUnit]:
+    """Units whose stored result matches their content and the current request."""
+    results = store.load_unit_results(kind, PROMPT_VERSION)
+    units = load_units(store, kind)
+    return [u for u in units if _up_to_date(results.get(u.unit_id), u, fingerprint)]
 
 
 def write_sample(path: Path, run: CardsRun) -> None:
@@ -565,13 +567,17 @@ def write_sample(path: Path, run: CardsRun) -> None:
         lines = [f"=== {unit.kind} {unit.unit_id}", rendered.text, "--- result"]
         if not cards:
             lines.append(f"no cards: {reason}")
-        for card in cards:
-            lines.append(
-                f"* [{card.kind}, {card.consensus}, +{card.confirmations}/-{card.objections}, "
-                f"{card.topic}{' -> ' + card.suggested_topic if card.suggested_topic else ''}, "
-                f"~{card_tokens(card)} tokens] {card.question}\n  {card.answer}"
-                + (f"\n  conditions: {card.conditions}" if card.conditions else "")
-                + (f"\n  dispute: {card.dispute}" if card.dispute else "")
-            )
+        lines += [f"* {card_text(card)}" for card in cards]
         blocks.append("\n".join(lines))
     path.write_text("\n\n".join(blocks) + "\n", encoding="utf-8")
+
+
+def card_text(card: Card) -> str:
+    """A card as the owner reads it in a sample."""
+    return (
+        f"[{card.kind}, {card.consensus}, +{card.confirmations}/-{card.objections}, "
+        f"{card.topic}{' -> ' + card.suggested_topic if card.suggested_topic else ''}, "
+        f"~{card_tokens(card)} tokens] {card.question}\n  {card.answer}"
+        + (f"\n  conditions: {card.conditions}" if card.conditions else "")
+        + (f"\n  dispute: {card.dispute}" if card.dispute else "")
+    )

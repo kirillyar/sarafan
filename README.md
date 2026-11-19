@@ -210,6 +210,20 @@ the same command continues where it stopped. A stop waits for the requests
 already sent and keeps their answers, so nothing is paid twice; a second
 Ctrl-C quits without waiting. `stats` shows the card totals.
 
+Manual samples check what the numbers cannot: `review write` draws a seeded
+random sample (50 by default, `--size`, `--seed`) of the current cards and
+writes it to `.sarafan/review_<kind>.txt` (real chat text, local only). Each
+item ends with `mark` lines; write `y` or `n` after each colon, then
+`review totals` prints the counts. An existing sample is replaced only with
+`--force`, since it may hold marks.
+
+```sh
+uv run sarafan review write path/to/chat/result.json cards    # faithful? noise?
+uv run sarafan review write path/to/chat/result.json losses   # windows without cards: anything lost?
+uv run sarafan review write path/to/chat/result.json merges   # cards merged from overlapping windows: wrongly?
+uv run sarafan review totals path/to/chat/result.json cards
+```
+
 The last stage (`publish`) is a stub for now.
 
 ## LLM settings

@@ -56,6 +56,14 @@ from sarafan.prefilter import (
     run_prefilter,
     topic_stats,
 )
+from sarafan.review import (
+    DEFAULT_REVIEW_SIZE,
+    ReviewKind,
+    read_review,
+    review_items,
+    review_path,
+    write_review,
+)
 from sarafan.storage import Store
 from sarafan.topics import (
     DEFAULT_MAX_TOPICS,
@@ -741,3 +749,68 @@ def eval_table(evals_dir: EvalsDir = Path("evals")) -> None:
     for name in names:
         cells = [f"{columns[v][name]:.3f}" if name in columns[v] else "-" for v in versions]
         typer.echo(f"| {name} ({better_direction(name)}) | " + " | ".join(cells) + " |")
+
+
+# Manual samples
+
+review_app = typer.Typer(
+    help="Manual samples the owner marks by hand (real chat text, written to .sarafan/).",
+    no_args_is_help=True,
+)
+app.add_typer(review_app, name="review")
+
+ReviewKindArg = Annotated[
+    ReviewKind,
+    typer.Argument(
+        help="cards (faithful? noise?), losses (units without cards: anything lost?) "
+        "or merges (cards merged from overlapping units: wrongly?)."
+    ),
+]
+
+
+@review_app.command("write")
+def review_write(
+    export: ExportPath,
+    kind: ReviewKindArg,
+    size: Annotated[int, typer.Option(help="Items in the sample.", min=1)] = DEFAULT_REVIEW_SIZE,
+    seed: Annotated[int, typer.Option(help="Seed of the random choice.")] = 0,
+    force: Annotated[
+        bool, typer.Option("--force", help="Replace a sample that already exists (and its marks).")
+    ] = False,
+) -> None:
+    """Write a sample of the current cards to .sarafan/ for the owner to mark."""
+    workspace = _open(export)
+    config = workspace.config
+    path = review_path(workspace.state_dir, kind)
+    if path.exists() and not force:
+        raise _fail(f"{path} exists and may hold marks; pass --force to replace it")
+    try:
+        with workspace.open_store() as store:
+            # The client only fingerprints the request; nothing is sent.
+            client = make_client(store, config.llm, stage="cards", mode="replay")
+            fingerprint = request_hash(client, config)
+            items = review_items(store, config.unit, fingerprint, kind, size=size, seed=seed)
+    except SarafanError as exc:
+        raise _fail(str(exc)) from exc
+    if not items:
+        raise _fail(f"nothing to sample for {kind}; run `sarafan cards` first")
+    write_review(path, kind, items)
+    typer.echo(f"wrote {len(items)} items to {path}")
+
+
+@review_app.command("totals")
+def review_totals(export: ExportPath, kind: ReviewKindArg) -> None:
+    """Count the owner's marks in a written sample."""
+    workspace = _open(export)
+    path = review_path(workspace.state_dir, kind)
+    try:
+        totals = read_review(path, kind)
+    except SarafanError as exc:
+        raise _fail(str(exc)) from exc
+    typer.echo(f"{path}: {totals.items} items")
+    for name, counts in totals.marks.items():
+        marked = counts["yes"] + counts["no"]
+        share = f", {counts['yes'] / marked:.0%} yes of marked" if marked else ""
+        typer.echo(
+            f"{name}: yes {counts['yes']}, no {counts['no']}, unmarked {counts['unmarked']}{share}"
+        )
