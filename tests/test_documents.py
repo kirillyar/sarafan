@@ -12,9 +12,10 @@ from sarafan.documents import (
     card_block,
     escape_headings,
     order_cards,
+    participant_pattern,
 )
 from sarafan.errors import SarafanError
-from sarafan.models import Card
+from sarafan.models import Card, Pseudonym
 
 GENERATED = dt.datetime(2026, 1, 2, 3, 4, 5, tzinfo=dt.UTC)
 
@@ -227,3 +228,48 @@ def test_order_newest_first_with_similar_questions_together() -> None:
 
 def test_no_cards_no_documents() -> None:
     assert build_documents([], _config(), generated_at=GENERATED).documents == []
+
+
+def _people(*entries: tuple[str, str | None]) -> list[Pseudonym]:
+    return [Pseudonym(key=key, number=n, name=name) for n, (key, name) in enumerate(entries, 1)]
+
+
+def test_participant_pattern() -> None:
+    people = _people(
+        ("user1", "Ivan Petrov"),
+        ("user2", "Max"),  # one word: not checked
+        ("@road_runner", None),
+        ("user3", None),
+    )
+    pattern = participant_pattern(people)
+    assert pattern is not None
+    hits = [
+        "Ask ivan  PETROV about it.",
+        "@road_runner fixed it",
+        "Road_Runner fixed it",
+        "as road_runner said.",
+    ]
+    misses = [
+        "Max torque is low.",
+        "Ivan said so.",
+        "Ivan Petrovich said so.",
+        "xroad_runner",
+        "road_runners",
+        "someone@road_runner.example",
+    ]
+    assert [bool(pattern.search(t)) for t in hits] == [True] * len(hits)
+    assert [bool(pattern.search(t)) for t in misses] == [False] * len(misses)
+    assert participant_pattern(_people(("user1", "Max"), ("@", None))) is None
+
+
+def test_cards_mentioning_a_participant_are_published_and_listed() -> None:
+    cards = [_card(10, answer="Ivan Petrov uses 5W-30."), _card(20, conditions="Ask @road_runner")]
+    built = build_documents(
+        [*cards, _card(30)],
+        _config(),
+        generated_at=GENERATED,
+        pseudonyms=_people(("user1", "Ivan Petrov"), ("@road_runner", None)),
+    )
+    assert built.mentioning == ["1234:10", "1234:20"]
+    assert built.documents[0].cards == 3
+    assert build_documents(cards, _config(), generated_at=GENERATED).mentioning == []

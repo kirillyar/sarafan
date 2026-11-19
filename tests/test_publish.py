@@ -10,11 +10,12 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner
 
+from sarafan.cards import PROMPT_VERSION
 from sarafan.cli import app
 from sarafan.documents import Document, Documents, build_documents
 from sarafan.errors import SarafanError
 from sarafan.evals import CACHE_FILE, run_public_eval
-from sarafan.models import PublishedSource
+from sarafan.models import Pseudonym, PublishedSource
 from sarafan.opennotebook import OpenNotebookClient
 from sarafan.publish import (
     MANIFEST_FILE,
@@ -439,3 +440,23 @@ def test_notebook_check_command(monkeypatch: pytest.MonkeyPatch) -> None:
     assert failed.exit_code == 1
     assert "no default embedding model" in failed.output
     assert fake.notebooks == {}
+
+
+def test_publish_and_stats_list_cards_mentioning_a_participant(
+    synthetic: Path, tmp_path: Path
+) -> None:
+    export = _copy_chat(synthetic, tmp_path)
+    with Store.open(export.parent / ".sarafan" / "state.sqlite", 1000000001) as store:
+        first = store.load_candidates("windows", PROMPT_VERSION)[0]
+        words = first.card.question.rstrip("?").split()
+        known = max(p.number for p in store.load_pseudonyms())
+        store.save_pseudonyms(
+            [Pseudonym(key="user999", number=known + 1, name=" ".join(words[:2]))]
+        )
+    result = CliRunner().invoke(app, ["publish", str(export), "--to-dir", str(tmp_path / "d")])
+    assert result.exit_code == 0, result.output
+    assert "warning: cards mentioning a participant: " in result.output
+    assert f"1000000001:{first.card.anchor_id}" in result.output
+    stats = CliRunner().invoke(app, ["stats", str(export)])
+    assert "  current cards: 73, mentioning a participant: " in stats.output
+    assert "mentioning a participant: 0" not in stats.output

@@ -253,6 +253,9 @@ uv run sarafan publish path/to/chat/result.json --to-dir docs/   # to files inst
   embedding model and warns if it has no chat model.
 - Cards of windows not extracted with the current topics and model are left
   out with a warning: run `cards` first.
+- Cards whose text mentions a known participant (a username, with or
+  without `@`, or a display name of two or more words) are published but
+  listed by id in a warning, to check by hand; `stats` shows their count.
 
 `uv run sarafan notebook-check` checks the whole flow against a live
 open-notebook: it uploads one tiny invented document to a new notebook,

@@ -26,8 +26,13 @@ from sarafan.cards import (
 from sarafan.cards import PROMPT_VERSION as CARDS_PROMPT_VERSION
 from sarafan.cards import SAMPLE_FILE_NAME as CARDS_SAMPLE_FILE
 from sarafan.cards import write_sample as write_cards_sample
-from sarafan.config import LLMSettings
-from sarafan.documents import Documents, build_documents
+from sarafan.config import ChatConfig, LLMSettings
+from sarafan.documents import (
+    Documents,
+    build_documents,
+    mentions_participant,
+    participant_pattern,
+)
 from sarafan.episodes import (
     AssemblyParams,
     Evaluation,
@@ -57,6 +62,7 @@ from sarafan.llm.check import run_check
 from sarafan.llm.client import BudgetExceeded
 from sarafan.llm.factory import make_client, offline_provider
 from sarafan.llm.providers import ProviderError
+from sarafan.models import Card
 from sarafan.opennotebook import DEFAULT_URL, OpenNotebookClient
 from sarafan.prefilter import (
     FEW_WORDS,
@@ -535,27 +541,44 @@ def publish(
         typer.echo(f"  {title}")
 
 
-def _documents(store: Store, workspace: Workspace) -> Documents:
-    """The documents of the current cards, with warnings about what is left out."""
-    config = workspace.config
+def _current_cards(store: Store, config: ChatConfig) -> tuple[list[Card], int, int, int]:
+    """Merged cards of units with a current result: (cards, units, current, failed)."""
     client = make_client(store, config.llm, stage="publish", provider=offline_provider(config.llm))
     fingerprint = request_hash(client, config)
     units = load_units(store, config.unit)
     current = current_units(store, config.unit, fingerprint)
     results = store.load_unit_results(config.unit, CARDS_PROMPT_VERSION)
     failed = sum(results[u.unit_id].status == "failed" for u in current)
-    if len(current) < len(units) or failed:
+    cards = [c.card for c in merged_cards(store, config.unit, fingerprint)]
+    return cards, len(units), len(current), failed
+
+
+def _documents(store: Store, workspace: Workspace) -> Documents:
+    """The documents of the current cards, with warnings about what is left out."""
+    config = workspace.config
+    cards, units, current, failed = _current_cards(store, config)
+    if current < units or failed:
         typer.echo(
-            f"warning: {len(units) - len(current)} of {len(units)} {config.unit} have no "
+            f"warning: {units - current} of {units} {config.unit} have no "
             f"current cards and {failed} failed; run `sarafan cards` to include them",
             err=True,
         )
-    cards = [c.card for c in merged_cards(store, config.unit, fingerprint)]
-    built = build_documents(cards, config, generated_at=dt.datetime.now(dt.UTC))
+    built = build_documents(
+        cards,
+        config,
+        generated_at=dt.datetime.now(dt.UTC),
+        pseudonyms=store.load_pseudonyms(),
+    )
     if not built.documents:
         raise SarafanError("no cards to publish; run `sarafan cards` first")
     if built.named:
         typer.echo(f"warning: {built.named} cards name a participant and are left out", err=True)
+    if built.mentioning:
+        typer.echo(
+            f"warning: cards mentioning a participant: {len(built.mentioning)} "
+            f"({', '.join(built.mentioning)}); published, check them by hand",
+            err=True,
+        )
     typer.echo(
         f"documents: {len(built.documents)} from {sum(d.cards for d in built.documents)} cards"
         + (f", {built.over_limit} cards over {CARD_TOKEN_LIMIT} tokens" if built.over_limit else "")
@@ -586,6 +609,7 @@ def stats(export: ExportPath) -> None:
             typer.echo(f"    {label}: {episodes_of_size}")
         _echo_window_totals(store)
         _echo_card_totals(store, workspace.config.unit)
+        _echo_mentions(store, workspace.config)
         _echo_llm_totals(store)
 
 
@@ -614,6 +638,16 @@ def _echo_card_totals(store: Store, unit: UnitKind) -> None:
         current = {}
     stale = sum(current.get(r.unit_id) != r.content_hash for r in results.values())
     typer.echo(f"  out of date by content: {stale}")
+
+
+def _echo_mentions(store: Store, config: ChatConfig) -> None:
+    try:
+        cards = _current_cards(store, config)[0]
+    except SarafanError:  # no units built
+        cards = []
+    pattern = participant_pattern(store.load_pseudonyms())
+    mentioning = sum(mentions_participant(card, pattern) for card in cards)
+    typer.echo(f"  current cards: {len(cards)}, mentioning a participant: {mentioning}")
 
 
 def _echo_window_totals(store: Store) -> None:

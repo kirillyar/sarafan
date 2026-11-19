@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from sarafan.cards import CARD_TOKEN_LIMIT
 from sarafan.config import ChatConfig
 from sarafan.errors import SarafanError
-from sarafan.models import OTHER_TOPIC, Card
+from sarafan.models import OTHER_TOPIC, Card, Pseudonym
 from sarafan.windows import estimate_tokens
 
 # Questions whose word stems overlap by at least this Jaccard share are
@@ -56,18 +56,52 @@ class Documents:
     documents: list[Document] = field(default_factory=list)
     named: int = 0  # cards left out because they name a participant
     over_limit: int = 0  # cards above CARD_TOKEN_LIMIT, published anyway
+    # Ids of published cards whose text mentions a known participant.
+    mentioning: list[str] = field(default_factory=list)
+
+
+def participant_pattern(pseudonyms: Iterable[Pseudonym]) -> re.Pattern[str] | None:
+    """Whole-word, case-insensitive matcher of what the chat knows about people.
+
+    Usernames (`@name` keys) match with or without the `@`; display names
+    match only when they have two or more words, since single words are too
+    often ordinary words. None when there is nothing to look for.
+    """
+    names: set[str] = set()
+    for pseudonym in pseudonyms:
+        if pseudonym.key.startswith("@") and len(pseudonym.key) > 1:
+            names.add("@?" + re.escape(pseudonym.key[1:]))
+        words = (pseudonym.name or "").split()
+        if len(words) >= 2:  # noqa: PLR2004 - a first and a last name at least
+            names.add(r"\s+".join(re.escape(w) for w in words))
+    if not names:
+        return None
+    alternatives = "|".join(sorted(names, key=lambda n: (-len(n), n)))
+    return re.compile(rf"(?<![\w@])(?:{alternatives})(?!\w)", re.IGNORECASE)
+
+
+def mentions_participant(card: Card, pattern: re.Pattern[str] | None) -> bool:
+    return pattern is not None and any(pattern.search(text) for text in _texts(card))
 
 
 def build_documents(
-    cards: Iterable[Card], config: ChatConfig, *, generated_at: dt.datetime
+    cards: Iterable[Card],
+    config: ChatConfig,
+    *,
+    generated_at: dt.datetime,
+    pseudonyms: Iterable[Pseudonym] = (),
 ) -> Documents:
+    """`pseudonyms`: the chat's people, to warn about cards that mention them."""
     result = Documents()
+    pattern = participant_pattern(pseudonyms)
     titles = {t.title for t in config.topics}
     by_topic: dict[str, list[Card]] = {}
     for card in cards:
         if any(_PSEUDONYM.search(text) for text in _texts(card)):
             result.named += 1
             continue
+        if mentions_participant(card, pattern):
+            result.mentioning.append(card.card_id)
         by_topic.setdefault(card.topic, []).append(card)
     misc: list[Card] = []
     groups: list[tuple[str, list[Card]]] = []
