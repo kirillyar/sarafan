@@ -58,11 +58,20 @@ def test_init_from_and_username(make_export: ExportFactory) -> None:
 
 
 def test_init_error_is_reported(make_export: ExportFactory) -> None:
-    export = make_export(chat_type="public_supergroup")
+    export = make_export(chat_type="public_channel")
     result = runner.invoke(app, ["init", str(export)])
     assert result.exit_code == 1
-    assert "error: chat type public_supergroup needs --username" in result.output
+    assert "error: chat type public_channel needs --username" in result.output
     assert not (export.parent / "sarafan.toml").exists()
+
+
+def test_init_public_supergroup_without_username(make_export: ExportFactory) -> None:
+    export = make_export(chat_type="public_supergroup")
+    result = runner.invoke(app, ["init", str(export)])
+    assert result.exit_code == 0, result.output
+    text = (export.parent / "sarafan.toml").read_text("utf-8")
+    assert 'link_template = "https://t.me/c/1111111111/{message_id}"' in text
+    assert "opens only for members of the chat" in text
 
 
 @pytest.mark.parametrize("command", NEED_CONFIG)

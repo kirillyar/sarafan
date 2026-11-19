@@ -208,8 +208,10 @@ Writes `sarafan.toml`: chat name, id, type and the message link template come
 from the export; notebook, description and topics are for you to edit.
 `--notebook NAME`, `--description TEXT` set those fields (the notebook
 defaults to the chat name); `--from other/sarafan.toml` copies topics,
-notebook, description and Misc title from another chat; `--username NAME`
-is required for public chats, whose message links use the username.
+notebook, description and Misc title from another chat. Message links are
+`t.me/c/<id>/<message>` by default, which open only for members of the chat:
+pass `--username NAME` for a public chat if readers who are not members
+should open them too (a public channel needs it).
 
 ### `prefilter` and `stats`
 

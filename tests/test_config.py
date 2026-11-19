@@ -42,9 +42,10 @@ def test_username_link(username: str) -> None:
     assert template == "https://t.me/example_club/{message_id}"
 
 
-def test_public_chat_needs_username() -> None:
+def test_public_supergroup_links_by_id_without_username() -> None:
+    assert link_template_for(_info("public_supergroup"), None) == "https://t.me/c/1234/{message_id}"
     with pytest.raises(SarafanError, match="needs --username"):
-        link_template_for(_info("public_supergroup"), None)
+        link_template_for(_info("public_channel"), None)
 
 
 @pytest.mark.parametrize("username", [" @ ", "bad name", "club/x", "clüb"])

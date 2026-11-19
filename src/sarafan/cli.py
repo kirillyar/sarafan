@@ -183,7 +183,10 @@ def init(
     ] = None,
     username: Annotated[
         str | None,
-        typer.Option(help="Public username of the chat, for message links."),
+        typer.Option(
+            help="Public username of the chat, for message links that open for everyone "
+            "(without it, links open only for members; a public channel needs it)."
+        ),
     ] = None,
     notebook: Annotated[
         str | None,

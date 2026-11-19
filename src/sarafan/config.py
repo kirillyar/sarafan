@@ -43,7 +43,9 @@ DEFAULT_EMBED_TIMEOUT = 900.0  # seconds to wait for one document to be embedded
 NonEmptyStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 _USERNAME = re.compile(r"[A-Za-z0-9_]+")
-_PRIVATE_LINK_TYPES = frozenset({"private_supergroup"})
+# Chats whose messages open by id (`t.me/c/<id>/<message id>`) for members;
+# verified on a private and on a public forum supergroup.
+_ID_LINK_TYPES = frozenset({"private_supergroup", "public_supergroup"})
 _PUBLIC_TYPES = frozenset({"public_supergroup", "public_channel"})
 
 
@@ -159,9 +161,10 @@ class ChatConfig(BaseModel):
 def link_template_for(info: ChatInfo, username: str | None) -> str:
     """Message link template with a `{message_id}` placeholder.
 
-    Private supergroups use `https://t.me/c/<id>/<message id>` with the export
-    id as is. Public chats need their username, which the export does not
-    contain.
+    Supergroups use `https://t.me/c/<id>/<message id>` with the export id as
+    is; such a link opens only for members of the chat. With a username (the
+    export has none), `https://t.me/<username>/<message id>` opens for
+    everyone in a public chat; a public channel needs it.
     """
     if username is not None:
         name = username.strip().removeprefix("@")
@@ -170,7 +173,7 @@ def link_template_for(info: ChatInfo, username: str | None) -> str:
                 f"invalid --username {username!r}: use letters, digits and underscores"
             )
         return f"https://t.me/{name}/{MESSAGE_ID_PLACEHOLDER}"
-    if info.type in _PRIVATE_LINK_TYPES:
+    if info.type in _ID_LINK_TYPES:
         return f"https://t.me/c/{info.id}/{MESSAGE_ID_PLACEHOLDER}"
     if info.type in _PUBLIC_TYPES:
         raise SarafanError(f"chat type {info.type} needs --username to build message links")
@@ -235,18 +238,25 @@ def dump_config(config: ChatConfig) -> str:
     _add_document_settings(doc, config)
     doc.add(tomlkit.nl())
 
-    chat = tomlkit.table()
-    chat.add(tomlkit.comment("Taken from the export; the id is checked on every run."))
-    chat.add("name", config.chat.name)
-    chat.add("id", config.chat.id)
-    chat.add("type", config.chat.type)
-    chat.add("link_template", config.chat.link_template)
-    doc.add("chat", chat)
+    doc.add("chat", _chat_table(config.chat))
     doc.add(tomlkit.nl())
     doc.add("llm", _llm_table(config.llm))
     doc.add(tomlkit.nl())
     doc.add("publish", _publish_table(config.publish))
     return tomlkit.dumps(doc)
+
+
+def _chat_table(section: ChatSection) -> tomlkit.items.Table:
+    chat = tomlkit.table()
+    chat.add(tomlkit.comment("Taken from the export; the id is checked on every run."))
+    chat.add("name", section.name)
+    chat.add("id", section.id)
+    chat.add("type", section.type)
+    chat.add(tomlkit.comment("Message links: t.me/c/<id>/... opens only for members of the chat;"))
+    chat.add(tomlkit.comment("t.me/<username>/... (init --username) opens for everyone in a"))
+    chat.add(tomlkit.comment("public chat. Links are rebuilt from this at every publish."))
+    chat.add("link_template", section.link_template)
+    return chat
 
 
 def _publish_table(publish: PublishSettings) -> tomlkit.items.Table:
