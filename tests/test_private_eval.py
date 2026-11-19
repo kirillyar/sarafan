@@ -8,7 +8,7 @@ from typer.testing import CliRunner
 
 from sarafan.cli import app
 from sarafan.errors import SarafanError
-from sarafan.opennotebook import OpenNotebookClient
+from sarafan.opennotebook import OpenNotebookClient, SearchHit
 from sarafan.private_eval import (
     MARKS_FILE,
     RESULTS_FILE,
@@ -253,3 +253,32 @@ def test_mark_key_depends_on_question_expected_and_text() -> None:
         mark_key(question, "other text"),
     }
     assert len(keys) == 4
+
+
+class WithInsight(OpenNotebookClient):
+    """open-notebook with an insight nearer than any chunk: it comes first."""
+
+    def vector_search(self, query: str, notebook_id: str, limit: int) -> list[SearchHit]:
+        insight = SearchHit("source:a", "summary - Club — Engine", "An insight", chunk=False)
+        return [insight, *super().vector_search(query, notebook_id, limit)]
+
+
+def test_insights_take_no_place_among_the_top_results(fake: FakeOpenNotebook) -> None:
+    with serve(fake), WithInsight(URL) as client:
+        notebook = next(i for i, n in fake.notebooks.items() if n == "Example Car Club")
+        results = search(client, notebook, "which oil for the engine")
+    assert [r.top for r in results] == [1, 3, 3, 5, 5]
+    assert results[0].text.startswith("## Which oil goes into the engine?")
+
+
+def test_a_title_with_a_line_break_stays_on_its_result_line(
+    fake: FakeOpenNotebook, export: Path
+) -> None:
+    for source in fake.sources.values():
+        source.title = "Example Car Club\n=== Engine"
+    with serve(fake):
+        _run(export)
+    path = export.parent / ".sarafan" / RESULTS_FILE
+    assert "] Example Car Club === Engine\n" in path.read_text("utf-8")
+    questions, _ = read_results(path)
+    assert len(questions) == 2

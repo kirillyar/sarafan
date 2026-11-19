@@ -60,7 +60,8 @@ class Job:
 class SearchHit:
     source_id: str
     title: str
-    text: str  # the chunk, as stored
+    text: str  # the chunk (or insight), as stored
+    chunk: bool  # a chunk of the source, not an insight about it
 
 
 class OpenNotebookClient:
@@ -251,7 +252,12 @@ class OpenNotebookClient:
             },
         )
         return [
-            SearchHit(str(result.get("parent_id") or result["id"]), str(result["title"]), match)
+            SearchHit(
+                str(result.get("parent_id") or result["id"]),
+                str(result["title"]),
+                match,
+                chunk=str(result["id"]).startswith("source:"),
+            )
             for result in data["results"]
             for match in result.get("matches") or []
         ]

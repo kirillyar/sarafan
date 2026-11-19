@@ -131,10 +131,10 @@ def test_vector_search_flattens_matches_of_each_source() -> None:
         route = router.post("/api/search").respond(200, json=answer)
         with OpenNotebookClient(URL) as client:
             hits = client.vector_search("oil", "notebook:x", 3)
-    assert [(h.source_id, h.text) for h in hits] == [
-        ("source:a", "## Oil?\n5W-30"),
-        ("source:a", "## Filter?\nAny"),
-        ("source:b", "Tyres wear fast"),
+    assert [(h.source_id, h.text, h.chunk) for h in hits] == [
+        ("source:a", "## Oil?\n5W-30", True),
+        ("source:a", "## Filter?\nAny", True),
+        ("source:b", "Tyres wear fast", False),  # an insight
     ]
     body = json.loads(route.calls.last.request.content)
     assert body == {

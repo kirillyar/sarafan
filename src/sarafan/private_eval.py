@@ -36,6 +36,8 @@ MARKS_FILE = "eval_private_marks.json"
 # chunks before grouping them by source, so the chunks a search with limit k
 # returns are exactly the top k, while their order inside a source is not
 # guaranteed. A result's rank is therefore known as "within top k".
+# Insights (made by transformations in open-notebook) are cut separately
+# and left out.
 TOPS = (1, 3, 5)
 INDENT = "    "
 _RESULT = re.compile(r"^--- top (\d+) \[([0-9a-f]+)\]")
@@ -79,8 +81,9 @@ def search(client: OpenNotebookClient, notebook_id: str, question: str) -> list[
     """The top results for a question, each with the smallest cut-off it is within."""
     seen: dict[str, Result] = {}
     for top in TOPS:
-        for hit in client.vector_search(question, notebook_id, top)[:top]:
-            seen.setdefault(hit.text, Result(top, hit.title, hit.text))
+        for hit in client.vector_search(question, notebook_id, top):
+            if hit.chunk:
+                seen.setdefault(hit.text, Result(top, hit.title, hit.text))
     return list(seen.values())
 
 
@@ -127,7 +130,7 @@ def write_results(
             lines.append("--- no results")
         for result in results:
             key = mark_key(question, result.text)
-            lines.append(f"--- top {result.top} [{key}] {result.title}")
+            lines.append(f"--- top {result.top} [{key}] {_one_line(result.title)}")
             lines += [INDENT + line for line in result.text.splitlines()]
             mark = marks.get(key)
             lines.append("mark found: " + ("" if mark is None else "y" if mark else "n"))
