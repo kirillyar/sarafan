@@ -307,7 +307,8 @@ confirmations, objections, and a topic from the list (or `other` with a
 suggested one). The model may only use what the messages say, never names
 participants and writes in the chat's language; an answer breaking these
 rules (a card field of 20 letters or more mostly in another script than
-the whole chat, a pseudonym in the text, an invalid schema) is sent back
+the whole chat, a pseudonym in the text, a field ending in JSON punctuation
+left over from the answer, an invalid schema) is sent back
 once or twice with the error. A field passes when it is mostly in the
 script of the whole chat (counted over all its kept messages) or of its own
 window: a window full of Latin model names in a Cyrillic chat still gets

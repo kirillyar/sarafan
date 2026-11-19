@@ -217,6 +217,7 @@ def _merge(**changes: Any) -> dict[str, Any]:
         ({"cards": [1, 5]}, "dedup_numbers"),
         ({"answer": "Ask user_3."}, "card_names"),
         ({"answer": " "}, "card_empty"),
+        ({"conditions": "Petrol only.}],"}, "card_json_tail"),
         ({"consensus": "disputed"}, "card_dispute"),
         ({"cards": [2, 3]}, "dedup_dispute"),  # card 3 is disputed
         ({"answer": "word " * 500}, "card_size"),

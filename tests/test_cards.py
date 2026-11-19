@@ -149,6 +149,27 @@ def test_invalid_drafts_are_rejected(changes: dict[str, Any], kind: str) -> None
     assert caught.value.errors()[0]["type"] == kind
 
 
+@pytest.mark.parametrize(
+    "tail",
+    ["Most use 5W-30.}],", "Most use 5W-30.}", "Most use 5W-30.]", 'Most use 5W-30.",', "x }\n"],
+)
+def test_json_left_over_at_the_end_of_a_field_is_sent_back(tail: str) -> None:
+    data = draft().model_dump()
+    with pytest.raises(ValidationError) as caught:
+        CardDraft.model_validate(data | {"dispute": tail}, context={})
+    assert caught.value.errors()[0]["type"] == "card_json_tail"
+    # A cached answer read back (no context) is not judged again.
+    assert CardDraft.model_validate(data | {"answer": tail}).answer == tail
+
+
+@pytest.mark.parametrize(
+    "text", ["Most use 5W-30 (or 0W-20).", 'Called "the Roadster".', "Codes P0300, P0301."]
+)
+def test_ordinary_endings_pass_the_json_check(text: str) -> None:
+    data = draft().model_dump() | {"answer": text}
+    assert CardDraft.model_validate(data, context={}).answer == text
+
+
 # Russian sample text, spelled with escapes: "Most owners use 5W-30 Castrol oil
 # and change it every ten thousand kilometres."
 RUSSIAN = (

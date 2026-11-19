@@ -37,6 +37,7 @@ from sarafan.cards import (
     TEXT_FIELDS,
     card_text,
     chat_script,
+    check_json_tail,
     check_language,
     check_names,
     dominant_script,
@@ -147,6 +148,7 @@ class MergeAnswer(BaseModel):
                 seen.add(number)
             texts = {name: getattr(merge, name) for name in TEXT_FIELDS}
             check_names(texts)
+            check_json_tail(texts, info.context)
             if not merge.question.strip() or not merge.answer.strip():
                 raise PydanticCustomError("card_empty", "question and answer must not be empty")
             if (merge.consensus == "disputed") != bool(merge.dispute.strip()):

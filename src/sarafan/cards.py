@@ -40,6 +40,9 @@ OUTPUT_TOKENS = 8000
 SAMPLE_FILE_NAME = "cards_sample.txt"
 
 _PSEUDONYM = re.compile(r"\buser_\d+\b")
+# A closing brace or bracket, or a closing quote with a comma, at the end of a
+# text field, with whatever JSON punctuation follows it.
+_JSON_TAIL = re.compile(r'(?:[}\]]|",)[\s,"\]}]*$')
 TEXT_FIELDS = ("question", "answer", "conditions", "dispute")
 # A text field is checked for its language only from this many letters on:
 # short fields are often a brand name or a code in Latin script.
@@ -79,6 +82,7 @@ class CardDraft(BaseModel):
         """
         texts = {name: getattr(self, name) for name in TEXT_FIELDS}
         check_names(texts)
+        check_json_tail(texts, info.context)
         if not self.question.strip() or not self.answer.strip():
             raise PydanticCustomError("card_empty", "question and answer must not be empty")
         if (self.consensus == "disputed") != bool(self.dispute.strip()):
@@ -101,6 +105,26 @@ def check_names(texts: Mapping[str, str]) -> None:
                 "card_names",
                 "{name} names a participant; describe them without names",
                 {"name": name},
+            )
+
+
+def check_json_tail(texts: Mapping[str, str], context: Mapping[str, object] | None) -> None:
+    """No text field may end with JSON punctuation left over from the answer.
+
+    Seen live: an answer whose dispute ended in `.}],`. Checked only for a
+    fresh answer (with a validation context): a cached answer read back is
+    not judged again, so a stored answer never stops a run.
+    """
+    if context is None:
+        return
+    for name, text in texts.items():
+        tail = _JSON_TAIL.search(text.strip())
+        if tail:
+            raise PydanticCustomError(
+                "card_json_tail",
+                "{name} ends with {tail!r}, JSON punctuation left over from the answer; "
+                "end the field with its last sentence",
+                {"name": name, "tail": tail[0]},
             )
 
 
