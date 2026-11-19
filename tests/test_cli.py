@@ -6,6 +6,7 @@ from typer.testing import CliRunner
 
 from sarafan.cli import app
 from sarafan.config import load_config
+from sarafan.tokens import chunk_counter
 from tests.conftest import SAMPLE_MESSAGES, ExportFactory
 
 runner = CliRunner()
@@ -144,7 +145,7 @@ def test_prefilter_and_stats(make_export: ExportFactory) -> None:
         "  windows: 0 in 0 streams, input tokens: 0",
         "cards (from windows, prompt v2)",
         "  windows done: 0, with cards: 0, without: 0, failed: 0",
-        "  candidates: 0, over 400 tokens: 0",
+        f"  candidates: 0, over 400 tokens: 0 (counted {chunk_counter().name})",
         "  out of date by content: 0",
         "  current cards: 0, mentioning a participant: 0",
         "llm",

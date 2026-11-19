@@ -28,8 +28,8 @@ from sarafan.llm.providers import ProviderError
 from sarafan.llm.types import LLMError, Request, Turn
 from sarafan.models import OTHER_TOPIC, Card, StoredMessage
 from sarafan.storage import CardCandidate, Store, UnitResult
+from sarafan.tokens import chunk_counter
 from sarafan.units import ReadUnit, UnitKind, load_units
-from sarafan.windows import estimate_tokens
 
 # A new version never reuses answers or results of an old one.
 # v2: no English phrasing examples (answers drifted into English), one card
@@ -373,9 +373,13 @@ def to_cards(
 
 
 def card_tokens(card: Card) -> int:
-    """Estimated tokens of the card's text as published."""
+    """Tokens of the card's text as published, by `chunk_counter`: exact or an upper bound.
+
+    Before documents exist only the card is known, so labels and links are
+    approximated; `documents` counts the real blocks.
+    """
     parts = [card.question, card.answer, card.conditions, card.dispute, *card.source_links]
-    return estimate_tokens(" ".join(parts)) + 40  # headings and labels
+    return chunk_counter()(" ".join(parts)) + 40  # headings and labels
 
 
 # Merging candidates from overlapping units
@@ -475,7 +479,7 @@ def extract_cards(  # noqa: PLR0913 - one stage run with its options
             run.reused += 1
             if not dry_run:
                 kept = sorted(stored_cards.get(unit.unit_id, []), key=lambda c: c.position)
-                sized = [(c.card, c.tokens) for c in kept]
+                sized = [(c.card, card_tokens(c.card)) for c in kept]
                 _tally(run, unit, rendered, sized, stored.reason)
             continue
         to_send.append((unit, rendered, unit_hash))

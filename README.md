@@ -345,8 +345,13 @@ missing; several chats may share one).
   other, newest first. A card ends with its consensus (`Agreed. +3/-0`:
   confirmations and objections), its period and its sources: the question
   and the next four messages as links, any others as plain message numbers.
-  Whether a card fits in one chunk is estimated by kind of character, never
-  below what open-notebook's tokenizer counts on the synthetic chat.
+  Whether a card fits in one chunk is counted with open-notebook's own
+  tokenizer (`o200k_base`) when the optional `tiktoken` is installed
+  (`uv sync` installs it for development; `pip install 'sarafan[tokens]'`
+  otherwise) and its encoding can be downloaded once. Without it, an upper
+  bound is used that is never below the real count: cards are then trimmed
+  more than needed and reported over the limit more often. `publish` and
+  `stats` say which counter was used.
 - What open-notebook gets starts with the first card: every search chunk is
   a card. Files written with `--to-dir` also have a YAML frontmatter
   (chat, topic, period, card count) and a `#` title.
@@ -384,7 +389,8 @@ missing; several chats may share one).
   `People: Jane Doe (asked, 1830), John Roe (1834)`. When the line would
   take a card over one search chunk, the last names give way to `+N more`,
   and when not even the asker fits it is left out; `publish` reports how
-  many lines were shortened. A card over the limit without the line keeps it.
+  many lines were shortened or left out. A card already over the limit gets
+  no line, so it grows no further.
   The names come from the local database at publish time; the model never
   sees them and nothing is extracted again. The export has display names
   only, no usernames.

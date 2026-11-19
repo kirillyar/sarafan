@@ -20,10 +20,7 @@ their own there, are kept only in the files written to disk.
 import datetime as dt
 import hashlib
 import json
-import math
 import re
-import unicodedata
-from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 
@@ -31,6 +28,7 @@ from sarafan.cards import CARD_TOKEN_LIMIT
 from sarafan.config import ChatConfig
 from sarafan.errors import SarafanError
 from sarafan.models import OTHER_TOPIC, Card, Pseudonym
+from sarafan.tokens import TokenCounter, chunk_counter
 
 # Questions whose word stems overlap by at least this Jaccard share are
 # placed next to each other.
@@ -53,33 +51,6 @@ _MARKUP = re.compile(r"([\\`*_~\[\]<>])")
 _ROLE = {"qa": "asked", "experience": "reported"}
 LINKED_SOURCES = 5  # source messages of a card given as links, the anchor included
 _CONSENSUS = {"agreed": "Agreed", "disputed": "Disputed", "single": "Single report"}
-
-
-# open-notebook cuts chunks at 400 o200k tokens; tokenizer files are fetched
-# from the network, so sarafan estimates instead, by kind of character, in
-# characters per token. Fitted on the 146 synthetic cards (73, with and
-# without People lines) against o200k: the estimate was never below it, 9.7%
-# above on average and 19.3% at most. The flat 2.5 characters per token used
-# before was 4.8% below o200k on some cards and up to 28% above.
-CHARS_PER_TOKEN = {"cyrillic": 4.5, "latin": 3.0, "digit": 1.5, "other": 1.5, "url": 2.5}
-_URL = re.compile(r"https?://[^\s)]+")
-
-
-def chunk_tokens(text: str) -> int:
-    """A conservative estimate of the o200k tokens of a card block."""
-    counts = Counter({"url": sum(len(url) for url in _URL.findall(text))})
-    counts.update(_kind(char) for char in _URL.sub("", text))
-    return math.ceil(sum(count / CHARS_PER_TOKEN[kind] for kind, count in counts.items()))
-
-
-def _kind(char: str) -> str:
-    if char.isdigit():
-        return "digit"
-    if char.isascii() and char.isalpha():
-        return "latin"
-    if char.isalpha() and unicodedata.name(char, "").startswith("CYRILLIC"):
-        return "cyrillic"
-    return "other"  # spaces, punctuation, and letters of other scripts
 
 
 @dataclass(frozen=True)
@@ -108,6 +79,7 @@ class Documents:
     over_limit: int = 0  # cards above CARD_TOKEN_LIMIT, published anyway
     # Cards whose People line left people out (or was left out) to stay one chunk.
     people_trimmed: int = 0
+    counter: str = ""  # what counted the tokens: exact, or an upper bound
     # Ids of cards whose text mentions a known participant: left out unless
     # `publish_mentions` is set in sarafan.toml.
     mentioning: list[str] = field(default_factory=list)
@@ -137,13 +109,14 @@ def mentions_participant(card: Card, pattern: re.Pattern[str] | None) -> bool:
     return pattern is not None and any(pattern.search(text) for text in _texts(card))
 
 
-def build_documents(
+def build_documents(  # noqa: PLR0913 - the cards and what they are built with
     cards: Iterable[Card],
     config: ChatConfig,
     *,
     generated_at: dt.datetime,
     pseudonyms: Iterable[Pseudonym] = (),
     authors: Mapping[int, Author] | None = None,
+    counter: TokenCounter | None = None,
 ) -> Documents:
     """`pseudonyms`: the chat's people; cards mentioning them are listed in
     `mentioning` and left out unless `publish_mentions` is set. `authors`
@@ -152,7 +125,8 @@ def build_documents(
     if config.publish_authors and authors is None:
         raise ValueError("publish_authors needs the authors of the messages")
     people = authors if config.publish_authors else None
-    result = Documents()
+    count = counter or chunk_counter()
+    result = Documents(counter=count.name)
     pattern = participant_pattern(pseudonyms)
     titles = {t.title for t in config.topics}
     by_topic: dict[str, list[Card]] = {}
@@ -184,7 +158,9 @@ def build_documents(
                     f"and {topic!r}); rename the Misc title or a topic in sarafan.toml"
                 )
             seen[key.casefold()] = topic
-            document, over, trimmed = _document(key, topic, part, config, generated_at, people)
+            document, over, trimmed = _document(
+                key, topic, part, config, generated_at, people, count
+            )
             result.documents.append(document)
             result.over_limit += over
             result.people_trimmed += trimmed
@@ -211,10 +187,11 @@ def _document(  # noqa: PLR0913, PLR0917 - one document and what it is built fro
     config: ChatConfig,
     generated_at: dt.datetime,
     authors: Mapping[int, Author] | None,
+    count: TokenCounter,
 ) -> tuple[Document, int, int]:
     chat = config.chat.name
     title = f"{chat} — {key}"
-    built = [_card_block(card, config, topic, authors) for card in order_cards(cards)]
+    built = [_card_block(card, config, topic, authors, count) for card in order_cards(cards)]
     blocks = [block for block, _ in built]
     period = (
         f"{min(c.date_from for c in cards).isoformat()} — "
@@ -237,7 +214,7 @@ def _document(  # noqa: PLR0913, PLR0917 - one document and what it is built fro
         content_hash=hashlib.sha256(stable.encode("utf-8")).hexdigest(),
         cards=len(cards),
     )
-    over = sum(chunk_tokens(block) > CARD_TOKEN_LIMIT for block in blocks)
+    over = sum(count(block) > CARD_TOKEN_LIMIT for block in blocks)
     return document, over, sum(trimmed for _, trimmed in built)
 
 
@@ -247,7 +224,11 @@ def _yaml_string(value: str) -> str:
 
 
 def card_block(
-    card: Card, config: ChatConfig, topic: str, authors: Mapping[int, Author] | None = None
+    card: Card,
+    config: ChatConfig,
+    topic: str,
+    authors: Mapping[int, Author] | None = None,
+    counter: TokenCounter | None = None,
 ) -> str:
     """One card as one `##` section.
 
@@ -255,13 +236,21 @@ def card_block(
     own topic when it has one. With `authors`, a last line names the people
     whose messages the card relies on.
     """
-    return _card_block(card, config, topic, authors)[0]
+    return _card_block(card, config, topic, authors, counter or chunk_counter())[0]
 
 
 def _card_block(
-    card: Card, config: ChatConfig, topic: str, authors: Mapping[int, Author] | None
+    card: Card,
+    config: ChatConfig,
+    topic: str,
+    authors: Mapping[int, Author] | None,
+    count: TokenCounter,
 ) -> tuple[str, bool]:
-    """The block, and whether its People line had to leave people out."""
+    """The block, and whether its People line had to leave people out (or go).
+
+    With the line, a card that fits in one chunk by `count` still fits; a
+    card over the limit without it gets no line, so it grows no further.
+    """
     label = card.topic if card.topic not in {OTHER_TOPIC, topic} else topic
     lines = [
         f"## {_one_line(card.question)}",
@@ -286,14 +275,11 @@ def _card_block(
     if authors is None:
         return block, False
     options = people_lines(card, authors)
-    if chunk_tokens(block) > CARD_TOKEN_LIMIT:
-        # Over one chunk without it already: the line changes nothing there.
-        return f"{block}\n{options[0]}", False
-    for line in options:
-        # The same estimate that counts cards over the limit.
-        if chunk_tokens(f"{block}\n{line}") <= CARD_TOKEN_LIMIT:
-            return f"{block}\n{line}", line is not options[0]
-    return block, True  # not even the asker fits: no line rather than two chunks
+    if count(block) <= CARD_TOKEN_LIMIT:
+        for line in options:
+            if count(f"{block}\n{line}") <= CARD_TOKEN_LIMIT:
+                return f"{block}\n{line}", line is not options[0]
+    return block, True  # no line rather than another chunk
 
 
 def people_lines(card: Card, authors: Mapping[int, Author]) -> list[str]:

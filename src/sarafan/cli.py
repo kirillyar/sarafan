@@ -18,6 +18,7 @@ import typer
 from sarafan.cards import (
     CARD_TOKEN_LIMIT,
     TEXT_FIELDS,
+    card_tokens,
     current_units,
     extract_cards,
     merged_cards,
@@ -105,6 +106,7 @@ from sarafan.review import (
     write_review,
 )
 from sarafan.storage import Store
+from sarafan.tokens import chunk_counter
 from sarafan.topics import (
     DEFAULT_MAX_TOPICS,
     DEFAULT_MIN_TOPICS,
@@ -472,7 +474,8 @@ def cards(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
         f"with cards: {run.with_cards}, without: {run.empty} ({skip:.0%}), failed: {run.failed}"
     )
     typer.echo(
-        f"card candidates: {run.candidates}, over {CARD_TOKEN_LIMIT} tokens: {run.over_limit}, "
+        f"card candidates: {run.candidates}, over {CARD_TOKEN_LIMIT} tokens "
+        f"({chunk_counter().name}): {run.over_limit}, "
         f"anchored in context (dropped): {run.rejections.context_anchor}"
     )
     per_unit = run.candidates / done if done else 0.0
@@ -698,10 +701,12 @@ def _documents(store: Store, workspace: Workspace, *, partial: bool) -> Document
         f"documents: {len(built.documents)} from {sum(d.cards for d in built.documents)} cards"
         + (f", {built.over_limit} cards over {CARD_TOKEN_LIMIT} tokens" if built.over_limit else "")
         + (
-            f", {built.people_trimmed} People lines shortened to keep cards in one chunk"
+            f", {built.people_trimmed} People lines shortened or left out to keep cards "
+            "in one chunk"
             if built.people_trimmed
             else ""
         )
+        + f" (tokens counted {built.counter})"
     )
     return built
 
@@ -745,13 +750,16 @@ def _echo_card_totals(store: Store, unit: UnitKind) -> None:
     results = store.load_unit_results(unit, CARDS_PROMPT_VERSION)
     statuses = Counter(r.status for r in results.values())
     candidates = store.load_candidates(unit, CARDS_PROMPT_VERSION)
-    over = sum(c.tokens > CARD_TOKEN_LIMIT for c in candidates)
+    over = sum(card_tokens(c.card) > CARD_TOKEN_LIMIT for c in candidates)
     typer.echo(f"cards (from {unit}, prompt v{CARDS_PROMPT_VERSION})")
     typer.echo(
         f"  {unit} done: {len(results)}, with cards: {statuses['cards']}, "
         f"without: {statuses['empty']}, failed: {statuses['failed']}"
     )
-    typer.echo(f"  candidates: {len(candidates)}, over {CARD_TOKEN_LIMIT} tokens: {over}")
+    typer.echo(
+        f"  candidates: {len(candidates)}, over {CARD_TOKEN_LIMIT} tokens: {over} "
+        f"(counted {chunk_counter().name})"
+    )
     try:
         current = {u.unit_id: u.content_hash for u in load_units(store, unit)}
     except SarafanError:  # no units built

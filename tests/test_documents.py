@@ -12,7 +12,6 @@ from sarafan.documents import (
     Document,
     build_documents,
     card_block,
-    chunk_tokens,
     escape_headings,
     order_cards,
     participant_pattern,
@@ -20,6 +19,7 @@ from sarafan.documents import (
 )
 from sarafan.errors import SarafanError
 from sarafan.models import Card, Pseudonym
+from sarafan.tokens import UPPER_BOUND, TokenCounter, chunk_counter
 
 GENERATED = dt.datetime(2026, 1, 2, 3, 4, 5, tzinfo=dt.UTC)
 
@@ -340,62 +340,93 @@ def test_authors_only_with_publish_authors() -> None:
         build_documents(cards, _config(publish_authors=True), generated_at=GENERATED)
 
 
-def test_people_line_gives_way_before_the_card_outgrows_a_chunk() -> None:
+NAMES = {
+    "latin": "Participant With A Long Name",
+    "cyrillic": "\u0423\u0447\u0430\u0441\u0442\u043d\u0438\u043a "
+    "\u041f\u0435\u0442\u0440\u043e\u0432",
+    # Mathematical bold script capitals and emoji: several tokens per character.
+    "styled": "".join(chr(0x1D4D0 + ord(c) - ord("A")) for c in "PARTICIPANT"),
+    "emoji": "\U0001f697\U0001f527 Mechanic \U0001f6e0\ufe0f\U0001f525",
+}
+ANSWERS = {
+    "english": "word ",
+    "russian": "\u0441\u043b\u043e\u0432\u043e ",
+}
+
+
+@pytest.fixture(params=["upper bound", "exact"])
+def counter(request: pytest.FixtureRequest) -> TokenCounter:
+    if request.param == "upper bound":
+        return UPPER_BOUND
+    exact = chunk_counter()
+    if not exact.exact:
+        pytest.skip("tiktoken or its o200k_base encoding cannot be loaded (offline?)")
+    return exact
+
+
+@pytest.mark.parametrize("sources", [3, 10])
+@pytest.mark.parametrize("answer", list(ANSWERS))
+@pytest.mark.parametrize("name", list(NAMES))
+def test_people_line_never_takes_a_card_over_the_limit(
+    counter: TokenCounter, name: str, answer: str, sources: int
+) -> None:
     config = _config(publish_authors=True)
-    many = {i: Author(f"user{i}", f"Participant With A Long Name {i}") for i in range(10, 20)}
-    ids = list(range(10, 20))
-    plain_tokens = {
-        words: chunk_tokens(
-            card_block(_card(10, answer="word " * words, message_ids=ids), config, "Engine")
-        )
-        for words in range(60, 130)
-    }
-    # Cards from comfortably under the limit to just under it and over it.
-    for words, tokens in plain_tokens.items():
-        card = _card(10, answer="word " * words, message_ids=ids)
-        block = card_block(card, config, "Engine", many)
-        if tokens <= CARD_TOKEN_LIMIT:
-            assert chunk_tokens(block) <= CARD_TOKEN_LIMIT, words  # never crosses
+    ids = list(range(100001, 100001 + sources))
+    people = {i: Author(f"user{i}", f"{NAMES[name]} {i}") for i in ids}
+    fitted = dropped = 0
+    for words in range(1, 400, 3):  # from well under the limit to well over it
+        card = _card(100001, answer=ANSWERS[answer] * words, message_ids=ids)
+        plain = card_block(card, config, "Engine", None, counter)
+        named = card_block(card, config, "Engine", people, counter)
+        if counter(plain) <= CARD_TOKEN_LIMIT:
+            assert counter(named) <= CARD_TOKEN_LIMIT, words  # fits with the line too
+            fitted += named != plain
         else:
-            assert block.splitlines()[-1].startswith("People: "), words  # already over: kept
-    # Just under the limit: the line shrinks to the asker, then goes.
-    shrinking = [
-        card_block(_card(10, answer="word " * w, message_ids=ids), config, "Engine", many)
-        for w in sorted(plain_tokens, key=plain_tokens.__getitem__)
-        if plain_tokens[w] <= CARD_TOKEN_LIMIT
+            assert named == plain, words  # over already: no line, it grows no further
+            dropped += 1
+    assert dropped
+    if counter.exact or sources == 3:  # ten links alone are over the bound
+        assert fitted
+
+
+def test_people_line_shrinks_to_the_asker_then_goes() -> None:
+    quarter = TokenCounter("a quarter of the characters", False, lambda text: len(text) // 4)
+    config = _config(publish_authors=True)
+    ids = list(range(10, 20))
+    many = {i: Author(f"user{i}", f"Participant With A Long Name {i}") for i in ids}
+    lines = [
+        card_block(
+            _card(10, answer="word " * words, message_ids=ids), config, "Engine", many, quarter
+        ).splitlines()[-1]
+        for words in range(1, 300)
     ]
-    last_lines = [block.splitlines()[-1] for block in shrinking]
-    assert last_lines[0].startswith("People: Participant With A Long Name 10 (asked, 10), ")
-    assert "People: Participant With A Long Name 10 (asked, 10), +9 more" in last_lines
-    assert last_lines[-1].startswith("Sources: ")  # not even the asker fits
-    # A short card names everyone.
-    short = card_block(_card(10, message_ids=[10, 11]), config, "Engine", many)
-    assert short.endswith("(asked, 10), Participant With A Long Name 11 (11)")
+    assert lines[0].startswith("People: Participant With A Long Name 10 (asked, 10), ")
+    assert lines[0].endswith(" Participant With A Long Name 19 (19)")
+    assert "People: Participant With A Long Name 10 (asked, 10), +9 more" in lines
+    assert lines[-1].startswith("Sources: ")  # not even the asker fits
 
 
-def test_authors_never_add_a_card_over_the_limit() -> None:
+def test_authors_never_add_a_card_over_the_limit(counter: TokenCounter) -> None:
     cards: list[Card] = []
     many: dict[int, Author] = {}
-    for n in range(40):  # answers from short to over the limit
+    for n in range(60):  # answers from short to over the limit
         anchor = 1000 * (n + 1)
         ids = list(range(anchor, anchor + 10))
-        cards.append(_card(anchor, answer="word " * (40 + 3 * n), message_ids=ids))
-        many |= {i: Author(f"user{i}", f"Participant With A Long Name {i}") for i in ids}
-    plain = build_documents(cards, _config(topic_max_cards=1000), generated_at=GENERATED)
+        cards.append(_card(anchor, answer="word " * (20 + 6 * n), message_ids=ids))
+        many |= {i: Author(f"user{i}", f"{NAMES['emoji']} {i}") for i in ids}
+    config = _config(topic_max_cards=1000)
+    plain = build_documents(cards, config, generated_at=GENERATED, counter=counter)
     named = build_documents(
         cards,
         _config(topic_max_cards=1000, publish_authors=True),
         generated_at=GENERATED,
         authors=many,
+        counter=counter,
     )
     assert plain.over_limit > 0
     assert named.over_limit == plain.over_limit
     assert named.people_trimmed > 0
-    huge = {10: Author("user1", "Name " * 400)}
-    built = build_documents(
-        [_card(10), _card(20)], _config(publish_authors=True), generated_at=GENERATED, authors=huge
-    )
-    assert (built.over_limit, built.people_trimmed) == (0, 1)  # left out, not split
+    assert named.counter == counter.name
 
 
 def test_people_line_without_the_anchor_author_marks_nobody() -> None:
@@ -422,12 +453,3 @@ def test_sources_link_the_anchor_and_the_next_messages_and_name_the_rest() -> No
     assert sources_line(few, config) == (
         "Sources: [10](https://t.me/c/1234/10), [11](https://t.me/c/1234/11)"
     )
-
-
-def test_chunk_tokens_by_kind_of_character() -> None:
-    assert chunk_tokens("") == 0
-    assert chunk_tokens("\u0430" * 9) == 2  # Cyrillic: 4.5 characters per token
-    assert chunk_tokens("abcdef") == 2  # Latin: 3
-    assert chunk_tokens("123") == 2  # digits: 1.5
-    assert chunk_tokens("https://t.me/c/1/2") == 8  # a URL, 18 characters at 2.5
-    assert chunk_tokens("[1](https://t.me/c/1/2)") == 8 + 3  # brackets and the digit
