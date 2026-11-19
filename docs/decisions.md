@@ -212,3 +212,39 @@ creating, and when it cannot tell whether something is finished, it leaves
 it and says so.
 Also decided: a card that mentions a participant by username or full name
 is left out of documents by default and listed by id for the owner.
+
+## 2026-11-19. First full run: the sample was right, the synthetic chat was not enough
+
+Ran: chat B in full on windows, prompt v2, 16 requests at a time.
+
+| Chat B, 231k messages         | Forecast from the 1% sample | Full run |
+|-------------------------------|-----------------------------|----------|
+| Cost                          | $9.12                       | $9.04    |
+| Windows                       | 5,236                       | 5,236, 10 failed |
+| Cards after merging overlaps  | about 23,000                | 22,857   |
+| Time                          | not estimated               | 63 minutes |
+
+The 1% sample predicted the cost within one percent. Three things showed
+up only at full size, none of them on the synthetic chat:
+
+- The language check compared a card with the script of its own window. In
+  a chat full of Latin model names and error codes it rejected good cards
+  and asked the model again in one window out of eight (630 retries).
+  Changed to the script of the whole chat; an owner who sets `language` in
+  the chat settings gets the language named in the prompt and a strict
+  check.
+- With authors shown, the line naming them took cards over the 400-token
+  limit of one search chunk: 564 cards over the limit without authors,
+  1,667 with them. A person's own link was replaced by the number of a
+  message already linked in the card: 785. Still 221 too many; being fixed.
+- The owner's open-notebook embeds through a cloud provider with a daily
+  free quota. Publishing got `--only`, `--limit` and a per-run document
+  limit, stops cleanly when embedding fails or stalls, and takes over a
+  source that finished embedding after the timeout instead of embedding it
+  again.
+
+First published topic (227 cards): the owner searched it with their own
+questions and found the answers. Not measured yet: the private eval set.
+Lesson for the evals: the synthetic chat needs long conversations with many
+participants and windows dominated by Latin terms, or it will keep passing
+what real chats break.
