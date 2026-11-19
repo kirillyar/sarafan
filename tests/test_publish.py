@@ -610,3 +610,28 @@ def test_a_create_cut_off_after_the_server_stored_it_is_found_by_title(store: St
         with pytest.raises(SarafanError, match="2 unrecorded sources with that title"):
             _publisher(client, store).publish([_doc("Engine", "5W-40")])
         assert store.load_sources() == [new]
+
+
+def test_publish_refuses_a_mixed_state_unless_partial(synthetic: Path, tmp_path: Path) -> None:
+    export = _copy_chat(synthetic, tmp_path)
+    to_dir = ["--to-dir", str(tmp_path / "d")]
+    full = CliRunner().invoke(app, ["publish", str(export), *to_dir])
+    assert "documents: 5 from 73 cards" in full.output
+    # Three windows out of date (as after a `cards` run that stopped early).
+    with Store.open(export.parent / ".sarafan" / "state.sqlite", 1000000001) as store:
+        store.conn.execute(
+            "UPDATE unit_results SET content_hash = 'stale' WHERE unit_id IN "
+            "(SELECT unit_id FROM unit_results ORDER BY unit_id LIMIT 3)"
+        )
+        store.conn.commit()
+    refused = CliRunner().invoke(app, ["publish", str(export), *to_dir])
+    assert refused.exit_code == 1
+    assert "error: 3 of 27 windows have no current cards" in refused.output
+    assert "run `sarafan cards` first, or pass --partial" in refused.output
+    assert "unchanged" not in refused.output  # nothing was touched
+
+    partial = CliRunner().invoke(app, ["publish", str(export), *to_dir, "--partial"])
+    assert partial.exit_code == 0, partial.output
+    assert "warning: 3 of 27 windows have no current cards; publishing the rest" in (partial.output)
+    published = int(partial.output.split(" from ")[1].split()[0])
+    assert 0 < published < 73
