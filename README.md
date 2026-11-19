@@ -368,11 +368,15 @@ fewer and fuller cards. It works inside each topic, in two steps:
   last resort. Merged cards obey the card rules (no names, the chat's
   language) and must fit in one chunk, or they are sent back.
 
-Original cards stay stored; `dedup --reset` (or `--reset --topic T`) forgets
-the merges and `publish` uses the originals again. A topic's merges are
+Original cards stay stored; `dedup --reset` forgets every merge and
+`publish` uses the originals again. `--reset --topic T` does so for one
+topic: `publish` uses its original cards, and keeps the merges of the other
+topics, until the next `sarafan dedup` groups it again. A topic's merges are
 current while its cards, the model and the portion size are those they were
 made from; `publish` uses them then and refuses while some topic's are
-missing or out of date (`--partial` publishes those topics unmerged).
+missing or out of date (`--partial` publishes those topics unmerged). A
+merged card that mentions a participant is not published; its cards are,
+each judged on its own.
 
 - `--sample 50` groups every topic but merges only a seeded 50 groups and
   writes them with their cards to `.sarafan/dedup_sample.txt` (real chat
@@ -385,8 +389,9 @@ missing or out of date (`--partial` publishes those topics unmerged).
   how many cards were merged into how many.
 - `--compare 400,100 --topic T` groups one topic at two portion sizes and
   prints, as counts only, the groups, grouped cards and card pairs of each,
-  and the pairs each size found that the other missed: how much recall a
-  long list costs the model.
+  the pairs each size found that the other missed (how much recall a long
+  list costs the model), and the largest joined group grouped again in one
+  request. A full run reports that largest recheck too.
 
 ### Manual review
 

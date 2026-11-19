@@ -28,6 +28,7 @@ from sarafan.dedup import (
     merge_request,
     merged_card,
     request_hash,
+    reset_topics,
     run_dedup,
     write_sample,
 )
@@ -364,6 +365,33 @@ def test_a_changed_topic_is_grouped_again_and_stale_until_then(store: Store) -> 
     ]
 
 
+def test_resetting_one_topic_keeps_the_others_merged(store: Store) -> None:
+    oil = [_card(1, "oil"), _card(2, "oil")]
+    tyres = [_card(3, "studs", topic="Tyres"), _card(4, "studs", topic="Tyres")]
+    client = _client(store, DedupProvider())
+    run_dedup(store, client, _config(), [*oil, *tyres])
+    assert _applied(store, cards=[*oil, *tyres]).merged == 2
+    assert reset_topics(store, ["Engine"]) == 1
+    applied = _applied(store, cards=[*oil, *tyres])
+    assert (applied.stale, applied.reset, applied.merged) == ([], ["Engine"], 1)
+    assert {c.anchor_id for c in applied.cards} == {1, 2, 3}
+    run = run_dedup(store, _client(store, DedupProvider()), _config(), [*oil, *tyres])
+    assert (run.reused, run.grouped) == (1, 1)  # the next run groups it again
+    assert _applied(store, cards=[*oil, *tyres]).merged == 2
+    assert reset_topics(store, None) == 2
+    assert store.load_dedup() == {}
+
+
+def test_a_merged_card_kept_apart_leaves_its_cards_alone(store: Store) -> None:
+    _run(store, DedupProvider())
+    fingerprint = request_hash(_client(store, DedupProvider()), _config())
+    applied = apply_dedup(
+        CARDS, store.load_dedup(), fingerprint, keep_apart=lambda c: c.anchor_id == 10
+    )
+    assert (applied.kept_apart, applied.merged, applied.replaced) == (1, 1, 2)
+    assert {c.anchor_id for c in applied.cards} == {10, 20, 30, 40, 60, 70, 80}
+
+
 def test_results_of_topics_without_cards_are_forgotten(store: Store) -> None:
     _run(store, DedupProvider())
     client = _client(store, DedupProvider())
@@ -373,7 +401,8 @@ def test_results_of_topics_without_cards_are_forgotten(store: Store) -> None:
 
 def test_portions_find_repeats_across_them_and_recheck_chains(store: Store) -> None:
     provider = DedupProvider()
-    _, client = _run(store, provider, _config(portion_size=2))
+    run, client = _run(store, provider, _config(portion_size=2))
+    assert run.largest_recheck == 3
     # Engine: six cards in three portions, three pair requests; Tyres: one.
     groupings = [r for r in provider.requests if r.schema_name == "groups"]
     assert len(groupings) == 4 + 1  # and one recheck
@@ -487,6 +516,7 @@ def test_compare_portions_counts_pairs(store: Store) -> None:
     assert result.grouped_cards == (5, 5)
     assert result.pairs == (4, 4)
     assert result.only == (0, 0)
+    assert result.largest_recheck == (0, 3)
     with pytest.raises(LLMError, match="portion size 400"):
         compare_portions(_client(store, BrokenGrouping()), _config(), CARDS[6:], (400, 2))
 
@@ -505,8 +535,8 @@ def test_grouping_request_numbers_the_questions() -> None:
 class ChatProvider(DedupProvider):
     """Cards as the card tests extract them, then groups and merges by tag."""
 
-    def __init__(self) -> None:
-        super().__init__()
+    def __init__(self, fail_tag: str | None = None) -> None:
+        super().__init__(fail_tag=fail_tag)
         self.cards = CardProvider()
 
     def complete(self, request: Request) -> Completion:
@@ -569,9 +599,17 @@ def test_dedup_command_and_publishing(
     assert "documents: 1 from 3 cards" in merged.output
 
     reset = runner.invoke(app, ["dedup", export, "--reset", "--topic", "Engine"])
-    assert "forgot dedup results of 1 topics" in reset.output
+    assert "forgot dedup results of 1 topics; publish uses the original cards of 'Engine'" in (
+        reset.output
+    )
     again = runner.invoke(app, ["publish", export, "--to-dir", out])
-    assert "`sarafan dedup` has not run" in again.stderr
+    assert again.exit_code == 0, again.output
+    assert "dedup: 0 merged cards in place of 0; undone for Engine" in again.output
+    assert "documents: 1 from 5 cards" in again.output
+    everything = runner.invoke(app, ["dedup", export, "--reset"])
+    assert "publish uses the original cards until" in everything.output
+    plain = runner.invoke(app, ["publish", export, "--to-dir", out])
+    assert "`sarafan dedup` has not run" in plain.stderr
 
 
 def test_dedup_command_compares_portion_sizes(
@@ -601,6 +639,34 @@ def test_dedup_command_compares_portion_sizes(
         app, ["dedup", export, "--compare", "400,2", "--topic", "Engine", "--dry-run"]
     )
     assert "before rechecks (nothing sent)" in priced.output
+
+
+def test_publish_warns_about_failed_and_held_back_merges(
+    make_export: ExportFactory, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(
+        "sarafan.llm.factory.make_provider", lambda settings: ChatProvider(fail_tag="filter")
+    )
+    monkeypatch.setattr("sarafan.cli.offline_provider", lambda settings: ChatProvider())
+    monkeypatch.setattr("sarafan.dedup.RECHECK_SIZE", 1)  # every group is grouped again
+    workspace = _workspace(make_export, TAGGED_CHAT)
+    export = str(workspace.export)
+    runner = CliRunner()
+    assert runner.invoke(app, ["cards", export]).exit_code == 0
+    run = runner.invoke(app, ["dedup", export])
+    assert run.exit_code == 0, run.output
+    assert "largest joined group grouped again in one request: 2 cards" in run.output
+    assert "merged 1, kept apart 0, failed 1" in run.output
+    # The merged card mentions someone: its cards are published one by one.
+    monkeypatch.setattr("sarafan.cli.mentions_participant", lambda card, _: bool(card.merged_from))
+    published = runner.invoke(app, ["publish", export, "--to-dir", str(tmp_path / "d")])
+    assert published.exit_code == 0, published.output
+    assert "1 groups failed in `sarafan dedup` and are published unmerged" in published.stderr
+    assert "1 merged cards mention a participant; their cards are published unmerged" in (
+        published.stderr
+    )
+    assert "dedup: 0 merged cards in place of 0" in published.output
+    assert "documents: 1 from 5 cards" in published.output
 
 
 class Stopping(ChatProvider):

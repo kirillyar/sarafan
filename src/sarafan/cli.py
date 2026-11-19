@@ -36,6 +36,7 @@ from sarafan.dedup import (
     batches,
     compare_portions,
     grouping_request,
+    reset_topics,
     run_dedup,
     topic_cards,
 )
@@ -737,7 +738,13 @@ def _documents(store: Store, workspace: Workspace, *, partial: bool) -> Document
 def _deduplicated(store: Store, config: ChatConfig, cards: list[Card], *, partial: bool) -> Applied:
     """Merged cards in place of their originals where `sarafan dedup` results are current."""
     client = make_client(store, config.llm, stage="publish", provider=offline_provider(config.llm))
-    applied = apply_dedup(cards, store.load_dedup(), dedup_request_hash(client, config))
+    pattern = None if config.publish_mentions else participant_pattern(store.load_pseudonyms())
+    applied = apply_dedup(
+        cards,
+        store.load_dedup(),
+        dedup_request_hash(client, config),
+        keep_apart=lambda card: mentions_participant(card, pattern),
+    )
     if not applied.ran:
         typer.echo("note: `sarafan dedup` has not run; publishing the cards unmerged", err=True)
         return applied
@@ -760,7 +767,16 @@ def _deduplicated(store: Store, config: ChatConfig, cards: list[Card], *, partia
             "unmerged; run it again to retry them",
             err=True,
         )
-    typer.echo(f"dedup: {applied.merged} merged cards in place of {applied.replaced}")
+    if applied.kept_apart:
+        typer.echo(
+            f"warning: {applied.kept_apart} merged cards mention a participant; their cards "
+            "are published unmerged (each is checked on its own)",
+            err=True,
+        )
+    typer.echo(
+        f"dedup: {applied.merged} merged cards in place of {applied.replaced}"
+        + (f"; undone for {', '.join(applied.reset)}" if applied.reset else "")
+    )
     return applied
 
 
@@ -813,8 +829,16 @@ def dedup(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
     try:
         with workspace.open_store() as store:
             if reset:
-                forgotten = store.delete_dedup(None if topic is None else [topic])
-                typer.echo(f"forgot dedup results of {forgotten} topics; originals are used")
+                forgotten = reset_topics(store, None if topic is None else [topic])
+                typer.echo(
+                    f"forgot dedup results of {forgotten} topics; publish uses "
+                    + (
+                        "the original cards"
+                        if topic is None
+                        else f"the original cards of {topic!r}"
+                    )
+                    + " until the next `sarafan dedup`"
+                )
                 return
             client = make_client(
                 store,
@@ -903,7 +927,8 @@ def _compare(  # noqa: PLR0913, PLR0917 - the comparison and how to run it
         typer.echo(
             f"portion size {result.sizes[n]}: {result.requests[n]} requests, "
             f"{result.groups[n]} groups, {result.grouped_cards[n]} grouped cards, "
-            f"{result.pairs[n]} pairs, {result.only[n]} pairs the other size missed"
+            f"{result.pairs[n]} pairs, {result.only[n]} pairs the other size missed, "
+            f"largest recheck {result.largest_recheck[n]} cards"
         )
     summary = client.summary
     typer.echo(
@@ -924,7 +949,7 @@ def _echo_dedup(run: DedupRun, cost: float) -> None:
         typer.echo(
             f"estimated cost: ${run.estimated_cost:.4f} for grouping and known groups, about "
             f"${run.projected_cost or 0:.4f} more for merging topics not grouped yet if "
-            "a fifth of their cards repeat (nothing sent)"
+            "a fifth of their cards repeat, before rechecks (nothing sent)"
         )
         return
     typer.echo(
@@ -932,6 +957,10 @@ def _echo_dedup(run: DedupRun, cost: float) -> None:
         f"merged {run.merged_groups}, kept apart {run.kept_groups}, failed {run.failed_groups}; "
         f"cost ${cost:.4f}"
     )
+    if run.largest_recheck:
+        typer.echo(
+            f"largest joined group grouped again in one request: {run.largest_recheck} cards"
+        )
     if not run.counts:
         return
     typer.echo("per topic: cards before -> after (groups, merged cards from cards, failed)")

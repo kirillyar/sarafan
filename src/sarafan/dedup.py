@@ -58,6 +58,10 @@ MERGE_OUTPUT_TOKENS = 3000
 # A joined group above this size is grouped again on its own cards.
 RECHECK_SIZE = 8
 SAMPLE_FILE_NAME = "dedup_sample.txt"
+# The request hash of a topic whose merges the owner undid with
+# `dedup --reset --topic`: published unmerged, and not stale, until the next
+# `sarafan dedup` groups it again.
+RESET_MARK = "reset"
 DEFAULT_SAMPLE_GROUPS = 50
 # Dry run: merges of topics not grouped yet are priced as if this share of
 # their cards were repeats, in groups of two and three.
@@ -391,6 +395,7 @@ class TopicGrouping:
     answered: int = 0  # batches with an answer
     failed: str = ""  # why a grouping request of the topic failed
     groups: list[list[int]] = field(default_factory=list)  # final
+    largest_recheck: int = 0  # cards of the largest joined group grouped again
 
     @property
     def requests(self) -> int:
@@ -435,6 +440,7 @@ def group_topics(
         topic.groups = sure
         by_anchor = {card.anchor_id: card for card in topic.cards}
         rechecks += [(topic, by_date(by_anchor[i] for i in members)) for members in unsure]
+        topic.largest_recheck = max(map(len, unsure), default=0)
     jobs = [
         (grouping_request(config, cards), _key(client, cards, "group")) for _, cards in rechecks
     ]
@@ -491,6 +497,8 @@ class Applied:
     cards: list[Card]
     ran: bool  # dedup results exist for this chat
     stale: list[str] = field(default_factory=list)  # topics without a current, complete result
+    reset: list[str] = field(default_factory=list)  # topics whose merges were undone
+    kept_apart: int = 0  # merged cards left out for `keep_apart`; their cards stand alone
     merged: int = 0  # merged cards published
     replaced: int = 0  # original cards they stand for
     failed: int = 0  # groups whose merge failed: their cards are published as they are
@@ -514,24 +522,39 @@ def is_current(stored: DedupTopic | None, cards: Sequence[Card], fingerprint: st
 
 
 def apply_dedup(
-    cards: Iterable[Card], stored: Mapping[str, DedupTopic], fingerprint: str
+    cards: Iterable[Card],
+    stored: Mapping[str, DedupTopic],
+    fingerprint: str,
+    keep_apart: Callable[[Card], bool] | None = None,
 ) -> Applied:
     """Merged cards in place of their originals, in every topic whose result is current.
 
     Topics without a current, complete result keep their cards as they are
     and are listed in `stale`; with no stored result at all nothing is stale.
+    A topic reset by `dedup --reset --topic` keeps its cards and is not
+    stale. A merged card for which `keep_apart` holds (one that would be
+    left out of the documents) is dropped and its cards stand alone, so the
+    content of the others is not lost with it.
     """
     by_topic = topic_cards(cards)
     applied = Applied(cards=[], ran=bool(stored))
     for topic in sorted(by_topic):
         found = by_topic[topic]
         result = stored.get(topic)
+        if result is not None and result.request_hash == RESET_MARK:
+            applied.reset.append(topic)
+            applied.cards.extend(found)
+            continue
         if result is None or not is_current(result, found, fingerprint) or not result.complete:
             if stored:
                 applied.stale.append(topic)
             applied.cards.extend(found)
             continue
         merged = [card for group in result.groups for card, _ in group.cards]
+        if keep_apart is not None:
+            kept = [card for card in merged if not keep_apart(card)]
+            applied.kept_apart += len(merged) - len(kept)
+            merged = kept
         replaced = {i for card in merged for i in card.merged_from}
         applied.cards.extend(card for card in found if card.anchor_id not in replaced)
         applied.cards.extend(merged)
@@ -572,6 +595,7 @@ class DedupRun:
     kept_groups: int = 0  # of those: the model merged nothing
     failed_groups: int = 0  # of those: no valid answer
     counts: list[TopicCounts] = field(default_factory=list)  # current topics, after the run
+    largest_recheck: int = 0  # cards of the largest joined group grouped again in one request
     estimated_cost: float | None = None  # dry run: requests known now
     projected_cost: float | None = None  # dry run: merges of topics not grouped yet
     stopped: str = ""
@@ -616,6 +640,7 @@ def run_dedup(  # noqa: PLR0913 - one stage run with its options
         )
     except (BudgetExceeded, ProviderError) as exc:
         run.stopped = str(exc)
+    run.largest_recheck = max((g.largest_recheck for g in pending), default=0)
     for grouping in pending:
         if grouping.failed:
             run.failed_topics.append(grouping.topic)
@@ -715,6 +740,28 @@ def _store_merge(  # noqa: PLR0913, PLR0917 - one group's answer with what it wa
     store.save_dedup_merge(topic, group.group_no, status=status, reason=reason, cards=sized)
 
 
+def reset_topics(store: Store, topics: list[str] | None) -> int:
+    """Undo the merges of these topics (all when None); returns how many had results.
+
+    With no topics named every result goes and publishing uses the cards as
+    they are. Named topics keep a mark, so publishing uses their cards as
+    they are without taking them for stale while other topics stay merged.
+    """
+    if topics is None:
+        return store.delete_dedup()
+    with store.transaction():
+        forgotten = store.delete_dedup(topics)
+        for topic in topics:
+            store.save_dedup_topic(
+                topic,
+                prompt_version=PROMPT_VERSION,
+                cards_hash="",
+                request_hash=RESET_MARK,
+                groups=[],
+            )
+    return forgotten
+
+
 def topic_counts(
     stored: Mapping[str, DedupTopic], by_topic: Mapping[str, list[Card]], fingerprint: str
 ) -> list[TopicCounts]:
@@ -796,6 +843,7 @@ class Comparison:
     grouped_cards: tuple[int, int]
     pairs: tuple[int, int]  # pairs of cards put in one group
     only: tuple[int, int]  # pairs one size found and the other did not
+    largest_recheck: tuple[int, int]  # cards of the largest joined group grouped again
 
 
 def compare_portions(
@@ -820,8 +868,8 @@ def compare_portions(
             for group in grouping.groups
             for pair in itertools.combinations(group, 2)
         }
-        results.append((requests, grouping.groups, pairs))
-    (r1, g1, p1), (r2, g2, p2) = results
+        results.append((requests, grouping.groups, pairs, grouping.largest_recheck))
+    (r1, g1, p1, l1), (r2, g2, p2, l2) = results
     return Comparison(
         sizes=sizes,
         requests=(r1, r2),
@@ -829,6 +877,7 @@ def compare_portions(
         grouped_cards=(sum(map(len, g1)), sum(map(len, g2))),
         pairs=(len(p1), len(p2)),
         only=(len(p1 - p2), len(p2 - p1)),
+        largest_recheck=(l1, l2),
     )
 
 
