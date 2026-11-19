@@ -765,3 +765,14 @@ def test_a_card_in_the_window_script_passes_in_a_two_language_chat() -> None:
     assert caught.value.errors()[0]["type"] == "card_language"
     assert foreign_script(greek, "LATIN", "CYRILLIC") == "GREEK"
     assert foreign_script(RUSSIAN, None, None) is None
+
+
+def test_language_setting_names_the_language_in_the_prompt() -> None:
+    plain = instructions(_config())
+    assert "in the language the chat messages are written in" in plain
+    named = instructions(_config().model_copy(update={"language": "Russian"}))
+    assert "in Russian, the language of the chat" in named
+    assert "in the language the chat messages are written in" not in named
+    # The instructions are part of every request's key: setting it sends windows again,
+    # leaving it empty keeps the prompt (and the cached answers) as they were.
+    assert plain.split("- Write every text field")[0] == named.split("- Write every text field")[0]

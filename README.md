@@ -284,7 +284,9 @@ once or twice with the error. A field passes when it is mostly in the
 script of the whole chat (counted over all its kept messages) or of its own
 window: a window full of Latin model names in a Cyrillic chat still gets
 Cyrillic cards, a chat in two languages keeps cards in both, and only a
-third script is sent back. It never writes
+third script is sent back. `language = "Russian"` in `sarafan.toml` (written
+commented out by `init`) names the language in the prompt; changing it sends
+every window again, and leaving it empty keeps the prompt as it is. It never writes
 dates or links: it names the messages it relies on, and Sarafan fills dates
 and source links from them.
 

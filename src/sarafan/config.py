@@ -119,6 +119,9 @@ class ChatConfig(BaseModel):
     chat: ChatSection
     notebook: NonEmptyStr
     description: str = ""
+    # The chat's language, named in the card prompt (e.g. "Russian"); empty
+    # leaves the model to follow the messages.
+    language: str = ""
     misc_title: NonEmptyStr = DEFAULT_MISC_TITLE
     topics: list[TopicSpec] = Field(default_factory=list)
     bots: list[Annotated[str, Field(pattern=r"^(user|channel)\d+$")]] = Field(default_factory=list)
@@ -199,6 +202,7 @@ def dump_config(config: ChatConfig) -> str:
     doc.add("notebook", config.notebook)
     doc.add(tomlkit.comment("Short description of the chat subject, used in LLM prompts."))
     doc.add("description", config.description)
+    _add_language(doc, config.language)
     doc.add(tomlkit.comment("Document title suffix for topics too small to stand alone."))
     doc.add("misc_title", config.misc_title)
     doc.add(tomlkit.comment("Topic list; `sarafan topics` proposes one. Other always exists."))
@@ -255,6 +259,17 @@ def _publish_table(publish: PublishSettings) -> tomlkit.items.Table:
     table.add(tomlkit.comment("Seconds to wait for open-notebook to embed one document."))
     table.add("embed_timeout", publish.embed_timeout)
     return table
+
+
+def _add_language(doc: tomlkit.TOMLDocument, language: str) -> None:
+    doc.add(tomlkit.comment("Optional: the chat's language, named to the card model so that cards"))
+    doc.add(
+        tomlkit.comment("never drift into English. Empty: cards follow the messages' language.")
+    )
+    if language:
+        doc.add("language", language)
+    else:
+        doc.add(tomlkit.comment('language = "Russian"'))
 
 
 def _add_document_settings(doc: tomlkit.TOMLDocument, config: ChatConfig) -> None:

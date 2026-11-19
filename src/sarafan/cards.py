@@ -188,6 +188,13 @@ def instructions(config: ChatConfig) -> str:
     """The shared, cached part of every card request."""
     topics = "\n".join(_topic_line(t) for t in config.topics) or "(no topics configured)"
     about = f"The chat is about: {config.description}\n\n" if config.description else ""
+    language = (
+        f"in {config.language}, the language of the chat, even though these instructions \
+are in English: every card is in {config.language}, the answer included."
+        if config.language
+        else "in the language the chat messages are written in, even though these \
+instructions are in English: Russian messages give Russian cards, the answer included."
+    )
     return f"""You extract knowledge cards from a group chat. {about}You get a numbered \
 excerpt of consecutive messages. Messages marked "context" are earlier or later \
 messages of the same reply threads, shown so you can follow them.
@@ -208,10 +215,8 @@ to "disputed" and say in "dispute" what the disagreement is about. "agreed" mean
 others confirmed the answer; "single" means one person said it and nobody reacted.
 - Never write names or user_N labels: say how many participants said or confirmed \
 something, without naming them.
-- Write every text field (question, answer, conditions, dispute) in the language the \
-chat messages are written in, even though these instructions are in English: Russian \
-messages give Russian cards, the answer included. Never translate and never switch to \
-English in the middle of a card.
+- Write every text field (question, answer, conditions, dispute) {language} Never \
+translate and never switch to English in the middle of a card.
 - question: the question in one sentence (for an experience report, what it is about).
 - answer: 1-5 sentences. conditions: when the answer applies (model, year, situation), \
 or empty. The whole card must stay well under 400 tokens.

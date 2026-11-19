@@ -189,3 +189,16 @@ def test_publish_settings_round_trip(tmp_path: Path) -> None:
     assert load_config(path) == limited
     with pytest.raises(ValueError, match="documents_per_run"):
         _config(publish={"documents_per_run": 0})
+
+
+def test_language_is_written_commented_out_until_set(tmp_path: Path) -> None:
+    path = tmp_path / "sarafan.toml"
+    write_config(path, _config())
+    text = path.read_text("utf-8")
+    assert '# language = "Russian"' in text
+    assert "\nlanguage =" not in text
+    assert load_config(path).language == ""
+    named = _config(language="Russian")
+    write_config(path, named)
+    assert '\nlanguage = "Russian"\n' in path.read_text("utf-8")
+    assert load_config(path) == named
