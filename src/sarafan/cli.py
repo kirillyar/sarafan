@@ -30,6 +30,7 @@ from sarafan.cards import write_sample as write_cards_sample
 from sarafan.config import ChatConfig, LLMSettings
 from sarafan.dedup import (
     DEFAULT_SAMPLE_GROUPS,
+    RECHECK_CAP,
     Applied,
     DedupRun,
     apply_dedup,
@@ -928,7 +929,8 @@ def _compare(  # noqa: PLR0913, PLR0917 - the comparison and how to run it
             f"portion size {result.sizes[n]}: {result.requests[n]} requests, "
             f"{result.groups[n]} groups, {result.grouped_cards[n]} grouped cards, "
             f"{result.pairs[n]} pairs, {result.only[n]} pairs the other size missed, "
-            f"largest recheck {result.largest_recheck[n]} cards"
+            f"largest recheck {result.largest_recheck[n]} cards, "
+            f"{result.capped[n]} groups above {RECHECK_CAP} split back"
         )
     summary = client.summary
     typer.echo(
@@ -960,6 +962,17 @@ def _echo_dedup(run: DedupRun, cost: float) -> None:
     if run.largest_recheck:
         typer.echo(
             f"largest joined group grouped again in one request: {run.largest_recheck} cards"
+        )
+    if run.capped:
+        typer.echo(
+            f"joined groups above {RECHECK_CAP} cards, split back into the groups the "
+            f"requests returned: {run.capped}"
+        )
+    if run.unchecked:
+        typer.echo(
+            f"warning: the recheck of {run.unchecked} joined groups failed; their cards are "
+            "kept as they are",
+            err=True,
         )
     if not run.counts:
         return

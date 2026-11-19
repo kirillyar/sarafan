@@ -57,6 +57,9 @@ GROUPING_OUTPUT_TOKENS = 4000
 MERGE_OUTPUT_TOKENS = 3000
 # A joined group above this size is grouped again on its own cards.
 RECHECK_SIZE = 8
+# A joined group above this size is not grouped again as one long list: it
+# falls back to the groups the requests returned (see `split_back`).
+RECHECK_CAP = 50
 SAMPLE_FILE_NAME = "dedup_sample.txt"
 # The request hash of a topic whose merges the owner undid with
 # `dedup --reset --topic`: published unmerged, and not stale, until the next
@@ -305,7 +308,8 @@ def merge_request(
 
 
 def request_hash(client: LLMClient, config: ChatConfig) -> str:
-    """What shapes the results besides the cards: instructions, schemas, model, portion size.
+    """What shapes the results besides the cards: instructions, schemas, model, portion
+    size, and the chat name and link template that the size check measures with.
 
     A stored topic result is current only while this matches.
     """
@@ -313,8 +317,17 @@ def request_hash(client: LLMClient, config: ChatConfig) -> str:
         client.full_key(replace(template, turns=()), client.key("", ""))
         for template in (grouping_request(config, []), merge_request(config, [], None))
     ]
+    # The chat name and link template shape a merged card as published, which
+    # its size check measured.
     payload = json.dumps(
-        [PROMPT_VERSION, config.dedup.portion_size, [[k.model, k.request_hash] for k in keys]]
+        [
+            PROMPT_VERSION,
+            config.dedup.portion_size,
+            config.chat.name,
+            config.chat.link_template,
+            [[k.model, k.request_hash] for k in keys],
+        ],
+        ensure_ascii=False,
     )
     return hashlib.sha256(payload.encode()).hexdigest()
 
@@ -353,11 +366,20 @@ def answer_groups(answer: GroupingAnswer, cards: Sequence[Card]) -> list[frozens
     return [frozenset(cards[n - 1].anchor_id for n in group) for group in answer.groups]
 
 
-def join_groups(found: Iterable[frozenset[int]]) -> tuple[list[list[int]], list[list[int]]]:
-    """Groups of several answers joined where they share a card: (sure, to recheck).
+@dataclass(frozen=True)
+class Joined:
+    sure: list[list[int]]  # final groups
+    recheck: list[list[int]]  # to be grouped again on their own cards
+    capped: int  # joined groups above RECHECK_CAP, split back into the answers' groups
+
+
+def join_groups(found: Iterable[frozenset[int]]) -> Joined:
+    """Groups of several answers joined where they share a card.
 
     A joined group is sure when one answer held it whole and it is at most
-    RECHECK_SIZE cards; otherwise it is grouped again on its own cards.
+    RECHECK_SIZE cards; otherwise it is grouped again on its own cards, as
+    one request. Above RECHECK_CAP cards that list would be too long to
+    group well, so it falls back to the groups the answers returned.
     """
     answers = list(found)
     parent: dict[int, int] = {}
@@ -378,10 +400,30 @@ def join_groups(found: Iterable[frozenset[int]]) -> tuple[list[list[int]], list[
         joined.setdefault(root(i), set()).add(i)
     sure: list[list[int]] = []
     recheck: list[list[int]] = []
+    capped = 0
     for members in sorted(sorted(m) for m in joined.values()):
         whole = any(set(members) <= group for group in answers)
-        (sure if whole and len(members) <= RECHECK_SIZE else recheck).append(members)
-    return sure, recheck
+        if whole and len(members) <= RECHECK_SIZE:
+            sure.append(members)
+        elif len(members) <= RECHECK_CAP:
+            recheck.append(members)
+        else:
+            capped += 1
+            sure += split_back(set(members), answers)
+    return Joined(sure, recheck, capped)
+
+
+def split_back(members: set[int], answers: list[frozenset[int]]) -> list[list[int]]:
+    """The answers' own groups inside one joined group, largest first, each card once."""
+    used: set[int] = set()
+    groups = []
+    inside = [group for group in answers if group <= members]
+    for group in sorted(inside, key=lambda g: (-len(g), sorted(g))):
+        rest = group - used
+        if len(rest) >= 2:  # noqa: PLR2004 - a group is two cards or more
+            groups.append(sorted(rest))
+            used |= rest
+    return sorted(groups)
 
 
 @dataclass
@@ -396,6 +438,9 @@ class TopicGrouping:
     failed: str = ""  # why a grouping request of the topic failed
     groups: list[list[int]] = field(default_factory=list)  # final
     largest_recheck: int = 0  # cards of the largest joined group grouped again
+    capped: int = 0  # joined groups above RECHECK_CAP, split back
+    # Joined groups whose recheck failed, with why: kept as original cards.
+    unchecked: dict[tuple[int, ...], str] = field(default_factory=dict)
 
     @property
     def requests(self) -> int:
@@ -411,9 +456,12 @@ def group_topics(
 ) -> int:
     """Group every topic: its batches, then a recheck of unsure joined groups.
 
-    Fills `groups` (or `failed`) of each topic and returns the requests
-    made. A budget stop or provider error propagates after the answers in
-    flight are taken; topics left without all answers keep no groups.
+    Fills `groups` (or `failed`, when a batch request fails) of each topic
+    and returns the requests made. A failed recheck does not fail its topic:
+    the joined group is listed in `groups` and `unchecked`, and its cards stay
+    as they are. A budget stop or provider error propagates after the
+    answers in flight are taken; topics left without all answers keep no
+    groups.
     """
     jobs: list[tuple[Request, CacheKey]] = []
     owners: list[TopicGrouping] = []
@@ -436,18 +484,20 @@ def group_topics(
     for topic in topics:
         if topic.failed or topic.answered < topic.requests:
             continue
-        sure, unsure = join_groups(topic.found)
-        topic.groups = sure
+        joined = join_groups(topic.found)
+        topic.groups, topic.capped = joined.sure, joined.capped
         by_anchor = {card.anchor_id: card for card in topic.cards}
-        rechecks += [(topic, by_date(by_anchor[i] for i in members)) for members in unsure]
-        topic.largest_recheck = max(map(len, unsure), default=0)
+        rechecks += [(topic, by_date(by_anchor[i] for i in m)) for m in joined.recheck]
+        topic.largest_recheck = max(map(len, joined.recheck), default=0)
     jobs = [
         (grouping_request(config, cards), _key(client, cards, "group")) for _, cards in rechecks
     ]
     for index, answer in client.ask_all(jobs, GroupingAnswer):
         topic, cards = rechecks[index]
         if isinstance(answer, LLMError):
-            topic.failed = str(answer)
+            members = sorted(card.anchor_id for card in cards)
+            topic.groups.append(members)
+            topic.unchecked[tuple(members)] = f"recheck failed, cards kept as they are: {answer}"
         else:
             topic.groups += [sorted(g) for g in answer_groups(answer, cards)]
     for topic in topics:
@@ -596,6 +646,8 @@ class DedupRun:
     failed_groups: int = 0  # of those: no valid answer
     counts: list[TopicCounts] = field(default_factory=list)  # current topics, after the run
     largest_recheck: int = 0  # cards of the largest joined group grouped again in one request
+    capped: int = 0  # joined groups above RECHECK_CAP, split back into the answers' groups
+    unchecked: int = 0  # joined groups whose recheck failed: their cards kept as they are
     estimated_cost: float | None = None  # dry run: requests known now
     projected_cost: float | None = None  # dry run: merges of topics not grouped yet
     stopped: str = ""
@@ -645,20 +697,32 @@ def run_dedup(  # noqa: PLR0913 - one stage run with its options
         if grouping.failed:
             run.failed_topics.append(grouping.topic)
         elif grouping.answered == grouping.requests and not run.stopped:
-            store.save_dedup_topic(
-                grouping.topic,
-                prompt_version=PROMPT_VERSION,
-                cards_hash=cards_hash(grouping.cards),
-                request_hash=fingerprint,
-                groups=grouping.groups,
-            )
+            _store_grouping(store, grouping, fingerprint)
             run.grouped += 1
+            run.capped += grouping.capped
+            run.unchecked += len(grouping.unchecked)
     if not run.stopped:
         _merge(store, client, config, run, by_topic, fingerprint, sample, seed, progress)
     if sample is None and not run.stopped:
         store.delete_dedup([t for t in store.load_dedup() if t not in by_topic])
     run.counts = topic_counts(store.load_dedup(), by_topic, fingerprint)
     return run
+
+
+def _store_grouping(store: Store, grouping: TopicGrouping, fingerprint: str) -> None:
+    """A topic's groups; one whose recheck failed is kept as it is, with the reason."""
+    with store.transaction():
+        store.save_dedup_topic(
+            grouping.topic,
+            prompt_version=PROMPT_VERSION,
+            cards_hash=cards_hash(grouping.cards),
+            request_hash=fingerprint,
+            groups=grouping.groups,
+        )
+        for group_no, members in enumerate(grouping.groups):
+            reason = grouping.unchecked.get(tuple(members))
+            if reason is not None:
+                store.save_dedup_merge(grouping.topic, group_no, status="kept", reason=reason)
 
 
 def _merge(  # noqa: PLR0913, PLR0917 - the merge step of one run
@@ -844,6 +908,7 @@ class Comparison:
     pairs: tuple[int, int]  # pairs of cards put in one group
     only: tuple[int, int]  # pairs one size found and the other did not
     largest_recheck: tuple[int, int]  # cards of the largest joined group grouped again
+    capped: tuple[int, int]  # joined groups above RECHECK_CAP, split back
 
 
 def compare_portions(
@@ -856,6 +921,7 @@ def compare_portions(
 ) -> Comparison:
     """Group one topic's cards at two portion sizes; nothing is stored but the answers."""
     results = []
+    capped: list[int] = []
     for size in sizes:
         grouping = TopicGrouping("", list(cards), batches(cards, size))
         requests = group_topics(
@@ -863,12 +929,15 @@ def compare_portions(
         )
         if grouping.failed:
             raise LLMError(f"grouping at portion size {size} failed: {grouping.failed}")
+        if grouping.unchecked:
+            raise LLMError(f"a recheck at portion size {size} failed")
         pairs = {
             frozenset(pair)
             for group in grouping.groups
             for pair in itertools.combinations(group, 2)
         }
         results.append((requests, grouping.groups, pairs, grouping.largest_recheck))
+        capped.append(grouping.capped)
     (r1, g1, p1, l1), (r2, g2, p2, l2) = results
     return Comparison(
         sizes=sizes,
@@ -878,6 +947,7 @@ def compare_portions(
         pairs=(len(p1), len(p2)),
         only=(len(p1 - p2), len(p2 - p1)),
         largest_recheck=(l1, l2),
+        capped=(capped[0], capped[1]),
     )
 
 

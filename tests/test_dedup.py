@@ -171,7 +171,7 @@ def test_batches_cover_every_pair_of_cards() -> None:
 
 
 def test_join_groups_rechecks_chains_and_big_groups() -> None:
-    sure, recheck = join_groups(
+    joined = join_groups(
         [
             frozenset({1, 2}),
             frozenset({1, 2, 3}),  # holds the first whole: sure
@@ -180,8 +180,29 @@ def test_join_groups_rechecks_chains_and_big_groups() -> None:
             frozenset(range(100, 110)),  # above RECHECK_SIZE
         ]
     )
-    assert sure == [[1, 2, 3]]
-    assert recheck == [[5, 6, 7], list(range(100, 110))]
+    assert joined.sure == [[1, 2, 3]]
+    assert joined.recheck == [[5, 6, 7], list(range(100, 110))]
+    assert joined.capped == 0
+
+
+def test_a_joined_group_above_the_cap_falls_back_to_the_answers_groups(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("sarafan.dedup.RECHECK_CAP", 4)
+    joined = join_groups(
+        [
+            frozenset({1, 2, 3}),
+            frozenset({3, 4}),  # chained through 3
+            frozenset({4, 5, 6}),
+            frozenset({8, 9}),
+            frozenset({9, 10}),  # three cards: rechecked as usual
+        ]
+    )
+    # Largest first, each card once: {1, 2, 3}, then {4, 5, 6}; {3, 4} has
+    # one card left and goes.
+    assert joined.sure == [[1, 2, 3], [4, 5, 6]]
+    assert joined.recheck == [[8, 9, 10]]
+    assert joined.capped == 1
 
 
 @pytest.mark.parametrize(
@@ -292,6 +313,11 @@ def test_request_hash_follows_what_shapes_the_answers(store: Store) -> None:
     assert request_hash(client, _config()) == base
     assert request_hash(client, _config(portion_size=100)) != base
     assert request_hash(client, _config(language="Russian")) != base
+    renamed = _config()
+    chat = renamed.chat.model_copy(update={"name": "Another Club"})
+    assert request_hash(client, renamed.model_copy(update={"chat": chat})) != base
+    moved = renamed.chat.model_copy(update={"link_template": "https://t.me/club/{message_id}"})
+    assert request_hash(client, renamed.model_copy(update={"chat": moved})) != base
     assert cards_hash(CARDS) == cards_hash(reversed(CARDS))
     assert cards_hash(CARDS) != cards_hash(CARDS[1:])
 
@@ -485,6 +511,30 @@ class BrokenGrouping(DedupProvider):
         return super().complete(request)
 
 
+class BrokenRecheck(DedupProvider):
+    """Every grouping request of three cards (the recheck here) gets an invalid answer."""
+
+    def complete(self, request: Request) -> Completion:
+        lines = request.turns[0].text.splitlines()
+        if request.schema_name == "groups" and len(lines) == 3:
+            return Completion("{}", Usage(input=10, output=1))
+        return super().complete(request)
+
+
+def test_a_failed_recheck_keeps_its_cards_and_not_the_topic_back(store: Store) -> None:
+    run, _ = _run(store, BrokenRecheck(), _config(portion_size=2))
+    assert (run.grouped, run.failed_topics, run.unchecked) == (2, [], 1)
+    groups = store.load_dedup()["Engine"].groups
+    oil = next(g for g in groups if g.member_ids == [10, 30, 60])
+    assert oil.status == "kept"
+    assert oil.reason.startswith("recheck failed, cards kept as they are: ")
+    applied = _applied(store, _config(portion_size=2))
+    assert applied.stale == []
+    assert {c.anchor_id: c.merged_from for c in applied.cards if c.merged_from} == {20: [20, 50]}
+    with pytest.raises(LLMError, match="a recheck at portion size 2 failed"):
+        compare_portions(_client(store, BrokenRecheck()), _config(), CARDS[:6], (400, 2))
+
+
 def test_a_failed_grouping_leaves_its_topic_unmerged(store: Store) -> None:
     run, _ = _run(store, BrokenGrouping())
     assert run.failed_topics == ["Tyres"]
@@ -517,6 +567,7 @@ def test_compare_portions_counts_pairs(store: Store) -> None:
     assert result.pairs == (4, 4)
     assert result.only == (0, 0)
     assert result.largest_recheck == (0, 3)
+    assert result.capped == (0, 0)
     with pytest.raises(LLMError, match="portion size 400"):
         compare_portions(_client(store, BrokenGrouping()), _config(), CARDS[6:], (400, 2))
 
@@ -667,6 +718,39 @@ def test_publish_warns_about_failed_and_held_back_merges(
     )
     assert "dedup: 0 merged cards in place of 0" in published.output
     assert "documents: 1 from 5 cards" in published.output
+
+
+class ChatWithBrokenRecheck(ChatProvider):
+    def complete(self, request: Request) -> Completion:
+        lines = request.turns[0].text.splitlines()
+        if request.schema_name == "groups" and len(lines) == 2:
+            return Completion("{}", Usage(input=10, output=1))
+        return super().complete(request)
+
+
+def test_dedup_command_reports_capped_and_unchecked_groups(
+    make_export: ExportFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("sarafan.llm.factory.make_provider", lambda settings: ChatProvider())
+    monkeypatch.setattr("sarafan.dedup.RECHECK_SIZE", 1)  # every group is grouped again
+    workspace = _workspace(make_export, TAGGED_CHAT)
+    export = str(workspace.export)
+    runner = CliRunner()
+    assert runner.invoke(app, ["cards", export]).exit_code == 0
+    monkeypatch.setattr("sarafan.dedup.RECHECK_CAP", 1)  # ... unless above the cap
+    capped = runner.invoke(app, ["dedup", export])
+    assert "split back into the groups the requests returned: 2" in capped.output
+    monkeypatch.setattr("sarafan.dedup.RECHECK_CAP", 50)
+    monkeypatch.setattr(
+        "sarafan.llm.factory.make_provider", lambda settings: ChatWithBrokenRecheck()
+    )
+    assert runner.invoke(app, ["dedup", export, "--reset"]).exit_code == 0
+    unchecked = runner.invoke(app, ["dedup", export])
+    assert unchecked.exit_code == 0, unchecked.output
+    assert "the recheck of 2 joined groups failed; their cards are kept as they are" in (
+        unchecked.stderr
+    )
+    assert "  Engine: 5 -> 5 (2, 0 from 0, 0)" in unchecked.output
 
 
 class Stopping(ChatProvider):

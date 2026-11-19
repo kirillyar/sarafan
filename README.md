@@ -355,7 +355,11 @@ fewer and fuller cards. It works inside each topic, in two steps:
   request per pair of portions, so every two cards of a topic meet once.
   Groups found in different requests are joined; a joined group that no
   single answer held whole, or one above eight cards, is grouped once more
-  on its own cards, so two loose answers cannot chain unrelated cards.
+  on its own cards, so two loose answers cannot chain unrelated cards. A
+  joined group above 50 cards would be too long a list for that: it falls
+  back to the groups the requests returned, and the run says how many did.
+  If that second grouping fails, its cards stay as they are, with the
+  reason stored; the rest of the topic is merged.
 - **Merging.** One request per group shows the full cards. The model writes
   one card per set of cards that really ask the same question and may keep
   any card apart. The answer keeps what the answers agree on and records
@@ -372,8 +376,8 @@ Original cards stay stored; `dedup --reset` forgets every merge and
 `publish` uses the originals again. `--reset --topic T` does so for one
 topic: `publish` uses its original cards, and keeps the merges of the other
 topics, until the next `sarafan dedup` groups it again. A topic's merges are
-current while its cards, the model and the portion size are those they were
-made from; `publish` uses them then and refuses while some topic's are
+current while its cards, the model, the portion size, the chat name and the
+link template are those they were made from; `publish` uses them then and refuses while some topic's are
 missing or out of date (`--partial` publishes those topics unmerged). A
 merged card that mentions a participant is not published; its cards are,
 each judged on its own.
