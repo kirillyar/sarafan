@@ -93,7 +93,12 @@ class OpenNotebookClient:
     def _call(self, method: str, path: str, *, missing_ok: bool = False, **kwargs: Any) -> Any:
         """The JSON answer, or None for a 404 when `missing_ok`."""
         try:
-            response = self._http.request(method, path, **kwargs)
+            try:
+                response = self._http.request(method, path, **kwargs)
+            except httpx.TransportError:
+                if method != "GET":
+                    raise  # the server may already have applied a write
+                response = self._http.request(method, path, **kwargs)
         except httpx.TransportError as exc:
             raise OpenNotebookError(f"cannot reach open-notebook at {self.url}: {exc}") from exc
         if response.status_code == httpx.codes.NOT_FOUND and missing_ok:

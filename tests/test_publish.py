@@ -362,7 +362,7 @@ def test_pending_source_is_kept_when_its_job_cannot_be_asked_about(
     left = fake.add_source(notebook_id, "Example Club — Engine")
     fake.jobs["command:busy"] = FakeJob(left, ["running"])
     _pending(store, left, notebook_id, "command:busy")
-    fake.job_errors = [error]
+    fake.job_errors = [error, error] if error == "timeout" else [error]
     with serve(fake), OpenNotebookClient(URL) as client:
         report = _publisher(client, store).publish([_doc("Engine")])
     assert f"source {left} of 'Engine'" in report.warnings[0]

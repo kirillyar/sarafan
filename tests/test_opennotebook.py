@@ -83,6 +83,19 @@ def test_unreachable() -> None:
             client.model_defaults()
 
 
+def test_read_retries_a_transient_transport_error() -> None:
+    with respx.mock(base_url=URL) as router:
+        route = router.get("/api/models/defaults").mock(
+            side_effect=[
+                httpx.ReadError("temporary disconnect"),
+                httpx.Response(200, json={"default_embedding_model": "embedding"}),
+            ]
+        )
+        with OpenNotebookClient(URL) as client:
+            assert client.model_defaults().embedding == "embedding"
+        assert route.call_count == 2
+
+
 @pytest.mark.parametrize(
     "response",
     [
