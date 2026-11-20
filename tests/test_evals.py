@@ -29,6 +29,7 @@ from sarafan.evals import (
     run_public_eval,
     save_results,
 )
+from sarafan.llm.types import Completion, Request
 from sarafan.models import Card, StoredMessage
 from sarafan.storage import CardCandidate
 from sarafan.synth import write
@@ -310,6 +311,43 @@ def test_card_quality_of_nothing() -> None:
 
 def _provider() -> CardProvider:
     return CardProvider()
+
+
+class TwoQuestionProvider(CardProvider):
+    def __init__(self) -> None:
+        super().__init__()
+        first, second = load_templates().shared_anchor_facts
+        self.questions = (first.question[0], second.question[0])
+
+    def complete(self, request: Request) -> Completion:
+        completion = super().complete(request)
+        if request.schema_name != "cards":
+            return completion
+        answer = json.loads(completion.text)
+        for card in list(answer["cards"]):
+            first, second = self.questions
+            if card["question"] == f"{first} {second}":
+                card["question"] = first
+                answer["cards"].append(
+                    card | {"question": second, "messages": [card["anchor"], card["anchor"] + 2]}
+                )
+        return Completion(json.dumps(answer), completion.usage)
+
+
+def test_shared_anchor_eval_is_recorded_and_replayed_separately(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("sarafan.evals.make_provider", lambda _: TwoQuestionProvider())
+    runner = CliRunner()
+    flags = ["eval", "run", "--dir", str(tmp_path), "--shared-anchor"]
+    recorded = runner.invoke(app, [*flags, "--live", "--save", "--runs", "2"])
+    assert recorded.exit_code == 0, recorded.output
+    results = load_results(tmp_path / "shared-anchor" / RESULTS_FILE)
+    assert metrics_of(results, PROMPT_VERSION)["shared_anchor_recall"] == 1.0
+    assert not (tmp_path / RESULTS_FILE).exists()
+    replay = runner.invoke(app, flags)
+    assert replay.exit_code == 0, replay.output
+    assert "no metric is worse than recorded" in replay.output
 
 
 def test_public_eval_records_then_replays(tmp_path: Path) -> None:

@@ -20,6 +20,7 @@ from sarafan.cards import (
     TEXT_FIELDS,
     card_tokens,
     chat_script,
+    current_card_groups,
     current_units,
     extract_cards,
     merged_cards,
@@ -38,6 +39,7 @@ from sarafan.dedup import (
     apply_dedup,
     batches,
     compare_portions,
+    dedup_inputs,
     grouping_request,
     reset_topics,
     run_dedup,
@@ -470,7 +472,7 @@ def cards(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
                 dry_run=dry_run,
                 progress=ProgressLine(f"cards: {config.unit}"),
             )
-            merged = len(merged_cards(store, config.unit, request_hash(client, config)))
+            groups = current_card_groups(store, config.unit, request_hash(client, config))
     except KeyboardInterrupt as exc:
         raise _interrupted(config.unit) from exc
     except SarafanError as exc:
@@ -508,7 +510,8 @@ def cards(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
     if summary.invalid_kinds:
         kinds = ", ".join(f"{k} {n}" for k, n in summary.invalid_kinds.most_common())
         typer.echo(f"invalid answers (asked again): {kinds}")
-    typer.echo(f"cards after merging overlaps: {merged}")
+    dropped = sum(len(group) - 1 for group in groups)
+    typer.echo(f"cards after merging overlaps: {len(groups)} (dropped {dropped} duplicates)")
     if share is not None:
         _echo_projection(summary.cost, run.extracted, run.units)
         path = workspace.state_dir / CARDS_SAMPLE_FILE
@@ -885,7 +888,8 @@ def dedup(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
             if sizes is not None:
                 assert topic is not None
                 script = chat_script(store.load_messages())
-                found = topic_cards(cards).get(topic, [])
+                eligible, _ = dedup_inputs(cards)
+                found = topic_cards(eligible).get(topic, [])
                 _compare(client, config, found, topic, sizes, dry_run=dry_run, script=script)
                 return
             run = run_dedup(
@@ -1308,6 +1312,9 @@ def eval_run(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
         Path | None,
         typer.Option(help="Build the chat in this new folder and keep it, to look at the cards."),
     ] = None,
+    shared_anchor: Annotated[
+        bool, typer.Option(help="Use the two-question case and its separate recording.")
+    ] = False,
 ) -> None:
     """Run the eval (from the committed answers by default) and check it against the record.
 
@@ -1317,7 +1324,11 @@ def eval_run(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
     if runs is not None and not (live and save):
         raise _fail("--runs is for recording, with --live --save")
     count = (runs or RECORD_RUNS) if live and save else 1
-    done = _eval_runs(evals_dir, count, live=live, budget=budget, keep=keep)
+    if shared_anchor:
+        evals_dir /= "shared-anchor"
+    done = _eval_runs(
+        evals_dir, count, live=live, budget=budget, keep=keep, shared_anchor=shared_anchor
+    )
     stages = [
         ("cards", CARDS_PROMPT_VERSION, evals_dir / RESULTS_FILE, done[0].quality.metrics()),
         (
@@ -1357,8 +1368,14 @@ def eval_run(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
     typer.echo("no metric is worse than recorded")
 
 
-def _eval_runs(
-    evals_dir: Path, count: int, *, live: bool, budget: float | None, keep: Path | None
+def _eval_runs(  # noqa: PLR0913 - options of one eval or recording
+    evals_dir: Path,
+    count: int,
+    *,
+    live: bool,
+    budget: float | None,
+    keep: Path | None,
+    shared_anchor: bool,
 ) -> list[EvalRun]:
     with contextlib.ExitStack() as stack:
         if keep is None:
@@ -1370,13 +1387,32 @@ def _eval_runs(
         cache, progress = evals_dir / CACHE_FILE, ProgressLine("eval: windows")
         try:
             if count > 1:
-                return record_runs(workdir, cache, runs=count, budget=budget, progress=progress)
-            return [run_public_eval(workdir, cache, live=live, budget=budget, progress=progress)]
+                return record_runs(
+                    workdir,
+                    cache,
+                    runs=count,
+                    budget=budget,
+                    progress=progress,
+                    shared_anchor=shared_anchor,
+                )
+            return [
+                run_public_eval(
+                    workdir,
+                    cache,
+                    live=live,
+                    budget=budget,
+                    progress=progress,
+                    shared_anchor=shared_anchor,
+                )
+            ]
         except KeyboardInterrupt as exc:
             raise _interrupted("answers") from exc
         except SarafanError as exc:
+            fixture = " --shared-anchor" if shared_anchor else ""
             hint = (
-                "; run `sarafan eval run --live` to record answers" if "replay" in str(exc) else ""
+                f"; run `sarafan eval run{fixture} --live` to record answers"
+                if "replay" in str(exc)
+                else ""
             )
             raise _fail(f"{exc}{hint}") from exc
 

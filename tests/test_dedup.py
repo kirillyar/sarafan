@@ -428,6 +428,21 @@ def test_a_merged_card_kept_apart_leaves_its_cards_alone(store: Store) -> None:
     assert {c.anchor_id for c in applied.cards} == {10, 20, 30, 40, 60, 70, 80}
 
 
+def test_dedup_leaves_shared_anchors_alone_even_across_topics(store: Store) -> None:
+    _run(store, DedupProvider())
+    extra = _card(10, "pressure", "Tyres", anchor_slot=2)
+    cards = [*CARDS, extra]
+    applied = _applied(store, cards=cards)
+    assert CARDS[0] in applied.cards
+    assert extra in applied.cards
+    assert "Engine" in applied.stale
+    run_dedup(store, _client(store, DedupProvider()), _config(), cards)
+    applied = _applied(store, cards=cards)
+    assert CARDS[0] in applied.cards
+    assert extra in applied.cards
+    assert applied.stale == []
+
+
 class SplittingProvider(DedupProvider):
     """Merges only the first two cards of a group of three or more."""
 

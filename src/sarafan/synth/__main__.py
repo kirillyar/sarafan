@@ -16,9 +16,12 @@ def main(
         DEMO_SEED
     ),
     forum: Annotated[bool, typer.Option(help="Make the chat a forum with topics.")] = False,
+    shared_anchor: Annotated[
+        bool, typer.Option(help="Add a message asking two questions.")
+    ] = False,
 ) -> None:
     """Generate a synthetic Telegram export with known questions and answers."""
-    export_path, truth_path = write(seed, out, forum=forum)
+    export_path, truth_path = write(seed, out, forum=forum, shared_anchor=shared_anchor)
     typer.echo(f"wrote {export_path} and {truth_path}")
 
 

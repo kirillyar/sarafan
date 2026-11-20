@@ -107,6 +107,7 @@ def run_public_eval(  # noqa: PLR0913 - the options of one eval run
     budget: float | None = None,
     provider: Provider | None = None,
     progress: Progress | None = None,
+    shared_anchor: bool = False,
 ) -> EvalRun:
     """Build the synthetic chat in `workdir` (empty), extract and merge cards, score them.
 
@@ -114,7 +115,7 @@ def run_public_eval(  # noqa: PLR0913 - the options of one eval run
     is rewritten with exactly the answers this run used, also when the run
     stops early, so paid answers are kept.
     """
-    export, truth_path = write(EVAL_SEED, workdir)
+    export, truth_path = write(EVAL_SEED, workdir, shared_anchor=shared_anchor)
     init_workspace(export)
     config_path = config_path_for(export)
     write_config(config_path, eval_config(load_config(config_path)))
@@ -221,6 +222,7 @@ def record_runs(  # noqa: PLR0913 - the options of one recording
     budget: float | None = None,
     provider: Provider | None = None,
     progress: Progress | None = None,
+    shared_anchor: bool = False,
 ) -> list[EvalRun]:
     """`runs` live runs of the eval, each a new sample of the model's answers.
 
@@ -238,6 +240,7 @@ def record_runs(  # noqa: PLR0913 - the options of one recording
             budget=None if budget is None else budget - spent,
             provider=provider,
             progress=progress,
+            shared_anchor=shared_anchor,
         )
         spent += run.cost
         done.append(run)

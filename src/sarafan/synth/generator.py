@@ -135,6 +135,7 @@ class Templates(BaseModel):
     arguments: list[list[str]]
     unanswered: list[list[str]]  # a question and maybe a bump, never answered
     facts: list[FactTemplate]
+    shared_anchor_facts: tuple[FactTemplate, FactTemplate]
     # Forum mode: topic key (a fact topic, or "offtopic") -> topic title.
     forum_topics: dict[str, str]
 
@@ -647,8 +648,8 @@ def ground_truth(seed: int, plan: list[Planned], templates: Templates) -> Ground
     facts = []
     for template in templates.facts:
         mine = [m for m in plan if m.fact_id == template.id]
-        question = next((m for m in mine if m.role == "question"), None)
         answer = next(m for m in mine if m.role == "answer")
+        question = answer.reply_to
         report = next((m for m in mine if m.role == "report"), None)
         facts.append(
             PlantedFact(
@@ -665,7 +666,9 @@ def ground_truth(seed: int, plan: list[Planned], templates: Templates) -> Ground
                 report_message_id=report.message_id if report else None,
                 confirmation_message_ids=[m.message_id for m in mine if m.role == "confirmation"],
                 objection_message_ids=[m.message_id for m in mine if m.role == "objection"],
-                message_ids=sorted(m.message_id for m in mine),
+                message_ids=sorted(
+                    {m.message_id for m in mine} | ({question.message_id} if question else set())
+                ),
                 repeat_of=template.repeats or None,
                 contradicts=template.contradicts,
                 near_of=template.near or None,
@@ -691,7 +694,9 @@ def ground_truth(seed: int, plan: list[Planned], templates: Templates) -> Ground
     return GroundTruth(seed=seed, chat_id=CHAT_ID, facts=facts, messages=roles, topics=topics)
 
 
-def generate(seed: int, *, forum: bool = False) -> tuple[dict[str, Any], GroundTruth]:
+def generate(
+    seed: int, *, forum: bool = False, shared_anchor: bool = False
+) -> tuple[dict[str, Any], GroundTruth]:
     """The export as a JSON-ready dict and its ground truth.
 
     With `forum`, the chat is a forum: topics are created first, posts in a
@@ -701,6 +706,23 @@ def generate(seed: int, *, forum: bool = False) -> tuple[dict[str, Any], GroundT
     templates = load_templates()
     generator = Generator(seed, templates, forum=forum)
     plan = generator.plan()
+    if shared_anchor:
+        first, second = templates.shared_anchor_facts
+        asker, expert, other = generator.people[:3]
+        thread = max(m.thread_id for m in plan) + 1
+        question = Planned(
+            "question",
+            asker,
+            f"{first.question[0]} {second.question[0]}",
+            first.id,
+            thread_id=thread,
+        )
+        plan += [
+            question,
+            Planned("answer", expert, first.answer[0], first.id, question, thread_id=thread),
+            Planned("answer", other, second.answer[0], second.id, question, thread_id=thread),
+        ]
+        templates = templates.model_copy(update={"facts": [*templates.facts, first, second]})
     messages = render(generator, plan)
     export = {
         "name": templates.chat_name,
@@ -711,9 +733,11 @@ def generate(seed: int, *, forum: bool = False) -> tuple[dict[str, Any], GroundT
     return export, ground_truth(seed, plan, templates)
 
 
-def write(seed: int, out: Path, *, forum: bool = False) -> tuple[Path, Path]:
+def write(
+    seed: int, out: Path, *, forum: bool = False, shared_anchor: bool = False
+) -> tuple[Path, Path]:
     """Write `result.json` and `ground_truth.json` into `out`."""
-    export, truth = generate(seed, forum=forum)
+    export, truth = generate(seed, forum=forum, shared_anchor=shared_anchor)
     out.mkdir(parents=True, exist_ok=True)
     export_path = out / "result.json"
     truth_path = out / "ground_truth.json"

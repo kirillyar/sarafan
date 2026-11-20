@@ -300,6 +300,23 @@ def test_merge_prefers_more_messages_then_the_earlier_unit() -> None:
     assert merge_candidates(reversed(candidates), order) == merged  # deterministic
 
 
+def test_merge_preserves_two_questions_at_one_anchor_across_windows() -> None:
+    order = {"1-60": (1, 60), "41-100": (41, 100)}
+    oil = _candidate("1-60", 50, 2)
+    pressure = _candidate("1-60", 50, 2, position=1)
+    pressure = dataclasses.replace(
+        pressure, card=pressure.card.model_copy(update={"question": "Pressure?"})
+    )
+    pressure_later = dataclasses.replace(pressure, unit_id="41-100", position=0)
+    oil_later = _candidate("41-100", 50, 3, position=1)
+    merged = merge_candidates([pressure_later, oil_later, pressure, oil], order)
+    assert [(c.card.question, c.unit_id) for c in merged] == [
+        ("q", "41-100"),
+        ("Pressure?", "1-60"),
+    ]
+    assert len({c.card.card_id for c in merged}) == 2
+
+
 # The stage with a fake model
 
 

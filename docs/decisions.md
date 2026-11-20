@@ -313,3 +313,32 @@ Lesson: the synthetic eval said 0.88 because its topics are tiny; only the
 comparison of two settings on a real topic showed the instability. A check
 that runs the same step twice with different settings and compares the
 answers costs little and needs no labels.
+
+## 2026-11-20. One message can anchor several cards
+
+Keep every candidate from a window even when it shares an anchor with
+another candidate in that window. Match candidates across windows one to
+one, preferring the same normalized question. For paraphrases of the same
+kind, one evidence set must contain the other and share evidence beyond
+the anchor (or both sets must be identical). Ambiguous matches stay apart.
+The candidate citing the most messages wins, with ties going to the earlier
+window.
+
+Groups get slots in first-seen window and candidate order. The first
+keeps the existing `chat:anchor` id; others use `chat:anchor:slot`. Reruns
+over the same candidates get the same ids regardless of completion order
+or the window that supplies the winning card. Changing the set or order
+of the earliest candidates can change the slots.
+
+Publish builds one block per card and applies the usual visibility rules
+to each. Review uses the full ids and shows the candidates actually dropped
+by each merge. Experimental dedup leaves all shared-anchor cards alone
+because its stored groups refer to anchor ids. The card command counts the
+overlap duplicates dropped from all current stored candidates.
+
+The default public eval continues replaying the original chat and cache.
+`python -m sarafan.synth --shared-anchor --out demo` adds a question with
+two separately answered parts. `sarafan eval run --shared-anchor` uses
+the separate recording in `evals/shared-anchor`. Its
+`shared_anchor_recall` measures the share of shared anchors for which
+every planted question has its own card at that anchor.

@@ -15,6 +15,7 @@ from pathlib import Path
 
 from sarafan.cards import (
     PROMPT_VERSION,
+    candidate_groups,
     card_text,
     chat_script,
     current_units,
@@ -23,7 +24,7 @@ from sarafan.cards import (
 )
 from sarafan.errors import SarafanError
 from sarafan.models import Card, StoredMessage
-from sarafan.storage import CardCandidate, Store
+from sarafan.storage import Store
 from sarafan.units import UnitKind
 
 DEFAULT_REVIEW_SIZE = 50
@@ -79,7 +80,9 @@ def review_items(  # noqa: PLR0913 - one sample with what it is drawn from
         for candidate in merged:
             card = candidate.card
             text = "\n".join([card_text(card), "--- messages", *_message_lines(card, messages)])
-            items.append(((card.anchor_id, 0), ReviewItem(f"card {card.anchor_id}", text)))
+            items.append(
+                ((card.anchor_id, card.anchor_slot), ReviewItem(f"card {card.card_id}", text))
+            )
     elif kind == ReviewKind.LOSSES:
         with_cards = {c.unit_id for c in candidates}
         reasons = store.load_unit_results(unit_kind, PROMPT_VERSION)
@@ -90,19 +93,16 @@ def review_items(  # noqa: PLR0913 - one sample with what it is drawn from
             text = f"{render_unit(unit, messages, script).text}\n--- no cards: {result.reason}"
             items.append((unit.order, ReviewItem(f"{unit.kind} {unit.unit_id}", text)))
     else:
-        groups: dict[int, list[CardCandidate]] = {}
-        for candidate in candidates:
-            groups.setdefault(candidate.card.anchor_id, []).append(candidate)
         order = {u.unit_id: u.order for u in units}
-        for anchor, group in groups.items():
+        for group in candidate_groups(candidates, order):
             if len(group) < 2:  # noqa: PLR2004 - a merge needs two cards
                 continue
-            (kept,) = merge_candidates(group, order)
+            kept, *dropped = group
             blocks = [f"kept, from {kept.unit_id}:\n{card_text(kept.card)}"]
-            blocks += [
-                f"dropped, from {c.unit_id}:\n{card_text(c.card)}" for c in group if c is not kept
-            ]
-            items.append(((anchor, 0), ReviewItem(f"merge at {anchor}", "\n".join(blocks))))
+            blocks += [f"dropped, from {c.unit_id}:\n{card_text(c.card)}" for c in dropped]
+            card = kept.card
+            item = ReviewItem(f"merge at {card.card_id}", "\n".join(blocks))
+            items.append(((card.anchor_id, card.anchor_slot), item))
     chosen = random.Random(seed).sample(items, min(size, len(items)))
     return [item for _, item in sorted(chosen, key=lambda pair: pair[0])]
 

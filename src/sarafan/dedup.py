@@ -28,6 +28,7 @@ import hashlib
 import itertools
 import json
 import random
+from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -566,6 +567,17 @@ def topic_cards(cards: Iterable[Card]) -> dict[str, list[Card]]:
     return by_topic
 
 
+def dedup_inputs(cards: Iterable[Card]) -> tuple[list[Card], list[Card]]:
+    """Separate shared anchors, which the persisted dedup groups cannot address."""
+    found = list(cards)
+    counts = Counter(card.anchor_id for card in found)
+    eligible: list[Card] = []
+    shared: list[Card] = []
+    for card in found:
+        (eligible if counts[card.anchor_id] == 1 else shared).append(card)
+    return eligible, shared
+
+
 def is_current(stored: DedupTopic | None, cards: Sequence[Card], fingerprint: str) -> bool:
     """Grouped from exactly these cards with the current requests."""
     return (
@@ -591,10 +603,11 @@ def apply_dedup(
     left out of the documents) is dropped and its cards stand alone, so the
     content of the others is not lost with it.
     """
-    by_topic = topic_cards(cards)
+    eligible, shared = dedup_inputs(cards)
+    by_topic = topic_cards(eligible)
     # Marks of reset topics alone are no dedup result.
     ran = any(result.request_hash != RESET_MARK for result in stored.values())
-    applied = Applied(cards=[], ran=ran)
+    applied = Applied(cards=shared, ran=ran)
     for topic in sorted(by_topic):
         found = by_topic[topic]
         result = stored.get(topic)
@@ -730,7 +743,7 @@ def run_dedup(  # noqa: PLR0913 - one stage run with its options
 ) -> DedupRun:
     """Group every topic whose result is not current, then merge every group not merged yet.
 
-    `cards`: the current cards of the chat (one per anchor). Results of
+    `cards`: the current cards of the chat. Shared anchors stay unmerged. Results of
     topics that no longer have cards are forgotten after a full run. With
     `sample`, every topic is grouped but only a seeded `sample` of the
     groups is merged, and those groups go into `samples`. With `topic`, only
@@ -739,7 +752,8 @@ def run_dedup(  # noqa: PLR0913 - one stage run with its options
     stopped.
     """
     fingerprint = request_hash(client, config)
-    by_topic = _scope(cards, topic)
+    eligible, _ = dedup_inputs(cards)
+    by_topic = _scope(eligible, topic)
     stored = store.load_dedup()
     run = DedupRun(topics=len(by_topic))
     pending: list[TopicGrouping] = []
@@ -1069,6 +1083,7 @@ def compare_portions(  # noqa: PLR0913 - the topic, the sizes and how to run the
     Nothing is stored but the answers. `script`: the chat's, for the
     language check of the merge answers.
     """
+    cards, _ = dedup_inputs(cards)
     results = []
     capped: list[int] = []
     verdicts: list[Verdicts] = []

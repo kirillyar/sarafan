@@ -4,8 +4,8 @@ The model reads one unit and returns every card it finds, or an empty list
 with a short reason. It never writes dates, ids or links: it names the
 numbers of the messages it relies on, and this module fills the rest from
 them. Cards are anchored at their question message (or the first message of
-an experience report); overlapping windows that produce a card for the same
-anchor are merged deterministically, and every candidate stays stored.
+an experience report); repeated cards from overlapping windows are merged
+deterministically, and every candidate stays stored.
 """
 
 import hashlib
@@ -428,22 +428,66 @@ def card_tokens(card: Card) -> int:
 def merge_candidates(
     candidates: Iterable[CardCandidate], unit_order: dict[str, tuple[int, int]]
 ) -> list[CardCandidate]:
-    """One card per anchor: the one relying on more messages, ties to the earlier unit."""
-    best: dict[int, CardCandidate] = {}
+    return [group[0] for group in candidate_groups(candidates, unit_order)]
+
+
+def candidate_groups(
+    candidates: Iterable[CardCandidate], unit_order: dict[str, tuple[int, int]]
+) -> list[list[CardCandidate]]:
+    """Group duplicates across units and put the winner first in each group."""
+    by_anchor: dict[int, list[CardCandidate]] = {}
     for candidate in candidates:
-        if candidate.unit_id not in unit_order:
-            continue  # a unit that no longer exists
-        anchor = candidate.card.anchor_id
-        current = best.get(anchor)
-        if current is None or _rank(candidate, unit_order) < _rank(current, unit_order):
-            best[anchor] = candidate
-    return [best[anchor] for anchor in sorted(best)]
+        if candidate.unit_id in unit_order:
+            by_anchor.setdefault(candidate.card.anchor_id, []).append(candidate)
+    merged: list[list[CardCandidate]] = []
+    for anchor in sorted(by_anchor):
+        ordered = sorted(
+            by_anchor[anchor], key=lambda c: (unit_order[c.unit_id], c.unit_id, c.position)
+        )
+        groups: list[list[CardCandidate]] = []
+        for _, members in itertools.groupby(ordered, key=lambda c: c.unit_id):
+            _match_unit(groups, list(members))
+        for slot, group in enumerate(groups, start=1):
+            group.sort(key=lambda c: (-len(c.card.message_ids), unit_order[c.unit_id], c.unit_id))
+            if slot > 1:
+                winner = group[0]
+                group[0] = replace(
+                    winner, card=winner.card.model_copy(update={"anchor_slot": slot})
+                )
+            merged.append(group)
+    return merged
 
 
-def _rank(
-    candidate: CardCandidate, unit_order: dict[str, tuple[int, int]]
-) -> tuple[int, tuple[int, int], int]:
-    return (-len(candidate.card.message_ids), unit_order[candidate.unit_id], candidate.position)
+def _match_unit(groups: list[list[CardCandidate]], members: list[CardCandidate]) -> None:
+    available = set(range(len(groups)))
+    unmatched = members
+    # Prefer question text, then compatible evidence for paraphrases.
+    # A unit can claim each existing group once. Ties stay separate.
+    for strength in (2, 1):
+        remaining = []
+        for candidate in unmatched:
+            matches = [
+                i
+                for i in available
+                if any(_match_strength(candidate.card, c.card) == strength for c in groups[i])
+            ]
+            if len(matches) == 1:
+                (index,) = matches
+                groups[index].append(candidate)
+                available.remove(index)
+            else:
+                remaining.append(candidate)
+        unmatched = remaining
+    groups.extend([candidate] for candidate in unmatched)
+
+
+def _match_strength(first: Card, second: Card) -> int:
+    if first.kind != second.kind:
+        return 0
+    if " ".join(first.question.casefold().split()) == " ".join(second.question.casefold().split()):
+        return 2
+    a, b = set(first.message_ids), set(second.message_ids)
+    return int(a <= b or b <= a) if len(a & b) > 1 or a == b else 0
 
 
 # The stage
@@ -646,13 +690,15 @@ def overlap(first: list[int], second: list[int]) -> float:
 
 
 def merged_cards(store: Store, kind: UnitKind, fingerprint: str) -> list[CardCandidate]:
-    """The current cards: one per anchor across the current units.
+    """The cards from current units, with overlap duplicates removed."""
+    return [group[0] for group in current_card_groups(store, kind, fingerprint)]
 
-    Units whose stored result is out of date (changed content, topics or
-    model, not yet extracted again) contribute nothing.
-    """
+
+def current_card_groups(
+    store: Store, kind: UnitKind, fingerprint: str
+) -> list[list[CardCandidate]]:
     order = {u.unit_id: u.order for u in current_units(store, kind, fingerprint)}
-    return merge_candidates(store.load_candidates(kind, PROMPT_VERSION), order)
+    return candidate_groups(store.load_candidates(kind, PROMPT_VERSION), order)
 
 
 def current_units(store: Store, kind: UnitKind, fingerprint: str) -> list[ReadUnit]:

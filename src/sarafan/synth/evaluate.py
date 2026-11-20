@@ -68,7 +68,7 @@ def window_together_share(truth: GroundTruth, windows: list[Window]) -> float:
 
 
 # Metrics where a higher value is better; for the rest, lower is better.
-HIGHER_IS_BETTER = frozenset({"recall", "consensus_match", "topic_match"})
+HIGHER_IS_BETTER = frozenset({"recall", "consensus_match", "topic_match", "shared_anchor_recall"})
 
 
 @dataclass(frozen=True)
@@ -99,6 +99,8 @@ class CardQuality:
     duplicates_in_unit: int  # candidates of a unit matching a fact already matched there
     kind_pairs: int  # facts given both a qa and an experience card by one unit
     wrong_language: dict[str, int]  # merged card fields mostly in another script
+    shared_anchors: int  # messages with several planted questions
+    complete_shared_anchors: int  # each question has its own card at that anchor
 
     def metrics(self) -> dict[str, float]:
         """The numbers stored per prompt version and compared between runs.
@@ -114,6 +116,7 @@ class CardQuality:
         with_facts = self.units - self.units_without_facts
         values = {
             "recall": share(self.found, self.facts),
+            "shared_anchor_recall": share(self.complete_shared_anchors, self.shared_anchors),
             "noise": share(self.noise, self.cards),
             "consensus_match": share(self.consensus_match, self.found),
             "topic_match": share(self.topic_match, self.found),
@@ -142,6 +145,14 @@ def match_fact(card: Card, facts: list[PlantedFact]) -> PlantedFact | None:
     return max(touched, key=lambda f: (len(relied & set(f.message_ids)), -f.answer_message_id))
 
 
+def _shared_anchors(facts: list[PlantedFact]) -> dict[int, set[str]]:
+    by_anchor: dict[int, set[str]] = {}
+    for fact in facts:
+        if fact.question_message_id is not None:
+            by_anchor.setdefault(fact.question_message_id, set()).add(fact.fact_id)
+    return {anchor: ids for anchor, ids in by_anchor.items() if len(ids) > 1}
+
+
 def card_quality(  # noqa: PLR0913 - one run's outputs and what they are judged by
     truth: GroundTruth,
     units: list[ReadUnit],
@@ -164,6 +175,8 @@ def card_quality(  # noqa: PLR0913 - one run's outputs and what they are judged 
     extra = 0
     noise_roles: Counter[str] = Counter()
     wrong: Counter[str] = Counter()
+    shared = _shared_anchors(facts)
+    recovered: dict[int, set[str]] = {}
     for candidate in merged:
         card = candidate.card
         fact = match_fact(card, facts)
@@ -174,6 +187,8 @@ def card_quality(  # noqa: PLR0913 - one run's outputs and what they are judged 
             extra += 1
         else:
             first[fact.fact_id] = card
+        if fact is not None and card.anchor_id in shared:
+            recovered.setdefault(card.anchor_id, set()).add(fact.fact_id)
         wrong.update(n for n in TEXT_FIELDS if foreign_script(getattr(card, n), script))
 
     per_unit: dict[str, list[CardCandidate]] = {}
@@ -215,6 +230,10 @@ def card_quality(  # noqa: PLR0913 - one run's outputs and what they are judged 
         duplicates_in_unit=duplicates,
         kind_pairs=pairs,
         wrong_language=dict(sorted(wrong.items())),
+        shared_anchors=len(shared),
+        complete_shared_anchors=sum(
+            ids <= recovered.get(anchor, set()) for anchor, ids in shared.items()
+        ),
     )
 
 

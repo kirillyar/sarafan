@@ -133,11 +133,13 @@ class Card(_Entity):
     # merged from, oldest first (the first one is its own anchor). Empty for
     # a card as extracted.
     merged_from: list[int] = Field(default_factory=list)
+    anchor_slot: int = Field(default=1, ge=1, exclude_if=lambda slot: slot == 1)
 
     @property
     def card_id(self) -> str:
-        """Chat id plus the anchor message id."""
-        return f"{self.chat_id}:{self.anchor_id}"
+        """Chat and anchor, with a suffix for additional cards at the anchor."""
+        base = f"{self.chat_id}:{self.anchor_id}"
+        return base if self.anchor_slot == 1 else f"{base}:{self.anchor_slot}"
 
     @model_validator(mode="after")
     def _check(self) -> Self:
