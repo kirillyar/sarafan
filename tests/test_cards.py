@@ -7,7 +7,7 @@ import re
 import time
 import zlib
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 from pydantic import ValidationError
@@ -22,6 +22,7 @@ from sarafan.cards import (
     Rejections,
     UnitAnswer,
     _tally,
+    candidate_groups,
     card_request,
     card_tokens,
     extract_cards,
@@ -300,21 +301,93 @@ def test_merge_prefers_more_messages_then_the_earlier_unit() -> None:
     assert merge_candidates(reversed(candidates), order) == merged  # deterministic
 
 
-def test_merge_preserves_two_questions_at_one_anchor_across_windows() -> None:
-    order = {"1-60": (1, 60), "41-100": (41, 100)}
-    oil = _candidate("1-60", 50, 2)
-    pressure = _candidate("1-60", 50, 2, position=1)
-    pressure = dataclasses.replace(
-        pressure, card=pressure.card.model_copy(update={"question": "Pressure?"})
+MERGE_ORDER = {"early": (1, 20), "late": (5, 25), "last": (9, 29)}
+
+
+def _at_anchor(unit: str, position: int, question: str, evidence: list[int]) -> CardCandidate:
+    candidate = _candidate(unit, 10, len(evidence), position)
+    return dataclasses.replace(
+        candidate,
+        card=candidate.card.model_copy(update={"question": question, "message_ids": evidence}),
     )
-    pressure_later = dataclasses.replace(pressure, unit_id="41-100", position=0)
-    oil_later = _candidate("41-100", 50, 3, position=1)
-    merged = merge_candidates([pressure_later, oil_later, pressure, oil], order)
-    assert [(c.card.question, c.unit_id) for c in merged] == [
-        ("q", "41-100"),
-        ("Pressure?", "1-60"),
+
+
+def test_normalized_question_has_priority_over_shared_evidence() -> None:
+    tyres = _at_anchor("early", 0, "Which tyres?", [10, 12])
+    wheels = _at_anchor("early", 1, "Which wheels?", [10, 13, 14])
+    later = _at_anchor("late", 0, " WHICH  TYRES? ", [10, 13, 14, 15])
+    merged = merge_candidates([tyres, wheels, later], MERGE_ORDER)
+    assert merged == [
+        later,
+        dataclasses.replace(wheels, card=wheels.card.model_copy(update={"anchor_slot": 2})),
     ]
-    assert len({c.card.card_id for c in merged}) == 2
+
+
+@pytest.mark.parametrize("late_kind", ["qa", "experience"])
+def test_one_card_per_window_merges_paraphrases_with_different_evidence(
+    late_kind: Literal["qa", "experience"],
+) -> None:
+    early = _at_anchor("early", 0, "Which winter tyres?", [10, 12, 14])
+    late = _at_anchor("late", 0, "What winter tyres to pick?", [10, 12, 22, 23])
+    late = dataclasses.replace(late, card=late.card.model_copy(update={"kind": late_kind}))
+    assert merge_candidates([early, late], MERGE_ORDER) == [late]
+    assert late.card.card_id == "1:10"
+
+
+def test_single_candidate_joins_the_slot_with_more_shared_evidence() -> None:
+    tyres = _at_anchor("early", 0, "Which tyres?", [10, 12, 14])
+    wheels = _at_anchor("early", 1, "Which wheels?", [10, 13, 15])
+    later = _at_anchor("late", 0, "What wheel size fits?", [10, 13, 22, 23])
+    groups = candidate_groups([tyres, wheels, later], MERGE_ORDER)
+    assert [group[0].card.question for group in groups] == [
+        tyres.card.question,
+        later.card.question,
+    ]
+    assert groups[1][1:] == [wheels]
+
+
+def test_full_windows_in_opposite_orders_use_evidence_order_for_ids() -> None:
+    wheels = _at_anchor("early", 0, "Which wheels?", [10, 15, 16])
+    tyres = _at_anchor("early", 1, "Which tyres?", [10, 12, 14])
+    # Both later candidates overlap more with tyres, but each must get a slot.
+    later_tyres = _at_anchor("late", 0, "What tyres fit?", [10, 12, 14, 22])
+    later_wheels = _at_anchor("late", 1, "What wheel size fits?", [10, 12, 24, 25])
+    candidates = [wheels, tyres, later_tyres, later_wheels]
+    expected = [("1:10", later_tyres.card.question), ("1:10:2", later_wheels.card.question)]
+    for found in (candidates, list(reversed(candidates))):
+        assert [
+            (c.card.card_id, c.card.question) for c in merge_candidates(found, MERGE_ORDER)
+        ] == (expected)
+
+
+def test_reextracted_later_window_cannot_change_slot_ids() -> None:
+    early_only = _at_anchor("early", 0, "Which tyres?", [10, 12])
+    tyres = _at_anchor("late", 1, "Which tyres?", [10, 12, 14])
+    wheels = _at_anchor("late", 0, "Which wheels?", [10, 15, 16])
+    first = _at_anchor("last", 0, "What wheels fit?", [10, 11, 15, 22, 23])
+    second = _at_anchor("last", 1, "What tyres fit?", [10, 12, 24, 25])
+    revised = [
+        _at_anchor("last", 0, "Tyre sizes?", [10, 12, 26, 27]),
+        _at_anchor("last", 1, "Wheel sizes?", [10, 11, 15, 28, 29]),
+    ]
+    expected = [("1:10", 12), ("1:10:2", 15)]
+    for last in ([first, second], revised):
+        merged = merge_candidates([early_only, tyres, wheels, *last], MERGE_ORDER)
+        assert [(c.card.card_id, 12 if 12 in c.card.message_ids else 15) for c in merged] == (
+            expected
+        )
+
+
+def test_largest_unit_preserves_two_questions_with_nested_evidence() -> None:
+    early = _at_anchor("early", 0, "Which parts fit?", [10, 11])
+    tyres = _at_anchor("late", 1, "Which tyres?", [10, 12])
+    wheels = _at_anchor("late", 0, "Which wheel size fits?", [10, 12, 15])
+    groups = candidate_groups([early, tyres, wheels], MERGE_ORDER)
+    assert [(g[0].card.card_id, g[0].card.question) for g in groups] == [
+        ("1:10", wheels.card.question),
+        ("1:10:2", tyres.card.question),
+    ]
+    assert groups[0][1:] == [early]  # a weak match still joins an existing slot
 
 
 # The stage with a fake model
@@ -737,6 +810,38 @@ def test_cards_command(make_export: ExportFactory, monkeypatch: pytest.MonkeyPat
         result = runner.invoke(app, ["cards", export, "--sample-percent", bad])
         assert result.exit_code == 1
         assert "--sample-percent" in result.output
+
+
+@pytest.mark.parametrize("command", [["cards"], ["cards", "--dry-run"], ["stats"]])
+def test_overlap_counts_use_current_stored_cards(
+    make_export: ExportFactory, monkeypatch: pytest.MonkeyPatch, command: list[str]
+) -> None:
+    provider = CardProvider()
+    monkeypatch.setattr("sarafan.llm.factory.make_provider", lambda _: provider)
+    monkeypatch.setattr("sarafan.llm.factory.offline_provider", lambda _: provider)
+    workspace = _workspace(make_export)
+    _extract(workspace, provider)
+    with workspace.open_store() as store:
+        stored = store.load_unit_results("windows", PROMPT_KEY)["1-20"]
+        cards = [
+            c.card for c in store.load_candidates("windows", PROMPT_KEY) if c.unit_id == "1-20"
+        ]
+        extra = cards[0].model_copy(update={"question": "Which wheels?", "message_ids": [1, 3]})
+        store.save_unit_result(
+            "windows",
+            "1-20",
+            prompt_version=PROMPT_KEY,
+            content_hash=stored.content_hash,
+            request_hash=stored.request_hash,
+            status="cards",
+            reason="",
+            cards=[*cards, extra],
+        )
+    provider.requests.clear()
+    result = CliRunner().invoke(app, [command[0], str(workspace.export), *command[1:]])
+    assert result.exit_code == 0, result.output
+    assert "anchors with multiple cards: 1, cross-window duplicates dropped: 8" in result.output
+    assert provider.requests == []
 
 
 def test_cards_command_reports_a_stop(

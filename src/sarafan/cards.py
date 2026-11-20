@@ -343,21 +343,24 @@ def merge_candidates(
 def candidate_groups(
     candidates: Iterable[CardCandidate], unit_order: dict[str, tuple[int, int]]
 ) -> list[list[CardCandidate]]:
-    """Group duplicates across units and put the winner first in each group."""
-    by_anchor: dict[int, list[CardCandidate]] = {}
+    """Group duplicates across units and put the winner first in each slot.
+
+    The earliest unit with the most cards at an anchor defines its slots.
+    Slot order follows each defining card's first evidence ID after the
+    anchor that no other defining card cites, with normalized question,
+    evidence IDs and position as fallbacks. This order comes from the
+    defining unit, so later answers can change winners without changing IDs.
+    """
+    by_anchor: dict[int, dict[str, list[CardCandidate]]] = {}
     for candidate in candidates:
         if candidate.unit_id in unit_order:
-            by_anchor.setdefault(candidate.card.anchor_id, []).append(candidate)
+            units = by_anchor.setdefault(candidate.card.anchor_id, {})
+            units.setdefault(candidate.unit_id, []).append(candidate)
     merged: list[list[CardCandidate]] = []
     for anchor in sorted(by_anchor):
-        ordered = sorted(
-            by_anchor[anchor], key=lambda c: (unit_order[c.unit_id], c.unit_id, c.position)
-        )
-        groups: list[list[CardCandidate]] = []
-        for _, members in itertools.groupby(ordered, key=lambda c: c.unit_id):
-            _match_unit(groups, list(members))
+        groups = _anchor_groups(by_anchor[anchor], unit_order)
         for slot, group in enumerate(groups, start=1):
-            group.sort(key=lambda c: (-len(c.card.message_ids), unit_order[c.unit_id], c.unit_id))
+            group.sort(key=lambda c: (-len(c.card.message_ids), unit_order[c.unit_id], c.position))
             if slot > 1:
                 winner = group[0]
                 group[0] = replace(
@@ -367,36 +370,64 @@ def candidate_groups(
     return merged
 
 
+def _anchor_groups(
+    units: dict[str, list[CardCandidate]], unit_order: dict[str, tuple[int, int]]
+) -> list[list[CardCandidate]]:
+    defining = min(units, key=lambda unit: (-len(units[unit]), unit_order[unit], unit))
+    if len(units[defining]) == 1:
+        return [[members[0] for members in units.values()]]
+    groups = [[candidate] for candidate in _ordered_slots(units[defining])]
+    for unit, members in units.items():
+        if unit != defining:
+            _match_unit(groups, members)
+    return groups
+
+
+def _ordered_slots(candidates: list[CardCandidate]) -> list[CardCandidate]:
+    citations = Counter(i for candidate in candidates for i in candidate.card.message_ids)
+
+    def key(candidate: CardCandidate) -> tuple[bool, int, str, list[int], int]:
+        card = candidate.card
+        unique = next(
+            (i for i in card.message_ids if i > card.anchor_id and citations[i] == 1), None
+        )
+        return (
+            unique is None,
+            unique or 0,
+            _question_key(card),
+            card.message_ids,
+            candidate.position,
+        )
+
+    return sorted(candidates, key=key)
+
+
 def _match_unit(groups: list[list[CardCandidate]], members: list[CardCandidate]) -> None:
-    available = set(range(len(groups)))
-    unmatched = members
-    # Prefer question text, then compatible evidence for paraphrases.
-    # A unit can claim each existing group once. Ties stay separate.
-    for strength in (2, 1):
-        remaining = []
-        for candidate in unmatched:
-            matches = [
-                i
-                for i in available
-                if any(_match_strength(candidate.card, c.card) == strength for c in groups[i])
-            ]
-            if len(matches) == 1:
-                (index,) = matches
-                groups[index].append(candidate)
-                available.remove(index)
-            else:
-                remaining.append(candidate)
-        unmatched = remaining
-    groups.extend([candidate] for candidate in unmatched)
+    """Assign strongest pairs first, one candidate per slot from this unit."""
+    ordered = sorted(members, key=lambda c: c.position)
+    pairs = sorted(
+        (_match_rank(group[0].card, member.card), slot, index)
+        for slot, group in enumerate(groups)
+        for index, member in enumerate(ordered)
+    )
+    taken_slots: set[int] = set()
+    taken_members: set[int] = set()
+    for _, slot, index in pairs:
+        if slot not in taken_slots and index not in taken_members:
+            groups[slot].append(ordered[index])
+            taken_slots.add(slot)
+            taken_members.add(index)
 
 
-def _match_strength(first: Card, second: Card) -> int:
-    if first.kind != second.kind:
-        return 0
-    if " ".join(first.question.casefold().split()) == " ".join(second.question.casefold().split()):
-        return 2
-    a, b = set(first.message_ids), set(second.message_ids)
-    return int(a <= b or b <= a) if len(a & b) > 1 or a == b else 0
+def _question_key(card: Card) -> str:
+    return " ".join(card.question.casefold().split())
+
+
+def _match_rank(first: Card, second: Card) -> tuple[bool, int]:
+    return (
+        _question_key(first) != _question_key(second),
+        -len(set(first.message_ids).intersection(second.message_ids)),
+    )
 
 
 # The stage

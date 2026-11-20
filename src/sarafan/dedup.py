@@ -569,7 +569,7 @@ def topic_cards(cards: Iterable[Card]) -> dict[str, list[Card]]:
 
 
 def dedup_inputs(cards: Iterable[Card]) -> tuple[list[Card], list[Card]]:
-    """Separate shared anchors, which the persisted dedup groups cannot address."""
+    """Keep multi-slot anchors out of dedup, whose stored groups use bare anchor IDs."""
     found = list(cards)
     counts = Counter(card.anchor_id for card in found)
     eligible: list[Card] = []

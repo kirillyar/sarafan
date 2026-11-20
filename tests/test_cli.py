@@ -197,6 +197,7 @@ def test_prefilter_and_stats(make_export: ExportFactory) -> None:
         f"  candidates: 0, over 400 tokens: 0 (counted {chunk_counter().name})",
         "  out of date by content: 0",
         "  current cards: 0, mentioning a participant: 0",
+        "  anchors with multiple cards: 0, cross-window duplicates dropped: 0",
         "llm",
         "  cached answers: 0",
         "  total cost: $0.0000",

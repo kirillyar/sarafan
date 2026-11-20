@@ -458,6 +458,7 @@ def cards(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
     typer.echo(f"windows: {run.selected} of {run.units} selected, {run.reused} unchanged")
     if run.estimated_cost is not None:
         typer.echo(f"estimated cost: ${run.estimated_cost:.4f} (nothing sent)")
+        _echo_overlap_counts([group[0].card for group in groups], sum(map(len, groups)))
         if share is not None:
             _echo_projection(run.estimated_cost, run.selected - run.reused, run.units)
         return
@@ -488,8 +489,8 @@ def cards(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
     if summary.invalid_kinds:
         kinds = ", ".join(f"{k} {n}" for k, n in summary.invalid_kinds.most_common())
         typer.echo(f"invalid answers (asked again): {kinds}")
-    dropped = sum(len(group) - 1 for group in groups)
-    typer.echo(f"cards after merging overlaps: {len(groups)} (dropped {dropped} duplicates)")
+    typer.echo(f"cards after merging overlaps: {len(groups)}")
+    _echo_overlap_counts([group[0].card for group in groups], sum(map(len, groups)))
     if share is not None:
         _echo_projection(summary.cost, run.extracted, run.units)
         path = workspace.state_dir / CARDS_SAMPLE_FILE
@@ -1081,14 +1082,25 @@ def _echo_card_totals(store: Store) -> None:
     typer.echo(f"  out of date by content: {stale}")
 
 
+def _echo_overlap_counts(cards: list[Card], candidates: int, *, indent: str = "") -> None:
+    anchors = Counter(card.anchor_id for card in cards)
+    typer.echo(
+        f"{indent}anchors with multiple cards: {sum(n > 1 for n in anchors.values())}, "
+        f"cross-window duplicates dropped: {candidates - len(cards)}"
+    )
+
+
 def _echo_mentions(store: Store, config: ChatConfig) -> None:
     try:
-        cards = read_cards(store, offline_card_request(store, config)).cards
+        state = read_cards(store, offline_card_request(store, config))
+        cards, candidates = state.cards, len(state.candidates)
     except SarafanError:  # no units built
         cards = []
+        candidates = 0
     pattern = participant_words(store.load_pseudonyms())
     mentioning = [card.card_id for card in cards if mentions_participant(card, pattern)]
     typer.echo(f"  current cards: {len(cards)}, mentioning a participant: {len(mentioning)}")
+    _echo_overlap_counts(cards, candidates, indent="  ")
     if mentioning:
         typer.echo(f"    {_limited_ids(mentioning)}")
 
