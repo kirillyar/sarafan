@@ -25,7 +25,6 @@ from sarafan.cards import (
 from sarafan.errors import SarafanError
 from sarafan.models import Card, StoredMessage
 from sarafan.storage import Store
-from sarafan.units import UnitKind
 
 DEFAULT_REVIEW_SIZE = 50
 
@@ -59,9 +58,8 @@ class ReviewItem:
     text: str
 
 
-def review_items(  # noqa: PLR0913 - one sample with what it is drawn from
+def review_items(
     store: Store,
-    unit_kind: UnitKind,
     fingerprint: str,
     kind: ReviewKind,
     *,
@@ -69,9 +67,9 @@ def review_items(  # noqa: PLR0913 - one sample with what it is drawn from
     seed: int,
 ) -> list[ReviewItem]:
     """A seeded random sample of up to `size` items, in chat order."""
-    units = current_units(store, unit_kind, fingerprint)
+    units = current_units(store, fingerprint)
     by_id = {u.unit_id: u for u in units}
-    candidates = [c for c in store.load_candidates(unit_kind, PROMPT_VERSION) if c.unit_id in by_id]
+    candidates = [c for c in store.load_candidates("windows", PROMPT_VERSION) if c.unit_id in by_id]
     messages = {m.message_id: m for m in store.load_messages()}
     script = chat_script(messages.values())
     items: list[tuple[tuple[int, int], ReviewItem]] = []
@@ -85,13 +83,13 @@ def review_items(  # noqa: PLR0913 - one sample with what it is drawn from
             )
     elif kind == ReviewKind.LOSSES:
         with_cards = {c.unit_id for c in candidates}
-        reasons = store.load_unit_results(unit_kind, PROMPT_VERSION)
+        reasons = store.load_unit_results("windows", PROMPT_VERSION)
         for unit in units:
             result = reasons.get(unit.unit_id)
             if unit.unit_id in with_cards or result is None or result.status != "empty":
                 continue
             text = f"{render_unit(unit, messages, script).text}\n--- no cards: {result.reason}"
-            items.append((unit.order, ReviewItem(f"{unit.kind} {unit.unit_id}", text)))
+            items.append((unit.order, ReviewItem(f"windows {unit.unit_id}", text)))
     else:
         order = {u.unit_id: u.order for u in units}
         for group in candidate_groups(candidates, order):

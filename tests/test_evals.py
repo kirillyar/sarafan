@@ -170,9 +170,9 @@ def test_match_fact_prefers_the_fact_sharing_more_messages() -> None:
 
 def test_card_quality() -> None:
     units = [
-        ReadUnit("windows", "1-12", (1, 2, 3, 9, 10), (), "h1"),
-        ReadUnit("windows", "20-31", (20, 21, 22, 30, 31), (), "h2"),
-        ReadUnit("windows", "40-41", (40, 41), (), "h3"),
+        ReadUnit("1-12", (1, 2, 3, 9, 10), (), "h1"),
+        ReadUnit("20-31", (20, 21, 22, 30, 31), (), "h2"),
+        ReadUnit("40-41", (40, 41), (), "h3"),
     ]
     oil = CardCandidate("1-12", 0, _card(1, [1, 2]), 50)
     oil_again = CardCandidate("1-12", 1, _card(2, [2, 3], kind="experience"), 50)
@@ -272,7 +272,7 @@ def test_dedup_quality() -> None:
 
 
 def test_a_card_on_the_question_alone_is_noise() -> None:
-    units = [ReadUnit("windows", "1-3", (1, 2, 3), (), "h")]
+    units = [ReadUnit("1-3", (1, 2, 3), (), "h")]
     asked = CardCandidate("1-3", 0, _card(1, [1]), 50)
     quality = card_quality(
         TRUTH, units, [asked], [asked], messages=_messages([1, 2, 3]), topic_titles=TITLES
@@ -283,8 +283,8 @@ def test_a_card_on_the_question_alone_is_noise() -> None:
 def test_a_window_without_a_facts_answer_counts_as_without_facts() -> None:
     # Question, confirmation and thanks of facts, but no answer or report.
     units = [
-        ReadUnit("windows", "1-9", (1, 3, 9), (), "h1"),
-        ReadUnit("windows", "21-22", (21, 22), (), "h2"),
+        ReadUnit("1-9", (1, 3, 9), (), "h1"),
+        ReadUnit("21-22", (21, 22), (), "h2"),
     ]
     quality = card_quality(
         TRUTH, units, [], [], messages=_messages([1, 3, 9, 21, 22]), topic_titles=TITLES
@@ -398,7 +398,7 @@ def test_eval_config_uses_the_generator_topics(tmp_path: Path) -> None:
     config = eval_config(open_workspace(export).config)
     titles = {t.title for t in config.topics}
     assert titles == {t for k, t in load_templates().forum_topics.items() if k != "offtopic"}
-    assert (config.window_size, config.unit) == (EVAL_WINDOW_SIZE, "windows")
+    assert config.window_size == EVAL_WINDOW_SIZE
 
 
 def test_results_per_prompt_version(tmp_path: Path) -> None:

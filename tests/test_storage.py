@@ -8,7 +8,7 @@ import pytest
 from pydantic import ValidationError
 
 from sarafan.errors import SarafanError
-from sarafan.models import Card, Episode, Pseudonym, PublishedSource, StoredMessage
+from sarafan.models import Card, Pseudonym, PublishedSource, StoredMessage
 from sarafan.storage import MIGRATIONS, SCHEMA_VERSION, Store, UnitResult, migrate
 
 CHAT_ID = 1111111111
@@ -16,19 +16,6 @@ CHAT_ID = 1111111111
 
 def _at(hour: int) -> dt.datetime:
     return dt.datetime(2024, 3, 1, hour, tzinfo=dt.UTC)
-
-
-def _episode(first: int = 10) -> Episode:
-    return Episode(
-        episode_id=first,
-        message_ids=[first, first + 1],
-        date_from=_at(10),
-        date_to=_at(12),
-        participants=2,
-        topic_status="topic",
-        topic_id=3,
-        content_hash="ab" * 32,
-    )
 
 
 def _card(**overrides: Any) -> Card:
@@ -63,8 +50,6 @@ def test_fresh_database_is_migrated(store: Store) -> None:
     tables = {r[0] for r in store.conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert tables == {
         "messages",
-        "episodes",
-        "cards",
         "published_sources",
         "pseudonyms",
         "skipped",
@@ -80,12 +65,34 @@ def test_fresh_database_is_migrated(store: Store) -> None:
     }
 
 
+def test_upgrade_removes_episode_tables_and_keeps_window_answers() -> None:
+    with sqlite3.connect(":memory:") as conn:
+        for script in MIGRATIONS[:13]:
+            conn.executescript(script)
+        conn.execute("PRAGMA user_version = 13")
+        conn.execute(
+            "INSERT INTO unit_results VALUES (?, 'windows', '10-20', 2, 'h', 'r', 'cards', '', 0)",
+            (CHAT_ID,),
+        )
+        conn.execute(
+            "INSERT INTO card_candidates VALUES (?, 'windows', '10-20', 2, 0, 10, ?, 120)",
+            (CHAT_ID, _card().model_dump_json()),
+        )
+        conn.commit()
+        migrate(conn)
+        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master")}
+        assert {"episodes", "cards"}.isdisjoint(tables)
+        upgraded = Store(conn, CHAT_ID)
+        assert set(upgraded.load_unit_results("windows", 2)) == {"10-20"}
+        assert [c.card for c in upgraded.load_candidates("windows", 2)] == [_card()]
+
+
 def test_reopen_keeps_data(tmp_path: Path) -> None:
     path = tmp_path / "state.sqlite"
     with Store.open(path, CHAT_ID) as s:
-        s.save_episodes([_episode()])
+        s.save_pseudonyms([Pseudonym(key="user1", number=1)])
     with Store.open(path, CHAT_ID) as s:
-        assert s.load_episodes() == [_episode()]
+        assert s.load_pseudonyms() == [Pseudonym(key="user1", number=1)]
 
 
 def test_newer_schema_is_rejected(tmp_path: Path) -> None:
@@ -216,24 +223,6 @@ def test_invalid_card(overrides: dict[str, Any]) -> None:
         _card(**overrides)
 
 
-@pytest.mark.parametrize(
-    "overrides",
-    [
-        {"message_ids": [11, 10]},
-        {"message_ids": [10, 12, 11]},
-        {"date_to": _at(9)},
-        {"participants": 0},
-        {"topic_status": "none"},  # topic_id still set
-        {"content_hash": ""},
-        {"date_from": dt.datetime(2024, 3, 1, 10)},
-    ],
-)
-def test_invalid_episode(overrides: dict[str, Any]) -> None:
-    data = _episode().model_dump() | overrides
-    with pytest.raises(ValidationError):
-        Episode.model_validate(data)
-
-
 def test_pseudonyms_round_trip(store: Store) -> None:
     first = Pseudonym(key="user1000000001", number=1, name="Test Driver")
     second = Pseudonym(key="@example_owner", number=2)
@@ -296,15 +285,6 @@ def test_transaction_is_all_or_nothing(store: Store) -> None:
     with store.transaction(), store.transaction():
         store.save_messages([message])
     assert store.load_messages() == [message]
-
-
-def test_episode_update_keeps_all_fields(store: Store) -> None:
-    store.save_episodes([_episode()])
-    changed = _episode().model_copy(
-        update={"participants": 5, "topic_status": "none", "topic_id": None, "content_hash": "c"}
-    )
-    store.save_episodes([changed])
-    assert store.load_episodes() == [changed]
 
 
 def test_unit_results_and_candidates(store: Store) -> None:

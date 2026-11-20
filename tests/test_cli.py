@@ -13,7 +13,7 @@ runner = CliRunner()
 
 USAGE_ERROR = 2
 
-COMMANDS = ["init", "prefilter", "episodes", "topics", "cards", "publish", "stats"]
+COMMANDS = ["init", "prefilter", "topics", "cards", "publish", "stats"]
 NEED_CONFIG = [c for c in COMMANDS if c != "init"]
 
 
@@ -131,16 +131,6 @@ def test_prefilter_and_stats(make_export: ExportFactory) -> None:
         "  would drop (rule not applied), few words without replies (<= 3 words): 0",
         "forum topics (messages, kept)",
         "  no topic: 2, 1",
-        "episodes",
-        "  episodes: 0, messages in them: 0",
-        "  single-message share: 0.0%",
-        "  sizes (messages: episodes)",
-        "    1: 0",
-        "    2: 0",
-        "    3-5: 0",
-        "    6-10: 0",
-        "    11-20: 0",
-        "    21+: 0",
         "windows",
         "  windows: 0 in 0 streams, input tokens: 0",
         "cards (from windows, prompt v2)",

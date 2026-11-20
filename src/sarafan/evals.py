@@ -93,7 +93,6 @@ def eval_config(config: ChatConfig) -> ChatConfig:
             "description": EVAL_DESCRIPTION,
             "window_size": EVAL_WINDOW_SIZE,
             "window_step": EVAL_WINDOW_STEP,
-            "unit": "windows",
             "dedup": DedupSettings(portion_size=EVAL_DEDUP_PORTION),
         }
     )
@@ -146,7 +145,7 @@ def run_public_eval(  # noqa: PLR0913 - the options of one eval run
             cards = extract_cards(store, client, config, progress=progress)
             if cards.stopped:
                 raise SarafanError(f"the eval stopped early: {cards.stopped}")
-            merged = merged_cards(store, config.unit, request_hash(client, config))
+            merged = merged_cards(store, request_hash(client, config))
             before = [c.card for c in merged]
             left = None if budget is None else budget - client.summary.cost
             dedup_client = client_for("dedup", left)
@@ -158,8 +157,8 @@ def run_public_eval(  # noqa: PLR0913 - the options of one eval run
             raise SarafanError(
                 f"the eval's dedup did not finish: {dedup.stopped or 'failed requests'}"
             )
-        units = load_units(store, config.unit)
-        candidates = store.load_candidates(config.unit, PROMPT_VERSION)
+        units = load_units(store)
+        candidates = store.load_candidates("windows", PROMPT_VERSION)
         stored = store.load_dedup()
         applied = apply_dedup(before, stored, dedup_request_hash(dedup_client, config))
         messages = {m.message_id: m for m in store.load_messages()}

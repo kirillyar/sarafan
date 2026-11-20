@@ -1,4 +1,4 @@
-"""`sarafan cards`: extract opinion cards from read units (windows or episodes).
+"""`sarafan cards`: extract opinion cards from windows.
 
 The model reads one unit and returns every card it finds, or an empty list
 with a short reason. It never writes dates, ids or links: it names the
@@ -29,7 +29,7 @@ from sarafan.llm.types import LLMError, Request, Turn
 from sarafan.models import OTHER_TOPIC, Card, StoredMessage
 from sarafan.storage import CardCandidate, Store, UnitResult
 from sarafan.tokens import chunk_counter
-from sarafan.units import ReadUnit, UnitKind, load_units
+from sarafan.units import ReadUnit, load_units
 
 # A new version never reuses answers or results of an old one.
 # v2: no English phrasing examples (answers drifted into English), one card
@@ -495,7 +495,7 @@ def _match_strength(first: Card, second: Card) -> int:
 
 @dataclass
 class CardsRun:
-    units: int  # units of the configured kind
+    units: int
     selected: int  # units this run looked at (all, or the sample)
     sampling: bool = False  # a --sample run: keep what each unit gave in `samples`
     extracted: int = 0  # units sent to the model in this run
@@ -538,8 +538,7 @@ def extract_cards(  # noqa: PLR0913 - one stage run with its options
     each result is stored as it arrives; `progress` hears (done, to send,
     cost so far) after each one.
     """
-    kind: UnitKind = config.unit
-    units = load_units(store, kind)
+    units = load_units(store)
     selected = units
     if sample is not None:
         count = max(1, round(len(units) * sample))
@@ -548,9 +547,9 @@ def extract_cards(  # noqa: PLR0913 - one stage run with its options
         )
     messages = {m.message_id: m for m in store.load_messages()}
     script = chat_script(messages.values())
-    results = store.load_unit_results(kind, PROMPT_VERSION)
+    results = store.load_unit_results("windows", PROMPT_VERSION)
     stored_cards: dict[str, list[CardCandidate]] = {}
-    for candidate in store.load_candidates(kind, PROMPT_VERSION):
+    for candidate in store.load_candidates("windows", PROMPT_VERSION):
         stored_cards.setdefault(candidate.unit_id, []).append(candidate)
     fingerprint = request_hash(client, config)
     run = CardsRun(units=len(units), selected=len(selected), sampling=sample is not None)
@@ -597,7 +596,9 @@ def extract_cards(  # noqa: PLR0913 - one stage run with its options
     run.samples.sort(key=lambda s: s[0].order)
     if sample is None and not run.stopped:
         current = {u.unit_id for u in units}
-        store.delete_unit_results(kind, PROMPT_VERSION, [i for i in results if i not in current])
+        store.delete_unit_results(
+            "windows", PROMPT_VERSION, [i for i in results if i not in current]
+        )
     return run
 
 
@@ -623,7 +624,7 @@ def _store_answer(  # noqa: PLR0913 - one unit's answer with what it was read fr
     if isinstance(answer, LLMError):  # refused, cut off, or invalid after retries
         run.failed += 1
         store.save_unit_result(
-            unit.kind,
+            "windows",
             unit.unit_id,
             prompt_version=PROMPT_VERSION,
             content_hash=unit.content_hash,
@@ -637,7 +638,7 @@ def _store_answer(  # noqa: PLR0913 - one unit's answer with what it was read fr
     reason = "" if cards else _empty_reason(answer)
     _tally(run, unit, rendered, sized, reason)
     store.save_unit_result(
-        unit.kind,
+        "windows",
         unit.unit_id,
         prompt_version=PROMPT_VERSION,
         content_hash=unit.content_hash,
@@ -689,26 +690,24 @@ def overlap(first: list[int], second: list[int]) -> float:
     return len(a & b) / len(a | b) if a | b else 0.0
 
 
-def merged_cards(store: Store, kind: UnitKind, fingerprint: str) -> list[CardCandidate]:
+def merged_cards(store: Store, fingerprint: str) -> list[CardCandidate]:
     """The cards from current units, with overlap duplicates removed."""
-    return [group[0] for group in current_card_groups(store, kind, fingerprint)]
+    return [group[0] for group in current_card_groups(store, fingerprint)]
 
 
-def current_card_groups(
-    store: Store, kind: UnitKind, fingerprint: str
-) -> list[list[CardCandidate]]:
-    order = {u.unit_id: u.order for u in current_units(store, kind, fingerprint)}
-    return candidate_groups(store.load_candidates(kind, PROMPT_VERSION), order)
+def current_card_groups(store: Store, fingerprint: str) -> list[list[CardCandidate]]:
+    order = {u.unit_id: u.order for u in current_units(store, fingerprint)}
+    return candidate_groups(store.load_candidates("windows", PROMPT_VERSION), order)
 
 
-def current_units(store: Store, kind: UnitKind, fingerprint: str) -> list[ReadUnit]:
+def current_units(store: Store, fingerprint: str) -> list[ReadUnit]:
     """Units whose stored result matches their content and the current request."""
-    results = store.load_unit_results(kind, PROMPT_VERSION)
+    results = store.load_unit_results("windows", PROMPT_VERSION)
     messages = {m.message_id: m for m in store.load_messages()}
     script = chat_script(messages.values())
     return [
         u
-        for u in load_units(store, kind)
+        for u in load_units(store)
         if _up_to_date(
             results.get(u.unit_id),
             u,
@@ -721,7 +720,7 @@ def write_sample(path: Path, run: CardsRun) -> None:
     """ "Unit -> cards or reason" pairs for the owner; real chat text, local only."""
     blocks = []
     for unit, rendered, cards, reason in run.samples:
-        lines = [f"=== {unit.kind} {unit.unit_id}", rendered.text, "--- result"]
+        lines = [f"=== windows {unit.unit_id}", rendered.text, "--- result"]
         if not cards:
             lines.append(f"no cards: {reason}")
         lines += [f"* {card_text(card)}" for card in cards]

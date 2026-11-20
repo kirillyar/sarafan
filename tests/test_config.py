@@ -176,25 +176,6 @@ def test_bots_must_be_sender_ids() -> None:
         _config(bots=["@example_bot"])
 
 
-def test_episode_bounds_round_trip(tmp_path: Path) -> None:
-    path = tmp_path / "sarafan.toml"
-    write_config(path, _config())
-    assert "episode_join_window_minutes =" not in path.read_text("utf-8")
-    bounded = _config(
-        episode_join_window_minutes=5,
-        episode_close_after_messages=20,
-        episode_close_after_minutes=60,
-    )
-    write_config(path, bounded)
-    assert load_config(path) == bounded
-
-
-def test_join_window_must_not_exceed_window() -> None:
-    with pytest.raises(ValueError, match="must not exceed"):
-        _config(episode_window_minutes=30, episode_join_window_minutes=45)
-    assert _config(episode_join_window_minutes=30).episode_join_window_minutes == 30
-
-
 def test_topics_accept_titles_and_tables(tmp_path: Path) -> None:
     path = tmp_path / "sarafan.toml"
     text = dump_config(_config()).replace(

@@ -297,12 +297,6 @@ stores nothing and reports how many replies find their target in the window
 or its context, also with a seeded 10% of reply links hidden, the window
 count, the tokens to send and the overlap factor.
 
-`episodes` is the earlier unit, kept as a measured baseline: discussions
-assembled by rules (reply chains, a time window, size cuts that keep reply
-links together), with its own `--evaluate` and `--sample`; `unit =
-"episodes"` in `sarafan.toml` makes `cards` read them. Why windows replaced
-them is in `docs/decisions.md`.
-
 ### `topics`
 
 The model proposes a topic list from 60 windows spread over time

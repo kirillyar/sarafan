@@ -27,7 +27,7 @@ PORTION_PROMPT_VERSION = "topics-portion-v2"  # v2: windows instead of episodes
 MERGE_PROMPT_VERSION = "topics-merge-v2"
 PROPOSAL_FILE_NAME = "topics_proposal.toml"
 
-DEFAULT_SAMPLE = 60  # windows; about as many messages as 300 episodes
+DEFAULT_SAMPLE = 60  # windows
 DEFAULT_MIN_TOPICS = 15
 DEFAULT_MAX_TOPICS = 25
 PORTION_WINDOWS = 10

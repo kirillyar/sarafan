@@ -40,7 +40,6 @@ from sarafan.cards import (
 )
 from sarafan.cli import app
 from sarafan.config import ChatConfig, TopicSpec, load_config, write_config
-from sarafan.episodes import run_episodes
 from sarafan.llm.client import LLMClient
 from sarafan.llm.providers import ProviderError
 from sarafan.llm.types import Completion, Prices, Request, Usage
@@ -109,7 +108,7 @@ def test_render_numbers_marks_context_and_replies() -> None:
     messages = {i: msg(i) for i in (1, 5, 6, 9)}
     messages[6] = msg(6, "answer", reply=5)
     messages[9] = msg(9, "late", reply=1)
-    unit = ReadUnit("windows", "5-6", (5, 6), (1, 9), "h")
+    unit = ReadUnit("5-6", (5, 6), (1, 9), "h")
     rendered = render_unit(unit, messages, "LATIN")
     assert rendered.text.splitlines() == [
         "[1] (context, 2024-03-02, user_1) hello",
@@ -119,7 +118,7 @@ def test_render_numbers_marks_context_and_replies() -> None:
     ]
     assert rendered.numbers == {1: 1, 2: 5, 3: 6, 4: 9}
     assert rendered.window_numbers == {2, 3}
-    lonely = render_unit(ReadUnit("windows", "6-6", (6,), (), "h"), messages, "LATIN")
+    lonely = render_unit(ReadUnit("6-6", (6,), (), "h"), messages, "LATIN")
     assert lonely.text.endswith("(2024-03-07, user_6, reply to earlier) answer")
 
 
@@ -227,7 +226,7 @@ def test_answer_in_another_language_is_rejected() -> None:
 
 def test_to_cards_fills_ids_dates_links_and_topics() -> None:
     messages = {i: msg(i) for i in (1, 5, 6, 7)}
-    unit = ReadUnit("windows", "5-7", (5, 6, 7), (1,), "h")
+    unit = ReadUnit("5-7", (5, 6, 7), (1,), "h")
     rendered = render_unit(unit, messages, "LATIN")  # numbers: 1->1, 2->5, 3->6, 4->7
     answer = UnitAnswer(
         cards=[
@@ -254,7 +253,7 @@ def test_to_cards_fills_ids_dates_links_and_topics() -> None:
 def test_card_tokens_estimate() -> None:
     card = to_cards(
         UnitAnswer(cards=[draft(answer="word " * 400)], reason=""),
-        render_unit(ReadUnit("windows", "2-3", (2, 3), (), "h"), {2: msg(2), 3: msg(3)}, "LATIN"),
+        render_unit(ReadUnit("2-3", (2, 3), (), "h"), {2: msg(2), 3: msg(3)}, "LATIN"),
         {2: msg(2), 3: msg(3)},
         _config(),
         Rejections(),
@@ -407,8 +406,8 @@ def _extract(workspace: Workspace, provider: CardProvider, **options: Any) -> An
             concurrency=options.pop("concurrency", 1),
         )
         run = extract_cards(store, client, workspace.config, **options)
-        merged = merged_cards(store, workspace.config.unit, request_hash(client, workspace.config))
-        results = store.load_unit_results(workspace.config.unit, PROMPT_VERSION)
+        merged = merged_cards(store, request_hash(client, workspace.config))
+        results = store.load_unit_results("windows", PROMPT_VERSION)
     return run, merged, results, client
 
 
@@ -636,7 +635,7 @@ def test_cards_command_reports_language_retries(
 
 
 def test_tally_counts_wrong_language_and_overlapping_cards() -> None:
-    unit = ReadUnit("windows", "1-3", (1, 2, 3), (), "h")
+    unit = ReadUnit("1-3", (1, 2, 3), (), "h")
     messages = {i: msg(i, RUSSIAN) for i in (1, 2, 3)}
     rendered = render_unit(unit, messages, chat_script(messages.values()))
     qa = to_cards(
@@ -668,20 +667,7 @@ def test_full_run_forgets_vanished_units(make_export: ExportFactory) -> None:
 
 def _units(workspace: Workspace) -> list[ReadUnit]:
     with workspace.open_store() as store:
-        return load_units(store, workspace.config.unit)
-
-
-def test_episodes_as_the_unit(make_export: ExportFactory) -> None:
-    workspace = _workspace(make_export)
-    run_episodes(workspace)
-    path = workspace.export.parent / "sarafan.toml"
-    write_config(path, load_config(path).model_copy(update={"unit": "episodes"}))
-    episodes = open_workspace(workspace.export)
-    run, merged, results, _ = _extract(episodes, CardProvider())
-    assert run.units == len(_units(episodes))
-    assert all(u.kind == "episodes" for u in _units(episodes))
-    assert len(merged) == 10
-    assert set(results) == {u.unit_id for u in _units(episodes)}
+        return load_units(store)
 
 
 def test_units_need_building(make_export: ExportFactory) -> None:
@@ -690,7 +676,7 @@ def test_units_need_building(make_export: ExportFactory) -> None:
     workspace = open_workspace(export)
     run_prefilter(workspace)
     with workspace.open_store() as store, pytest.raises(Exception, match="sarafan windows"):
-        load_units(store, "windows")
+        load_units(store)
 
 
 # Command line
@@ -785,7 +771,7 @@ def test_script_hint_for_non_latin_chats() -> None:
     assert dominant_script(cyrillic + " ok") == "CYRILLIC"
     assert dominant_script("which oil?") == "LATIN"
     assert dominant_script("123 ?!") is None
-    unit = ReadUnit("windows", "1-1", (1,), (), "h")
+    unit = ReadUnit("1-1", (1,), (), "h")
     hinted = card_request(_config(), render_unit(unit, {1: msg(1, cyrillic)}, "CYRILLIC"))
     assert "written mostly in Cyrillic script" in hinted.turns[0].text
     plain = card_request(_config(), render_unit(unit, {1: msg(1, "which oil?")}, "LATIN"))
@@ -803,7 +789,7 @@ def test_chat_script_counts_the_kept_messages_of_the_whole_chat() -> None:
     assert chat_script([]) is None
     # A window of Latin model names in a Cyrillic chat: Cyrillic cards are not foreign.
     codes = {5: msg(5, "Bosch FR7DCX, NGK BKR6E, Denso K20TT")}
-    rendered = render_unit(ReadUnit("windows", "5-5", (5,), (), "h"), codes, "CYRILLIC")
+    rendered = render_unit(ReadUnit("5-5", (5,), (), "h"), codes, "CYRILLIC")
     assert "written mostly in Cyrillic script" in card_request(_config(), rendered).turns[0].text
     russian_card = "\u0441\u0432\u0435\u0447\u0438 " * 6 + "Bosch FR7DCX"
     assert foreign_script(russian_card, rendered.script) is None
@@ -818,7 +804,7 @@ def test_a_card_in_the_window_script_passes_in_a_two_language_chat() -> None:
     messages = english | russian
     script = chat_script(messages.values())
     assert script == "LATIN"
-    rendered = render_unit(ReadUnit("windows", "6-7", (6, 7), (), "h"), messages, script)
+    rendered = render_unit(ReadUnit("6-7", (6, 7), (), "h"), messages, script)
     assert rendered.window_script == "CYRILLIC"
     context = card_request(_config(), rendered).context
     greek = "\u03bb\u03ac\u03b4\u03b9 \u03ba\u03b9\u03bd\u03b7\u03c4\u03ae\u03c1\u03b1 " * 3
@@ -849,7 +835,7 @@ def test_a_card_in_the_window_script_passes_in_a_two_language_chat() -> None:
         _config(),
         Rejections(),
     )
-    unit = ReadUnit("windows", "6-7", (6, 7), (), "h")
+    unit = ReadUnit("6-7", (6, 7), (), "h")
     _tally(run, unit, rendered, [(card, 50) for card in cards], "")
     assert run.wrong_language == {"answer": 1}
     assert foreign_script(RUSSIAN, None, None) is None

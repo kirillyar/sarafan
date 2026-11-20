@@ -17,7 +17,6 @@ from sarafan.llm.client import CacheKey, CallRecord
 from sarafan.llm.types import Usage
 from sarafan.models import (
     Card,
-    Episode,
     Pseudonym,
     PublishedSource,
     StoredMessage,
@@ -373,6 +372,12 @@ MIGRATIONS: tuple[str, ...] = (
     DROP TABLE dedup_groups;
     ALTER TABLE dedup_groups_v13 RENAME TO dedup_groups;
     """,
+    # Version 14: remove the obsolete episode assembly and the unused v1
+    # cards table. Keep extracted answers and candidates in their own tables.
+    """
+    DROP TABLE cards;
+    DROP TABLE episodes;
+    """,
 )
 
 SCHEMA_VERSION = len(MIGRATIONS)
@@ -503,7 +508,6 @@ class Store:
         except (OSError, sqlite3.Error) as exc:
             raise SarafanError(f"cannot open state database {path}: {exc}") from exc
         try:
-            conn.execute("PRAGMA foreign_keys = ON")
             migrate(conn)
         except sqlite3.DatabaseError as exc:
             conn.close()
@@ -703,65 +707,6 @@ class Store:
             (self.chat_id,),
         )
         return [Pseudonym(key=r[0], number=r[1], name=r[2]) for r in rows]
-
-    # Episodes
-
-    def save_episodes(self, episodes: Iterable[Episode]) -> None:
-        """Insert or update episodes; cards of an updated episode are kept."""
-        rows = (
-            (
-                self.chat_id,
-                e.episode_id,
-                json.dumps(e.message_ids),
-                _to_unix(e.date_from),
-                _to_unix(e.date_to),
-                e.participants,
-                e.topic_status,
-                e.topic_id,
-                e.content_hash,
-            )
-            for e in episodes
-        )
-        with self.transaction():
-            self.conn.executemany(
-                "INSERT INTO episodes (chat_id, episode_id, message_ids, date_from, date_to,"
-                " participants, topic_status, topic_id, content_hash)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
-                " ON CONFLICT (chat_id, episode_id) DO UPDATE SET"
-                " message_ids = excluded.message_ids,"
-                " date_from = excluded.date_from, date_to = excluded.date_to,"
-                " participants = excluded.participants,"
-                " topic_status = excluded.topic_status, topic_id = excluded.topic_id,"
-                " content_hash = excluded.content_hash",
-                rows,
-            )
-
-    def load_episodes(self) -> list[Episode]:
-        rows = self.conn.execute(
-            "SELECT episode_id, message_ids, date_from, date_to, participants,"
-            " topic_status, topic_id, content_hash FROM episodes"
-            " WHERE chat_id = ? ORDER BY episode_id",
-            (self.chat_id,),
-        )
-        return [
-            Episode(
-                episode_id=r[0],
-                message_ids=_int_list.validate_json(r[1]),
-                date_from=_from_unix(r[2]),
-                date_to=_from_unix(r[3]),
-                participants=r[4],
-                topic_status=r[5],
-                topic_id=r[6],
-                content_hash=r[7],
-            )
-            for r in rows
-        ]
-
-    def delete_episodes(self, episode_ids: Iterable[int]) -> None:
-        """Delete episodes (and, through the unused version 1 foreign key, old cards)."""
-        rows = ((self.chat_id, episode_id) for episode_id in episode_ids)
-        with self.transaction():
-            self.conn.executemany("DELETE FROM episodes WHERE chat_id = ? AND episode_id = ?", rows)
 
     # LLM cache and cost log (sarafan.llm.client's ResponseCache and CallRecorder)
 

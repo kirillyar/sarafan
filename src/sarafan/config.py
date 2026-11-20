@@ -22,11 +22,6 @@ from sarafan.llm.types import Prices
 
 CONFIG_FILE_NAME = "sarafan.toml"
 DEFAULT_MISC_TITLE = "Misc"
-DEFAULT_EPISODE_WINDOW_MINUTES = 30
-DEFAULT_EPISODE_MAX_MESSAGES = 40
-# Chosen from the hold-out grid (task #13): closing busy episodes to unlinked
-# messages keeps them below the size limit, so cuts rarely break reply links.
-DEFAULT_EPISODE_CLOSE_AFTER_MESSAGES = 20
 DEFAULT_WINDOW_SIZE = 60
 DEFAULT_WINDOW_STEP = 40  # overlap of 20 messages
 DEFAULT_WINDOW_TOKENS = 12_000
@@ -39,6 +34,16 @@ DEFAULT_TOPIC_MAX_CARDS = 300  # larger ones are split by year
 DEFAULT_LLM_MODEL = "claude-haiku-5-5"
 DEFAULT_LLM_PRICES = Prices(input=0.10, output=0.50, cache_read=0.01, cache_write=0.125)
 MESSAGE_ID_PLACEHOLDER = "{message_id}"
+_LEGACY_EPISODE_KEYS = frozenset(
+    {
+        "unit",
+        "episode_window_minutes",
+        "episode_max_messages",
+        "episode_join_window_minutes",
+        "episode_close_after_messages",
+        "episode_close_after_minutes",
+    }
+)
 DEFAULT_EMBED_TIMEOUT = 900.0  # seconds to wait for one document to be embedded
 # Cards of a topic one dedup grouping request holds per portion; a request
 # holds one portion or a pair of them.
@@ -146,27 +151,15 @@ class ChatConfig(BaseModel):
     language: Annotated[str, StringConstraints(strip_whitespace=True)] = ""
     topics: list[TopicSpec] = Field(default_factory=list)
     bots: list[Annotated[str, Field(pattern=r"^(user|channel)\d+$")]] = Field(default_factory=list)
-    episode_window_minutes: int = Field(default=DEFAULT_EPISODE_WINDOW_MINUTES, ge=1)
-    episode_max_messages: int = Field(default=DEFAULT_EPISODE_MAX_MESSAGES, ge=2)
-    # Bounds on joining without a reply link; None keeps the plain rules.
-    episode_join_window_minutes: int | None = Field(default=None, ge=1)
-    # TOML has no null: set a large value to effectively disable closing.
-    episode_close_after_messages: int = Field(default=DEFAULT_EPISODE_CLOSE_AFTER_MESSAGES, ge=1)
-    episode_close_after_minutes: int | None = Field(default=None, ge=1)
     window_size: int = Field(default=DEFAULT_WINDOW_SIZE, ge=2)
     window_step: int = Field(default=DEFAULT_WINDOW_STEP, ge=1)
     window_max_tokens: int = Field(default=DEFAULT_WINDOW_TOKENS, ge=1000)
-    # The unit the card model reads.
-    unit: Literal["windows", "episodes"] = "windows"
     llm: LLMSettings = Field(default_factory=LLMSettings)
     publish: PublishSettings
     dedup: DedupSettings = Field(default_factory=DedupSettings)
 
     @model_validator(mode="after")
-    def _check_join_window(self) -> Self:
-        join = self.episode_join_window_minutes
-        if join is not None and join > self.episode_window_minutes:
-            raise ValueError("episode_join_window_minutes must not exceed episode_window_minutes")
+    def _check_window_step(self) -> Self:
         if self.window_step > self.window_size:
             raise ValueError("window_step must not exceed window_size, or messages are skipped")
         return self
@@ -207,6 +200,10 @@ def load_config(path: Path) -> ChatConfig:
     chat = data.get("chat")
     if isinstance(chat, dict):
         chat.pop("type", None)
+    if data.get("unit") == "episodes":
+        print(f"{path}: episodes were retired; run `sarafan windows`", file=sys.stderr)
+    for key in data.keys() & _LEGACY_EPISODE_KEYS:
+        data.pop(key)
     legacy = sorted(data.keys() & PublishSettings.model_fields.keys())
     publish = data.setdefault("publish", {})
     if legacy and isinstance(publish, dict):
@@ -233,27 +230,11 @@ def dump_config(config: ChatConfig) -> str:
     bots = tomlkit.array()
     bots.extend(config.bots)
     doc.add("bots", bots)
-    doc.add(tomlkit.comment("Episodes: a message without a reply link joins a conversation"))
-    doc.add(tomlkit.comment("active within this many minutes; longer episodes are cut."))
-    doc.add("episode_window_minutes", config.episode_window_minutes)
-    doc.add("episode_max_messages", config.episode_max_messages)
-    doc.add(tomlkit.comment("An episode takes no more unlinked messages after this many;"))
-    doc.add(tomlkit.comment("linked replies always join. Set a large value to disable."))
-    doc.add("episode_close_after_messages", config.episode_close_after_messages)
-    doc.add(tomlkit.comment("Optional: a shorter window for joining the most recently active"))
-    doc.add(tomlkit.comment("episode (episode_join_window_minutes), and closing an episode to"))
-    doc.add(tomlkit.comment("unlinked messages after episode_close_after_minutes minutes."))
-    for key in ("episode_join_window_minutes", "episode_close_after_minutes"):
-        value = getattr(config, key)
-        if value is not None:
-            doc.add(key, value)
     doc.add(tomlkit.comment("Windows: runs of window_size messages, a new one every"))
     doc.add(tomlkit.comment("window_step messages; a window above window_max_tokens is halved."))
     doc.add("window_size", config.window_size)
     doc.add("window_step", config.window_step)
     doc.add("window_max_tokens", config.window_max_tokens)
-    doc.add(tomlkit.comment("What the card model reads: windows (default) or episodes."))
-    doc.add("unit", config.unit)
     doc.add(tomlkit.nl())
 
     doc.add("chat", _chat_table(config.chat))

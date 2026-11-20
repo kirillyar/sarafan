@@ -56,14 +56,6 @@ from sarafan.documents import (
     mentions_participant,
     participant_pattern,
 )
-from sarafan.episodes import (
-    AssemblyParams,
-    Evaluation,
-    episode_stats,
-    evaluate,
-    run_episodes,
-    write_sample,
-)
 from sarafan.errors import SarafanError
 from sarafan.evals import (
     CACHE_FILE,
@@ -138,7 +130,7 @@ from sarafan.topics import (
     propose_topics,
     write_proposal,
 )
-from sarafan.units import UnitKind, load_units
+from sarafan.units import load_units
 from sarafan.windows import WindowEvaluation, WindowParams, evaluate_windows, run_windows
 from sarafan.workspace import Workspace, config_path_for, init_workspace, open_workspace
 
@@ -251,45 +243,6 @@ def prefilter(export: ExportPath) -> None:
     )
     with workspace.open_store() as store:
         _echo_prefilter_stats(prefilter_stats(store, workspace.config.bots))
-
-
-@app.command()
-def episodes(
-    export: ExportPath,
-    sample: Annotated[
-        int | None,
-        typer.Option(
-            help="Also write this many random episodes with their text to .sarafan/ "
-            "for review (real text, local only).",
-            min=1,
-        ),
-    ] = None,
-    evaluate_only: Annotated[
-        bool,
-        typer.Option(
-            "--evaluate",
-            help="Measure the current settings with hidden reply links; store nothing.",
-        ),
-    ] = False,
-) -> None:
-    """Assemble discussion episodes from the kept messages."""
-    if evaluate_only and sample is not None:
-        raise _fail("--evaluate and --sample cannot be combined")
-    workspace = _open(export)
-    with workspace.open_store() as store:
-        if not store.load_pseudonyms():
-            raise _fail("no messages stored; run `sarafan prefilter` first")
-        if evaluate_only:
-            params = AssemblyParams.from_config(workspace.config)
-            _echo_evaluation(evaluate(store.load_messages(), params))
-            return
-    result = run_episodes(workspace)
-    typer.echo(
-        f"episodes: {result.total} (new {result.new}, changed {result.changed}, "
-        f"unchanged {result.unchanged}, removed {result.removed})"
-    )
-    if sample is not None:
-        typer.echo(f"wrote {write_sample(workspace, sample)}")
 
 
 @app.command()
@@ -448,7 +401,7 @@ def cards(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
     budget: Budget = None,
     replay: Replay = None,
 ) -> None:
-    """Extract opinion cards from windows (or episodes) with an LLM."""
+    """Extract opinion cards from windows with an LLM."""
     share = _sample_share(sample)
     workspace = _open(export)
     config = workspace.config
@@ -470,15 +423,14 @@ def cards(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
                 sample=share,
                 seed=seed,
                 dry_run=dry_run,
-                progress=ProgressLine(f"cards: {config.unit}"),
+                progress=ProgressLine("cards: windows"),
             )
-            groups = current_card_groups(store, config.unit, request_hash(client, config))
+            groups = current_card_groups(store, request_hash(client, config))
     except KeyboardInterrupt as exc:
-        raise _interrupted(config.unit) from exc
+        raise _interrupted("windows") from exc
     except SarafanError as exc:
         raise _fail(str(exc)) from exc
-    unit = config.unit
-    typer.echo(f"{unit}: {run.selected} of {run.units} selected, {run.reused} unchanged")
+    typer.echo(f"windows: {run.selected} of {run.units} selected, {run.reused} unchanged")
     if run.estimated_cost is not None:
         typer.echo(f"estimated cost: ${run.estimated_cost:.4f} (nothing sent)")
         if share is not None:
@@ -487,7 +439,8 @@ def cards(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
     summary = client.summary
     u = summary.usage
     typer.echo(
-        f"sent: {run.extracted} {unit}, {summary.requests} requests (cached {summary.cache_hits}), "
+        f"sent: {run.extracted} windows, {summary.requests} requests "
+        f"(cached {summary.cache_hits}), "
         f"tokens in {u.input + u.cache_read + u.cache_write} (cache read {u.cache_read}), "
         f"out {u.output}, cost ${summary.cost:.4f}"
     )
@@ -504,7 +457,7 @@ def cards(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
     per_unit = run.candidates / done if done else 0.0
     languages = ", ".join(f"{name} {run.wrong_language[name]}" for name in TEXT_FIELDS)
     typer.echo(
-        f"cards per {unit[:-1]}: {per_unit:.1f}; wrong language: {languages}; "
+        f"cards per window: {per_unit:.1f}; wrong language: {languages}; "
         f"pairs relying on the same messages: {run.overlapping}"
     )
     if summary.invalid_kinds:
@@ -519,9 +472,9 @@ def cards(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
             write_cards_sample(path, run)
             typer.echo(f"wrote {path}")
         else:
-            typer.echo(f"no {unit} with a result, {path} left as it was")
+            typer.echo(f"no windows with a result, {path} left as it was")
     if run.stopped:
-        raise _fail(f"stopped early, finished {unit} are kept: {run.stopped}; {RESUME_HINT}")
+        raise _fail(f"stopped early, finished windows are kept: {run.stopped}; {RESUME_HINT}")
 
 
 @app.command()
@@ -669,11 +622,11 @@ def _current_cards(store: Store, config: ChatConfig) -> tuple[list[Card], int, i
 def _cards_of(
     store: Store, config: ChatConfig, fingerprint: str
 ) -> tuple[list[Card], int, int, int]:
-    units = load_units(store, config.unit)
-    current = current_units(store, config.unit, fingerprint)
-    results = store.load_unit_results(config.unit, CARDS_PROMPT_VERSION)
+    units = load_units(store)
+    current = current_units(store, fingerprint)
+    results = store.load_unit_results("windows", CARDS_PROMPT_VERSION)
     failed = sum(results[u.unit_id].status == "failed" for u in current)
-    cards = [c.card for c in merged_cards(store, config.unit, fingerprint)]
+    cards = [c.card for c in merged_cards(store, fingerprint)]
     return cards, len(units), len(current), failed
 
 
@@ -682,7 +635,7 @@ def _documents(store: Store, workspace: Workspace, *, partial: bool) -> Document
     config = workspace.config
     extracted, units, current, failed = _current_cards(store, config)
     if current < units:
-        missing = f"{units - current} of {units} {config.unit} have no current cards"
+        missing = f"{units - current} of {units} windows have no current cards"
         if not partial:
             # Publishing a subset would shrink every document and delete
             # the sources of topics that end up empty.
@@ -693,7 +646,7 @@ def _documents(store: Store, workspace: Workspace, *, partial: bool) -> Document
         typer.echo(f"warning: {missing}; publishing the rest (--partial)", err=True)
     if failed:
         typer.echo(
-            f"warning: {failed} {config.unit} failed in `sarafan cards`; run it again to "
+            f"warning: {failed} windows failed in `sarafan cards`; run it again to "
             "include them",
             err=True,
         )
@@ -881,7 +834,7 @@ def dedup(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
             cards, units, current, _ = _cards_of(store, config, request_hash(client, config))
             if current < units:
                 typer.echo(
-                    f"warning: {units - current} of {units} {config.unit} have no current "
+                    f"warning: {units - current} of {units} windows have no current "
                     "cards; run `sarafan cards` first, or their cards are missing here",
                     err=True,
                 )
@@ -1058,15 +1011,8 @@ def stats(export: ExportPath) -> None:
         typer.echo("forum topics (messages, kept)")
         for count in topic_stats(store):
             typer.echo(f"  {_topic_label(count)}: {count.messages}, {count.kept}")
-        stats = episode_stats(store)
-        typer.echo("episodes")
-        typer.echo(f"  episodes: {stats.episodes}, messages in them: {stats.messages}")
-        typer.echo(f"  single-message share: {stats.single_share:.1%}")
-        typer.echo("  sizes (messages: episodes)")
-        for label, episodes_of_size in stats.sizes.items():
-            typer.echo(f"    {label}: {episodes_of_size}")
         _echo_window_totals(store)
-        _echo_card_totals(store, workspace.config.unit)
+        _echo_card_totals(store)
         _echo_mentions(store, workspace.config)
         _echo_dedup_totals(store, workspace.config)
         _echo_llm_totals(store)
@@ -1080,14 +1026,14 @@ def _echo_projection(cost: float, sent: int, units: int) -> None:
         typer.echo("projected full run: unknown, every selected unit was already done")
 
 
-def _echo_card_totals(store: Store, unit: UnitKind) -> None:
-    results = store.load_unit_results(unit, CARDS_PROMPT_VERSION)
+def _echo_card_totals(store: Store) -> None:
+    results = store.load_unit_results("windows", CARDS_PROMPT_VERSION)
     statuses = Counter(r.status for r in results.values())
-    candidates = store.load_candidates(unit, CARDS_PROMPT_VERSION)
+    candidates = store.load_candidates("windows", CARDS_PROMPT_VERSION)
     over = sum(card_tokens(c.card) > CARD_TOKEN_LIMIT for c in candidates)
-    typer.echo(f"cards (from {unit}, prompt v{CARDS_PROMPT_VERSION})")
+    typer.echo(f"cards (from windows, prompt v{CARDS_PROMPT_VERSION})")
     typer.echo(
-        f"  {unit} done: {len(results)}, with cards: {statuses['cards']}, "
+        f"  windows done: {len(results)}, with cards: {statuses['cards']}, "
         f"without: {statuses['empty']}, failed: {statuses['failed']}"
     )
     typer.echo(
@@ -1095,7 +1041,7 @@ def _echo_card_totals(store: Store, unit: UnitKind) -> None:
         f"(counted {chunk_counter().name})"
     )
     try:
-        current = {u.unit_id: u.content_hash for u in load_units(store, unit)}
+        current = {u.unit_id: u.content_hash for u in load_units(store)}
     except SarafanError:  # no units built
         current = {}
     stale = sum(current.get(r.unit_id) != r.content_hash for r in results.values())
@@ -1162,24 +1108,6 @@ def _echo_llm_totals(store: Store) -> None:
     for stage, kinds in store.invalid_kinds().items():
         listed = ", ".join(f"{kind} {count}" for kind, count in kinds.items())
         typer.echo(f"  invalid answers ({stage}): {listed}")
-
-
-def _echo_evaluation(result: Evaluation) -> None:
-    summary = result.summary
-    typer.echo("evaluation (nothing stored)")
-    typer.echo(
-        f"  hidden replies in their target's episode: {result.hidden_share:.1%} "
-        f"({result.hidden_joined} of {result.hidden})"
-    )
-    typer.echo(
-        f"  visible replies separated from their target: {result.separated_share:.1%} "
-        f"({result.visible_separated} of {result.visible})"
-    )
-    typer.echo(f"  episodes: {summary.episodes}, single-message share: {summary.single_share:.1%}")
-    typer.echo(f"  largest episode before the size cut: {result.largest_draft} messages")
-    typer.echo("  sizes (messages: episodes)")
-    for label, episodes_of_size in summary.sizes.items():
-        typer.echo(f"    {label}: {episodes_of_size}")
 
 
 def _topic_label(count: TopicCount) -> str:
@@ -1640,7 +1568,7 @@ def review_write(
             # The client only fingerprints the request; nothing is sent.
             client = make_client(store, config.llm, stage="cards", mode="replay")
             fingerprint = request_hash(client, config)
-            items = review_items(store, config.unit, fingerprint, kind, size=size, seed=seed)
+            items = review_items(store, fingerprint, kind, size=size, seed=seed)
     except SarafanError as exc:
         raise _fail(str(exc)) from exc
     if not items:

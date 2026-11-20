@@ -9,8 +9,8 @@ prefilter → windows → LLM card extraction → document build and publish.
 `sarafan dedup` (merging repeated cards) is experimental and off by default.
 
 The model reads overlapping windows of consecutive messages with their reply
-threads as context (`docs/decisions.md` says why); episodes stay as a measured
-baseline (`unit = "episodes"`). Cards record opinions, not facts: they keep
+threads as context (`docs/decisions.md` says why). Cards record opinions, not
+facts: they keep
 dates, source message links, and confirmation/objection counts.
 
 ## Workspace and CLI
