@@ -222,8 +222,8 @@ def _run(workspace: Workspace, provider: TopicProvider, **options: Any) -> Any:
         client = LLMClient(
             provider,
             PRICES,
-            store,
-            store,
+            store.llm,
+            store.llm,
             stage="topics",
             concurrency=options.pop("concurrency", 1),
             budget=options.pop("budget", None),

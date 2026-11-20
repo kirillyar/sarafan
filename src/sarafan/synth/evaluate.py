@@ -4,10 +4,10 @@ import itertools
 from collections import Counter
 from dataclasses import dataclass
 
-from sarafan.cards import TEXT_FIELDS, chat_script, foreign_script
 from sarafan.models import Card, StoredMessage, Window
 from sarafan.storage import CardCandidate
 from sarafan.synth.generator import GroundTruth, PlantedFact
+from sarafan.text import TEXT_FIELDS, chat_script, foreign_script
 from sarafan.units import ReadUnit
 
 

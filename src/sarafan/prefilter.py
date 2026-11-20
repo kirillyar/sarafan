@@ -12,6 +12,7 @@ from sarafan.models import StoredMessage, TopicStatus
 from sarafan.parse import IngestResult, RawMessage, has_text_structure, ingest
 from sarafan.stages import prefilter_input
 from sarafan.storage import Store
+from sarafan.text import FEW_WORDS
 from sarafan.workspace import Workspace
 
 # Drop reasons. Service messages and unknown element types are recorded by
@@ -35,9 +36,6 @@ _TEXTLESS_MEDIA_KINDS = frozenset(
 # Display name endings that make a sender a bot candidate in stats; compared
 # after casefold(). The second one is the Russian word for "bot".
 BOT_NAME_ENDINGS = ("bot", "\u0431\u043e\u0442")
-
-# "Single participant, a few words, no reply": counted, never dropped.
-FEW_WORDS = 3
 
 
 def classify(raw: RawMessage, message: StoredMessage) -> str | None:
@@ -81,7 +79,7 @@ class PrefilterStats:
 
 
 def prefilter_stats(store: Store, bots: Iterable[str] = ()) -> PrefilterStats:
-    """Stage counts, plus senders named like bots that `bots` does not list."""
+    """Stage counts and bot suggestions from kept messages."""
     counts = store.count_by_reason()
     kept = counts.pop(None, 0)
     dropped = {reason: n for reason, n in sorted(counts.items()) if reason is not None}

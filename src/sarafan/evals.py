@@ -15,11 +15,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from sarafan.cards import (
-    CARD_TOKEN_LIMIT,
-    PROMPT_KEY,
     CardsRun,
     extract_cards,
-    merged_cards,
     request_hash,
 )
 from sarafan.config import ChatConfig, DedupSettings, TopicSpec, load_config, write_config
@@ -27,9 +24,10 @@ from sarafan.dedup import DedupRun, apply_dedup, run_dedup
 from sarafan.dedup import request_hash as dedup_request_hash
 from sarafan.errors import SarafanError
 from sarafan.llm.client import FileCache, LLMClient, Progress, RunSummary
-from sarafan.llm.factory import make_provider
+from sarafan.llm.factory import make_provider, offline_provider
 from sarafan.llm.providers import Provider
 from sarafan.models import Card, StoredMessage
+from sarafan.pipeline import read_cards
 from sarafan.prefilter import run_prefilter
 from sarafan.storage import DedupTopic
 from sarafan.synth import GroundTruth, write
@@ -42,7 +40,7 @@ from sarafan.synth.evaluate import (
     dedup_quality,
 )
 from sarafan.synth.generator import load_templates
-from sarafan.units import load_units
+from sarafan.tokens import CARD_TOKEN_LIMIT
 from sarafan.windows import WindowParams, run_windows
 from sarafan.workspace import config_path_for, init_workspace, open_workspace
 
@@ -125,14 +123,15 @@ def run_public_eval(  # noqa: PLR0913 - the options of one eval run
     cache = FileCache(cache_file)
     with workspace.open_store() as store:
         run_windows(store, WindowParams.from_config(config))
-        model = provider or make_provider(config.llm)
+        factory = make_provider if live else offline_provider
+        model = provider or factory(config.llm)
 
         def client_for(stage: str, budget: float | None) -> LLMClient:
             return LLMClient(
                 model,
                 config.llm.prices,
                 cache,
-                store,
+                store.llm,
                 stage=stage,
                 mode="live" if live else "replay",
                 budget=budget,
@@ -145,8 +144,8 @@ def run_public_eval(  # noqa: PLR0913 - the options of one eval run
             cards = extract_cards(store, client, config, progress=progress)
             if cards.stopped:
                 raise SarafanError(f"the eval stopped early: {cards.stopped}")
-            merged = merged_cards(store, request_hash(client, config))
-            before = [c.card for c in merged]
+            state = read_cards(store, request_hash(client, config))
+            before = state.cards
             left = None if budget is None else budget - client.summary.cost
             dedup_client = client_for("dedup", left)
             dedup = run_dedup(store, dedup_client, config, before)
@@ -157,17 +156,15 @@ def run_public_eval(  # noqa: PLR0913 - the options of one eval run
             raise SarafanError(
                 f"the eval's dedup did not finish: {dedup.stopped or 'failed requests'}"
             )
-        units = load_units(store)
-        candidates = store.load_candidates("windows", PROMPT_KEY)
         stored = store.load_dedup()
         applied = apply_dedup(before, stored, dedup_request_hash(dedup_client, config))
         messages = {m.message_id: m for m in store.load_messages()}
     templates = load_templates()
     quality = card_quality(
         truth,
-        units,
-        candidates,
-        merged,
+        state.units,
+        state.candidates,
+        state.merged,
         messages=messages,
         topic_titles=dict(templates.forum_topics),
     )
@@ -207,7 +204,10 @@ def quality_of_merges(
 def load_results(path: Path) -> dict[str, dict[str, object]]:
     if not path.exists():
         return {}
-    data = json.loads(path.read_text("utf-8"))
+    try:
+        data = json.loads(path.read_text("utf-8"))
+    except (OSError, ValueError) as exc:
+        raise SarafanError(f"cannot read eval results {path}: {exc}") from exc
     if not isinstance(data, dict):
         raise SarafanError(f"{path} is not a results file")
     return data

@@ -5,22 +5,22 @@ from typing import Any
 
 import pytest
 
-from sarafan.cards import CARD_TOKEN_LIMIT
-from sarafan.config import ChatConfig, ChatSection
+from sarafan.config import ChatConfig, ChatSection, DocumentLabels
 from sarafan.documents import (
     Author,
     Document,
     build_documents,
     card_block,
     escape_headings,
+    mentions_participant,
     merged_sources_lines,
     order_cards,
-    participant_pattern,
+    participant_words,
     sources_line,
 )
 from sarafan.errors import SarafanError
 from sarafan.models import Card, Pseudonym
-from sarafan.tokens import UPPER_BOUND, TokenCounter, chunk_counter
+from sarafan.tokens import CARD_TOKEN_LIMIT, UPPER_BOUND, TokenCounter, chunk_counter
 
 GENERATED = dt.datetime(2026, 1, 2, 3, 4, 5, tzinfo=dt.UTC)
 
@@ -256,20 +256,21 @@ def _people(*entries: tuple[str, str | None]) -> list[Pseudonym]:
     return [Pseudonym(key=key, number=n, name=name) for n, (key, name) in enumerate(entries, 1)]
 
 
-def test_participant_pattern() -> None:
+def test_participant_word_lookup() -> None:
     people = _people(
         ("user1", "Ivan Petrov"),
         ("user2", "Max"),  # one word: not checked
         ("@road_runner", None),
         ("user3", None),
+        ("user4", "M. O'Reilly"),
     )
-    pattern = participant_pattern(people)
-    assert pattern is not None
+    words = participant_words(people)
     hits = [
         "Ask ivan  PETROV about it.",
         "@road_runner fixed it",
         "Road_Runner fixed it",
         "as road_runner said.",
+        "Ask m. O'REILLY about it.",
     ]
     misses = [
         "Max torque is low.",
@@ -279,9 +280,9 @@ def test_participant_pattern() -> None:
         "road_runners",
         "someone@road_runner.example",
     ]
-    assert [bool(pattern.search(t)) for t in hits] == [True] * len(hits)
-    assert [bool(pattern.search(t)) for t in misses] == [False] * len(misses)
-    assert participant_pattern(_people(("user1", "Max"), ("@", None))) is None
+    assert all(mentions_participant(_card(1, answer=text), words) for text in hits)
+    assert not any(mentions_participant(_card(1, answer=text), words) for text in misses)
+    assert participant_words(_people(("user1", "Max"), ("@", None))) == {}
 
 
 def test_cards_mentioning_a_participant_are_left_out_unless_allowed() -> None:
@@ -309,6 +310,21 @@ AUTHORS = {
     12: Author("user1", "Test Driver"),
     14: Author("user3", None),  # a deleted account
 }
+
+
+def test_document_labels_come_from_config() -> None:
+    labels = DocumentLabels(
+        conditions="When",
+        sources="References",
+        people="Participants",
+        agreed="Multiple accounts",
+    )
+    config = _config(publish_authors=True).model_copy(update={"labels": labels})
+    block = card_block(_card(10, conditions="cold engine"), config, "Engine", AUTHORS)
+    assert "When: cold engine" in block
+    assert "References:" in block
+    assert "Participants:" in block
+    assert "Multiple accounts." in block
 
 
 def test_people_line_names_the_asker_first_then_the_others() -> None:

@@ -13,6 +13,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 ENCODING = "o200k_base"
+CARD_TOKEN_LIMIT = 400
 # Every character costs at most one token in o200k_base when it is ASCII or a
 # letter of the Russian alphabet; any other character at most its UTF-8 bytes
 # (a byte-level BPE token holds at least one byte). Checked with tiktoken: no

@@ -42,7 +42,7 @@ def chat(tmp_path_factory: pytest.TempPathFactory) -> Path:
 def fake_model(monkeypatch: pytest.MonkeyPatch) -> None:
     # The review fingerprints requests with the configured provider; the
     # cards came from the fake one.
-    monkeypatch.setattr("sarafan.llm.factory.make_provider", lambda _settings: SomeEmpty())
+    monkeypatch.setattr("sarafan.llm.factory.offline_provider", lambda _settings: SomeEmpty())
 
 
 def _write(chat: Path, kind: str, *options: str) -> Path:

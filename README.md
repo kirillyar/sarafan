@@ -82,7 +82,7 @@ grouped again. Then one request per group sees the full cards and writes
 one merged card per set that really asks the same question, keeping any
 other card apart. Sarafan adds up the counts, spans the period and keeps
 every message id; a later contradicting answer makes the card `disputed`.
-Original cards stay stored, and `dedup --reset [--topic T]` undoes the
+Original cards stay stored, and `dedup reset [--topic T]` undoes the
 merges. Failed requests are tried again by the next run. `--topic T`,
 `--sample N` (to `.sarafan/dedup_sample.txt`, naming the cards each group
 left apart), `--dry-run` and `--budget` work as in `cards`; `--compare A,B
@@ -244,7 +244,7 @@ uv run sarafan prefilter chat/result.json
 uv run sarafan stats chat/result.json                   # counts, bot candidates
 uv run sarafan windows chat/result.json
 uv run --env-file .env sarafan topics chat/result.json  # propose topics, copy them into sarafan.toml
-uv run --env-file .env sarafan cards chat/result.json --sample 1%   # look at cost and quality first
+uv run --env-file .env sarafan cards chat/result.json --sample-percent 1%   # look at cost and quality first
 uv run --env-file .env sarafan cards chat/result.json --budget 15
 uv run sarafan publish chat/result.json --limit 3        # a quick first try: the 3 smallest documents
 uv run sarafan publish chat/result.json                  # the rest
@@ -366,14 +366,14 @@ report); a card anchored only in the context is dropped, since another
 window holds it. When overlapping windows give a card for the same anchor,
 the one relying on more messages wins; all candidates stay stored.
 
-- `--sample 1%` takes a seeded random 1% of the windows and prints tokens,
+- `--sample-percent 1%` takes a seeded random 1% of the windows and prints tokens,
   cost, windows without cards, cards over 400 tokens, cards per window,
   likely duplicates, invalid answers by kind and the projected cost of a
   full run; it writes each window with its cards to
   `.sarafan/cards_sample.txt` for reading (real chat text, local only).
-- `--dry-run` estimates the cost without calling the model. `--budget 15` is
-  a hard limit: a request starts only while the money spent plus the worst
-  case of every request in flight stays within it.
+- `--dry-run` estimates cost locally. `--budget 15` limits model spending
+  for this invocation using the configured prices and worst-case request
+  estimates. A rerun starts with a fresh budget. Embedding costs are separate.
 - Requests go `[llm] concurrency` at a time (8), each result is stored as it
   arrives; after a stop (budget, rate limit, Ctrl-C) the same command
   continues, and nothing is paid twice.

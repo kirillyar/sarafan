@@ -12,8 +12,7 @@ from typing import Literal, Self
 from pydantic import TypeAdapter
 
 from sarafan.errors import SarafanError
-from sarafan.llm.client import CacheKey, CallRecord
-from sarafan.llm.types import Usage
+from sarafan.llm.state import LLMState
 from sarafan.models import (
     Card,
     Pseudonym,
@@ -525,16 +524,6 @@ class DedupTopic:
         return all(group.status != "pending" for group in self.groups)
 
 
-@dataclass(frozen=True)
-class LLMTotals:
-    stage: str
-    model: str
-    requests: int
-    failed: int  # answers that failed validation, were cut off or were refused
-    usage: Usage
-    cost: float
-
-
 _int_list = TypeAdapter(list[int])
 _str_list = TypeAdapter(list[str])
 _reactions = TypeAdapter(dict[str, int])
@@ -573,6 +562,7 @@ class Store:
         self.conn = conn
         self.chat_id = chat_id
         self._depth = 0
+        self.llm = LLMState(self)
 
     @contextmanager
     def transaction(self) -> Iterator[None]:
@@ -595,11 +585,12 @@ class Store:
     def open(cls, path: Path, chat_id: int) -> Self:
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            conn = sqlite3.connect(path)
+            conn = sqlite3.connect(path, timeout=30)
         except (OSError, sqlite3.Error) as exc:
             raise SarafanError(f"cannot open state database {path}: {exc}") from exc
         try:
             migrate(conn)
+            conn.execute("PRAGMA journal_mode = WAL")
         except sqlite3.DatabaseError as exc:
             conn.close()
             raise SarafanError(f"{path} is not a usable state database: {exc}") from exc
@@ -771,7 +762,7 @@ class Store:
         rows = self.conn.execute(
             "SELECT p.key, p.name, count(m.message_id) FROM pseudonyms p"
             " JOIN messages m ON m.chat_id = p.chat_id AND m.from_id = p.key"
-            " WHERE p.chat_id = ? AND p.name IS NOT NULL"
+            " WHERE p.chat_id = ? AND p.name IS NOT NULL AND m.drop_reason IS NULL"
             " GROUP BY p.key, p.name ORDER BY count(m.message_id) DESC, p.key",
             (self.chat_id,),
         )
@@ -806,91 +797,6 @@ class Store:
             (self.chat_id,),
         )
         return [Pseudonym(key=r[0], number=r[1], name=r[2]) for r in rows]
-
-    # LLM cache and cost log (sarafan.llm.client's ResponseCache and CallRecorder)
-
-    def get(self, key: CacheKey) -> str | None:
-        row = self.conn.execute(
-            "SELECT response FROM llm_cache WHERE chat_id = ? AND content_hash = ?"
-            " AND prompt_version = ? AND model = ? AND request_hash = ?",
-            (self.chat_id, key.content_hash, key.prompt_version, key.model, key.request_hash),
-        ).fetchone()
-        return None if row is None else str(row[0])
-
-    def put(self, key: CacheKey, response: str) -> None:
-        with self.transaction():
-            self.conn.execute(
-                "INSERT OR REPLACE INTO llm_cache VALUES (?, ?, ?, ?, ?, ?)",
-                (
-                    self.chat_id,
-                    key.content_hash,
-                    key.prompt_version,
-                    key.model,
-                    key.request_hash,
-                    response,
-                ),
-            )
-
-    def record(self, call: CallRecord) -> None:
-        with self.transaction():
-            self.conn.execute(
-                "INSERT INTO llm_calls VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    self.chat_id,
-                    _to_unix(call.created),
-                    call.stage,
-                    call.key.content_hash,
-                    call.key.prompt_version,
-                    call.key.model,
-                    call.key.request_hash,
-                    call.usage.input,
-                    call.usage.output,
-                    call.usage.cache_read,
-                    call.usage.cache_write,
-                    call.cost,
-                    call.outcome,
-                    call.error_kind,
-                ),
-            )
-
-    def llm_totals(self) -> list[LLMTotals]:
-        """Requests, tokens and cost per stage and model."""
-        rows = self.conn.execute(
-            "SELECT stage, model, count(*), sum(outcome != 'ok'), sum(input_tokens),"
-            " sum(output_tokens), sum(cache_read_tokens), sum(cache_write_tokens), sum(cost)"
-            " FROM llm_calls WHERE chat_id = ? GROUP BY stage, model ORDER BY stage, model",
-            (self.chat_id,),
-        )
-        return [
-            LLMTotals(
-                stage=r[0],
-                model=r[1],
-                requests=r[2],
-                failed=r[3],
-                usage=Usage(r[4], r[5], r[6], r[7]),
-                cost=r[8],
-            )
-            for r in rows
-        ]
-
-    def invalid_kinds(self) -> dict[str, dict[str, int]]:
-        """Invalid answers per stage and error kind."""
-        rows = self.conn.execute(
-            "SELECT stage, error_kind, count(*) FROM llm_calls"
-            " WHERE chat_id = ? AND outcome = 'invalid'"
-            " GROUP BY stage, error_kind ORDER BY stage, count(*) DESC, error_kind",
-            (self.chat_id,),
-        )
-        kinds: dict[str, dict[str, int]] = {}
-        for stage, kind, count in rows:
-            kinds.setdefault(stage, {})[kind or "unknown"] = count
-        return kinds
-
-    def cached_answers(self) -> int:
-        (count,) = self.conn.execute(
-            "SELECT count(*) FROM llm_cache WHERE chat_id = ?", (self.chat_id,)
-        ).fetchone()
-        return int(count)
 
     @contextmanager
     def prune(

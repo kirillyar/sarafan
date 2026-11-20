@@ -1,4 +1,5 @@
 import runpy
+import sqlite3
 import sys
 
 import pytest
@@ -6,7 +7,8 @@ from typer.testing import CliRunner
 
 from sarafan.cli import app
 from sarafan.config import load_config
-from sarafan.llm.client import CacheKey
+from sarafan.llm.types import CacheKey
+from sarafan.storage import Store
 from sarafan.tokens import chunk_counter
 from sarafan.workspace import init_workspace
 from tests.conftest import SAMPLE_MESSAGES, ExportFactory
@@ -37,7 +39,7 @@ def test_prune_previews_and_removes_only_obsolete_state(make_export: ExportFacto
     before_v7 = CacheKey("pre-v7", "cards-v2", "model")
     with workspace.open_store() as store:
         for key in (current, old, unrelated, before_v7):
-            store.put(key, "{}")
+            store.llm.put(key, "{}")
         for version in ("cards-v1", "cards-v2"):
             store.save_unit_result(
                 "windows",
@@ -56,17 +58,17 @@ def test_prune_previews_and_removes_only_obsolete_state(make_export: ExportFacto
     assert "card_candidates: 1" in preview.output
     assert "llm_cache: 2" in preview.output
     with workspace.open_store() as store:
-        assert store.cached_answers() == 4
+        assert store.llm.cached_answers() == 4
     applied = runner.invoke(app, [*args, "--apply"])
     assert applied.exit_code == 0, applied.output
     with workspace.open_store() as store:
         assert store.load_unit_results("windows", "cards-v1") == {}
         assert store.load_candidates("windows", "cards-v1") == []
         assert set(store.load_unit_results("windows", "cards-v2")) == {"1-2"}
-        assert store.get(old) is None
-        assert store.get(before_v7) is None
-        assert store.get(current) == "{}"
-        assert store.get(unrelated) == "{}"
+        assert store.llm.get(old) is None
+        assert store.llm.get(before_v7) is None
+        assert store.llm.get(current) == "{}"
+        assert store.llm.get(unrelated) == "{}"
 
 
 def test_init(make_export: ExportFactory) -> None:
@@ -190,7 +192,14 @@ def test_prefilter_and_stats(make_export: ExportFactory) -> None:
 
 def test_stats_lists_bot_candidates(make_export: ExportFactory) -> None:
     bot = {**SAMPLE_MESSAGES[0], "from": "Example Bot", "from_id": "user1000000077"}
-    export = make_export(messages=[bot])
+    already_dropped = {
+        **bot,
+        "id": 2,
+        "from": "Known Bot",
+        "from_id": "user1000000078",
+        "via_bot": "bot",
+    }
+    export = make_export(messages=[bot, already_dropped])
     assert runner.invoke(app, ["init", str(export)]).exit_code == 0
     assert runner.invoke(app, ["prefilter", str(export)]).exit_code == 0
     result = runner.invoke(app, ["stats", str(export)])
@@ -200,6 +209,20 @@ def test_stats_lists_bot_candidates(make_export: ExportFactory) -> None:
         "  bot candidates (add ids to `bots` in sarafan.toml):",
         "    user1000000077  Example Bot  1 messages",
     ]
+
+
+def test_stats_prints_storage_errors(
+    make_export: ExportFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(_: Store) -> None:
+        raise sqlite3.OperationalError("database is locked")
+
+    export = make_export()
+    init_workspace(export)
+    monkeypatch.setattr(Store, "count_by_reason", fail)
+    result = runner.invoke(app, ["stats", str(export)])
+    assert result.exit_code == 1
+    assert "error: state database error: database is locked" in result.output
 
 
 def test_prefilter_reports_broken_export(make_export: ExportFactory) -> None:

@@ -40,7 +40,7 @@ def _doc(key: str, text: str = "5W-30") -> Document:
     upload = f"## Which oil?\n{text}\n\n## Which tyres?\nAny.\n"
     return Document(
         key=key,
-        title=title,
+        title_prefix="Example Club — ",
         topic=key,
         content=f"# {title}\n\n{upload}",
         upload=upload,
@@ -94,7 +94,7 @@ def test_chats_share_a_folder_without_touching_each_others_files(tmp_path: Path)
     FilePublisher(out, CHAT_ID).publish([_doc("Engine")])
     other = Document(
         key="Engine",
-        title="Other Club — Engine",
+        title_prefix="Other Club — ",
         topic="Engine",
         content="# Other Club — Engine\n",
         upload="",
@@ -603,7 +603,7 @@ def test_publish_command_warns_about_named_cards(
         built.named = 1
         return built
 
-    monkeypatch.setattr("sarafan.cli.build_documents", with_a_named_card)
+    monkeypatch.setattr("sarafan.pipeline.build_documents", with_a_named_card)
     result = CliRunner().invoke(app, ["publish", str(export), "--to-dir", str(tmp_path / "d")])
     assert result.exit_code == 0, result.output
     assert "warning: 1 cards name a participant and are left out" in result.output

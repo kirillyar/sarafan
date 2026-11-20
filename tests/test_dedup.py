@@ -140,7 +140,7 @@ def store(tmp_path: Path) -> Iterator[Store]:
 
 
 def _client(store: Store, provider: DedupProvider, **options: Any) -> LLMClient:
-    return LLMClient(provider, PRICES, store, store, stage="dedup", **options)
+    return LLMClient(provider, PRICES, store.llm, store.llm, stage="dedup", **options)
 
 
 CARDS = [
@@ -711,23 +711,23 @@ def test_dedup_command_and_publishing(
     make_export: ExportFactory, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setattr("sarafan.llm.factory.make_provider", lambda settings: ChatProvider())
-    monkeypatch.setattr("sarafan.cli.offline_provider", lambda settings: ChatProvider())
+    monkeypatch.setattr("sarafan.llm.factory.offline_provider", lambda settings: ChatProvider())
     monkeypatch.setattr("sarafan.cli.PROGRESS_SECONDS", 0.0)
     workspace = _workspace(make_export, TAGGED_CHAT)
     export = str(workspace.export)
     out = str(tmp_path / "docs")
     runner = CliRunner()
 
-    nothing = runner.invoke(app, ["dedup", export])
+    nothing = runner.invoke(app, ["dedup", "run", export])
     assert nothing.exit_code == 1
     assert "run `sarafan cards` first" in nothing.output
     assert runner.invoke(app, ["cards", export]).exit_code == 0
     plain = runner.invoke(app, ["publish", export, "--to-dir", out])
     assert (plain.exit_code, plain.stderr) == (0, "")
     assert "documents: 1 from 5 cards" in plain.output
-    assert "estimated cost: $" in runner.invoke(app, ["dedup", export, "--dry-run"]).output
+    assert "estimated cost: $" in runner.invoke(app, ["dedup", "run", export, "--dry-run"]).output
 
-    sample = runner.invoke(app, ["dedup", export, "--sample", "1"])
+    sample = runner.invoke(app, ["dedup", "sample", export, "--count", "1"])
     assert sample.exit_code == 0, sample.output
     assert "dedup: grouping: 1/1 done" in sample.stderr
     for line in (
@@ -749,7 +749,7 @@ def test_dedup_command_and_publishing(
     assert partial.exit_code == 0, partial.output
     assert "publishing them unmerged (--partial)" in partial.stderr
 
-    full = runner.invoke(app, ["dedup", export])
+    full = runner.invoke(app, ["dedup", "run", export])
     assert full.exit_code == 0, full.output
     assert "topics: 1, unchanged 1, grouped 0" in full.output
     assert "groups merged: sent 1, merged 1, kept apart 0, failed 0" in full.output
@@ -760,15 +760,16 @@ def test_dedup_command_and_publishing(
     assert "dedup: 2 merged cards in place of 4" in merged.output
     assert "documents: 1 from 3 cards" in merged.output
 
-    reset = runner.invoke(app, ["dedup", export, "--reset", "--topic", "Engine"])
-    assert "forgot dedup results of 1 topics; publish uses the original cards of 'Engine'" in (
-        reset.output
+    reset = runner.invoke(app, ["dedup", "reset", export, "--topic", "Engine"])
+    assert (
+        "forgot dedup results of 1 topics\npublish uses the original cards of 'Engine'"
+        in reset.output
     )
     again = runner.invoke(app, ["publish", export, "--to-dir", out])
     assert again.exit_code == 0, again.output
     assert "note: dedup undone for Engine; publishing the cards unmerged" in again.stderr
     assert "documents: 1 from 5 cards" in again.output
-    everything = runner.invoke(app, ["dedup", export, "--reset"])
+    everything = runner.invoke(app, ["dedup", "reset", export])
     assert "publish uses the original cards until" in everything.output
     plain = runner.invoke(app, ["publish", export, "--to-dir", out])
     assert "`sarafan dedup` has not run" in plain.stderr
@@ -811,7 +812,7 @@ def test_dedup_command_runs_one_topic(
         with workspace.open_store() as store:
             return store.load_dedup()
 
-    sample = runner.invoke(app, ["dedup", export, "--topic", "Engine", "--sample", "1"])
+    sample = runner.invoke(app, ["dedup", "sample", export, "--topic", "Engine", "--count", "1"])
     assert sample.exit_code == 0, sample.output
     assert "topics: 1, unchanged 0, grouped 1" in sample.output
     text = (workspace.state_dir / "dedup_sample.txt").read_text("utf-8")
@@ -819,15 +820,15 @@ def test_dedup_command_runs_one_topic(
     assert "=== Tyres" not in text
     assert set(stored()) == {"Engine"}  # Tyres not grouped
 
-    one = runner.invoke(app, ["dedup", export, "--topic", "Engine"])
+    one = runner.invoke(app, ["dedup", "run", export, "--topic", "Engine"])
     assert one.exit_code == 0, one.output
     assert "  Engine: " in one.output
     assert "  Tyres: " not in one.output
     assert set(stored()) == {"Engine"}
 
-    assert runner.invoke(app, ["dedup", export]).exit_code == 0  # the rest
+    assert runner.invoke(app, ["dedup", "run", export]).exit_code == 0  # the rest
     tyres = stored()["Tyres"]
-    again = runner.invoke(app, ["dedup", export, "--topic", "Engine"])
+    again = runner.invoke(app, ["dedup", "run", export, "--topic", "Engine"])
     assert again.exit_code == 0, again.output
     assert stored()["Tyres"] == tyres  # untouched
 
@@ -836,20 +837,23 @@ def test_dedup_command_compares_portion_sizes(
     make_export: ExportFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr("sarafan.llm.factory.make_provider", lambda settings: ChatProvider())
+    monkeypatch.setattr("sarafan.llm.factory.offline_provider", lambda settings: ChatProvider())
     workspace = _workspace(make_export, TAGGED_CHAT)
     export = str(workspace.export)
     runner = CliRunner()
     assert runner.invoke(app, ["cards", export]).exit_code == 0
     for bad, message in (
-        (["--compare", "400,100"], "--compare needs --topic"),
-        (["--compare", "400", "--topic", "Engine"], "two portion sizes"),
-        (["--compare", "400,1", "--topic", "Engine"], "at least 2"),
-        (["--compare", "400,2", "--topic", "Nothing"], "fewer than two current cards"),
+        (["--sizes", "400,100"], "compare needs --topic"),
+        (["--sizes", "400", "--topic", "Engine"], "two portion sizes"),
+        (["--sizes", "400,1", "--topic", "Engine"], "at least 2"),
+        (["--sizes", "400,2", "--topic", "Nothing"], "fewer than two current cards"),
     ):
-        result = runner.invoke(app, ["dedup", export, *bad])
+        result = runner.invoke(app, ["dedup", "compare", export, *bad])
         assert result.exit_code == 1, bad
         assert message in result.output
-    compare = runner.invoke(app, ["dedup", export, "--compare", "400,2", "--topic", "Engine"])
+    compare = runner.invoke(
+        app, ["dedup", "compare", export, "--sizes", "400,2", "--topic", "Engine"]
+    )
     assert compare.exit_code == 0, compare.output
     assert "portion size 400: 1 requests, 2 groups, 4 grouped cards, 2 pairs, 0 pairs" in (
         compare.output
@@ -864,7 +868,7 @@ def test_dedup_command_compares_portion_sizes(
     with workspace.open_store() as store:
         assert store.load_dedup() == {}  # a comparison stores no results
     priced = runner.invoke(
-        app, ["dedup", export, "--compare", "400,2", "--topic", "Engine", "--dry-run"]
+        app, ["dedup", "compare", export, "--sizes", "400,2", "--topic", "Engine", "--dry-run"]
     )
     assert "before rechecks and merges (nothing sent)" in priced.output
 
@@ -875,19 +879,21 @@ def test_publish_warns_about_failed_and_held_back_merges(
     monkeypatch.setattr(
         "sarafan.llm.factory.make_provider", lambda settings: ChatProvider(fail_tag="filter")
     )
-    monkeypatch.setattr("sarafan.cli.offline_provider", lambda settings: ChatProvider())
+    monkeypatch.setattr("sarafan.llm.factory.offline_provider", lambda settings: ChatProvider())
     monkeypatch.setattr("sarafan.dedup.RECHECK_SIZE", 1)  # every group is grouped again
     workspace = _workspace(make_export, TAGGED_CHAT)
     export = str(workspace.export)
     runner = CliRunner()
     assert runner.invoke(app, ["cards", export]).exit_code == 0
     _use_dedup(workspace)
-    run = runner.invoke(app, ["dedup", export])
+    run = runner.invoke(app, ["dedup", "run", export])
     assert run.exit_code == 0, run.output
     assert "largest joined group grouped again in one request: 2 cards" in run.output
     assert "merged 1, kept apart 0, failed 1" in run.output
     # The merged card mentions someone: its cards are published one by one.
-    monkeypatch.setattr("sarafan.cli.mentions_participant", lambda card, _: bool(card.merged_from))
+    monkeypatch.setattr(
+        "sarafan.pipeline.mentions_participant", lambda card, _: bool(card.merged_from)
+    )
     published = runner.invoke(app, ["publish", export, "--to-dir", str(tmp_path / "d")])
     assert published.exit_code == 0, published.output
     assert "1 groups failed in `sarafan dedup` and are published unmerged" in published.stderr
@@ -910,27 +916,29 @@ def test_dedup_command_reports_capped_and_unchecked_groups(
     make_export: ExportFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr("sarafan.llm.factory.make_provider", lambda settings: ChatProvider())
+    monkeypatch.setattr("sarafan.llm.factory.offline_provider", lambda settings: ChatProvider())
     monkeypatch.setattr("sarafan.dedup.RECHECK_SIZE", 1)  # every group is grouped again
     workspace = _workspace(make_export, TAGGED_CHAT)
     export = str(workspace.export)
     runner = CliRunner()
     assert runner.invoke(app, ["cards", export]).exit_code == 0
     monkeypatch.setattr("sarafan.dedup.RECHECK_CAP", 1)  # ... unless above the cap
-    capped = runner.invoke(app, ["dedup", export])
+    capped = runner.invoke(app, ["dedup", "run", export])
     assert "split back into the groups the requests returned: 2" in capped.output
     monkeypatch.setattr("sarafan.dedup.RECHECK_CAP", 50)
     monkeypatch.setattr(
         "sarafan.llm.factory.make_provider", lambda settings: ChatWithBrokenRecheck()
     )
-    assert runner.invoke(app, ["dedup", export, "--reset"]).exit_code == 0
-    unchecked = runner.invoke(app, ["dedup", export])
+    assert runner.invoke(app, ["dedup", "reset", export]).exit_code == 0
+    unchecked = runner.invoke(app, ["dedup", "run", export])
     assert unchecked.exit_code == 0, unchecked.output
     assert "2 groups still failing (their merge, or the recheck of a joined group)" in (
         unchecked.stderr
     )
     assert "  Engine: 5 -> 5 (2, 0 from 0, 2)" in unchecked.output
     monkeypatch.setattr("sarafan.llm.factory.make_provider", lambda settings: ChatProvider())
-    retried = runner.invoke(app, ["dedup", export])
+    monkeypatch.setattr("sarafan.llm.factory.offline_provider", lambda settings: ChatProvider())
+    retried = runner.invoke(app, ["dedup", "run", export])
     assert "rechecks that failed before, tried again: 2" in retried.output
     assert "  Engine: 5 -> 3 (2, 2 from 4, 0)" in retried.output
     assert "still failing" not in retried.stderr
@@ -947,10 +955,11 @@ def test_dedup_command_reports_a_stop(
     make_export: ExportFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr("sarafan.llm.factory.make_provider", lambda settings: ChatProvider())
+    monkeypatch.setattr("sarafan.llm.factory.offline_provider", lambda settings: ChatProvider())
     workspace = _workspace(make_export, TAGGED_CHAT)
     export = str(workspace.export)
     assert CliRunner().invoke(app, ["cards", export]).exit_code == 0
     monkeypatch.setattr("sarafan.llm.factory.make_provider", lambda settings: Stopping())
-    stopped = CliRunner().invoke(app, ["dedup", export])
+    stopped = CliRunner().invoke(app, ["dedup", "run", export])
     assert stopped.exit_code == 1
     assert "stopped early, finished answers are kept: rate limited" in stopped.output

@@ -139,6 +139,22 @@ class LLMSettings(BaseModel):
         return self
 
 
+class DocumentLabels(BaseModel):
+    """Localized labels in published card blocks."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    conditions: NonEmptyStr = "Conditions"
+    sources: NonEmptyStr = "Sources"
+    people: NonEmptyStr = "People"
+    agreed: NonEmptyStr = "Agreed"
+    disputed: NonEmptyStr = "Disputed"
+    single: NonEmptyStr = "Single report"
+    asked: NonEmptyStr = "asked"
+    reported: NonEmptyStr = "reported"
+    unknown: NonEmptyStr = "unknown"
+
+
 class ChatConfig(BaseModel):
     """Contents of `sarafan.toml`."""
 
@@ -156,6 +172,7 @@ class ChatConfig(BaseModel):
     window_max_tokens: int = Field(default=DEFAULT_WINDOW_TOKENS, ge=1000)
     llm: LLMSettings = Field(default_factory=LLMSettings)
     publish: PublishSettings
+    labels: DocumentLabels = Field(default_factory=DocumentLabels)
     dedup: DedupSettings = Field(default_factory=DedupSettings)
 
     @model_validator(mode="after")
@@ -222,6 +239,8 @@ def dump_config(config: ChatConfig) -> str:
     doc.add(tomlkit.comment("Sarafan settings for one chat. Edit topics and texts by hand."))
     doc.add(tomlkit.nl())
     doc.add(tomlkit.comment("Short description of the chat subject, used in LLM prompts."))
+    doc.add(tomlkit.comment("Changing description, card topics, language, model or effort can"))
+    doc.add(tomlkit.comment("require extracting every window again and paying for new answers."))
     doc.add("description", config.description)
     _add_language(doc, config.language)
     doc.add(tomlkit.comment("Card topics; `sarafan topics` proposes them. Other always exists."))
@@ -242,6 +261,8 @@ def dump_config(config: ChatConfig) -> str:
     doc.add("llm", _llm_table(config.llm))
     doc.add(tomlkit.nl())
     doc.add("publish", _publish_table(config.publish))
+    doc.add(tomlkit.nl())
+    doc.add("labels", config.labels.model_dump())
     doc.add(tomlkit.nl())
     doc.add("dedup", _dedup_table(config.dedup))
     return tomlkit.dumps(doc)

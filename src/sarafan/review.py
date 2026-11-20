@@ -17,7 +17,6 @@ from sarafan.cards import (
     PROMPT_KEY,
     candidate_groups,
     card_text,
-    chat_script,
     current_units,
     merge_candidates,
     render_unit,
@@ -25,6 +24,7 @@ from sarafan.cards import (
 from sarafan.errors import SarafanError
 from sarafan.models import Card, StoredMessage
 from sarafan.storage import Store
+from sarafan.text import chat_script
 
 DEFAULT_REVIEW_SIZE = 50
 

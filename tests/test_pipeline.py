@@ -6,7 +6,7 @@ import pytest
 from typer.testing import CliRunner
 
 from sarafan.cli import app
-from sarafan.config import TopicSpec, load_config, write_config
+from sarafan.config import LLMSettings, TopicSpec, load_config, write_config
 from sarafan.workspace import config_path_for, init_workspace, open_workspace
 from tests.conftest import ExportFactory
 from tests.test_cards import CHAT, CardProvider, said
@@ -16,7 +16,7 @@ from tests.test_cards import CHAT, CardProvider, said
 def provider(monkeypatch: pytest.MonkeyPatch) -> CardProvider:
     fake = CardProvider()
     monkeypatch.setattr("sarafan.llm.factory.make_provider", lambda _: fake)
-    monkeypatch.setattr("sarafan.cli.offline_provider", lambda _: fake)
+    monkeypatch.setattr("sarafan.llm.factory.offline_provider", lambda _: fake)
     return fake
 
 
@@ -57,7 +57,8 @@ def test_refuses_to_skip_changed_upstream_stage(
     out = tmp_path / "docs"
     for command in commands:
         options = ["--to-dir", str(out), "--partial"] if command == "publish" else []
-        result = runner.invoke(app, [command, str(export), *options])
+        command_path = [command, "run"] if command == "dedup" else [command]
+        result = runner.invoke(app, [*command_path, str(export), *options])
         assert result.exit_code == 1, result.output
         assert f"run `sarafan {stale}`" in result.output
     assert len(provider.requests) == paid
@@ -106,3 +107,24 @@ def test_run_stops_for_topics_and_budget_then_publishes(
     assert list(out.glob("*.md"))
     with open_workspace(export).open_store() as store:
         assert store.load_stage_input("publish") is not None
+
+
+def test_offline_openai_commands_need_no_credentials(
+    make_export: ExportFactory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    export = make_export("chat", messages=CHAT)
+    init_workspace(export)
+    _set_config(export, llm=LLMSettings(provider="openai", model="synthetic-model"))
+    runner = CliRunner()
+    for stage in ("prefilter", "windows"):
+        assert runner.invoke(app, [stage, str(export)]).exit_code == 0
+    priced = runner.invoke(app, ["cards", str(export), "--dry-run"])
+    assert priced.exit_code == 0, priced.output
+    assert "nothing sent" in priced.output
+    replay = runner.invoke(app, ["cards", str(export), "--replay", str(tmp_path / "empty")])
+    assert replay.exit_code == 1
+    assert "replay mode" in replay.output
+    review = runner.invoke(app, ["review", "write", str(export), "cards"])
+    assert review.exit_code == 1
+    assert "run `sarafan cards` first" in review.output

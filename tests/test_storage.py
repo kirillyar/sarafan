@@ -67,6 +67,19 @@ def test_fresh_database_is_migrated(store: Store) -> None:
     }
 
 
+def test_reader_does_not_block_a_writer_on_the_same_database(tmp_path: Path) -> None:
+    path = tmp_path / "state.sqlite"
+    with Store.open(path, CHAT_ID) as reader, Store.open(path, CHAT_ID) as writer:
+        assert reader.conn.execute("PRAGMA journal_mode").fetchone() == ("wal",)
+        assert writer.conn.execute("PRAGMA busy_timeout").fetchone() == (30_000,)
+        reader.conn.execute("BEGIN")
+        assert reader.load_pseudonyms() == []
+        writer.save_pseudonyms([Pseudonym(key="user1", number=1)])
+        assert reader.load_pseudonyms() == []
+        reader.conn.rollback()
+        assert reader.load_pseudonyms() == [Pseudonym(key="user1", number=1)]
+
+
 def test_upgrade_removes_episode_tables_and_keeps_window_answers() -> None:
     with closing(sqlite3.connect(":memory:")) as conn:
         for script in MIGRATIONS[:13]:

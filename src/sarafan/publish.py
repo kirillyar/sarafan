@@ -27,7 +27,14 @@ from sarafan.config import DEFAULT_EMBED_TIMEOUT
 from sarafan.documents import Document
 from sarafan.errors import SarafanError
 from sarafan.models import PublishedSource
-from sarafan.opennotebook import Job, Notebook, OpenNotebookClient, OpenNotebookError
+from sarafan.opennotebook import (
+    Job,
+    Notebook,
+    OpenNotebookClient,
+    OpenNotebookError,
+    find_notebook,
+    preflight,
+)
 from sarafan.storage import Store
 
 DEFAULT_TIMEOUT = DEFAULT_EMBED_TIMEOUT
@@ -219,31 +226,6 @@ def _file_names(documents: Sequence[Document]) -> dict[str, str]:
 # open-notebook
 
 
-def preflight(client: OpenNotebookClient) -> list[str]:
-    """Stop if open-notebook is unreachable or cannot embed; warnings otherwise."""
-    defaults = client.model_defaults()
-    if defaults.embedding is None:
-        raise SarafanError(
-            f"open-notebook at {client.url} has no default embedding model; "
-            "set one in its Models settings"
-        )
-    if defaults.chat is None:
-        return ["open-notebook has no default chat model: search works, chat and ask do not"]
-    return []
-
-
-def find_notebook(client: OpenNotebookClient, name: str) -> Notebook | None:
-    """The one notebook with this name, None if there is none; several are an error."""
-    found = [n for n in client.notebooks() if n.name == name]
-    if len(found) > 1:
-        ids = ", ".join(n.id for n in found)
-        raise SarafanError(
-            f"{len(found)} open-notebook notebooks are named {name!r} ({ids}); "
-            "rename all but one, or set another notebook name in sarafan.toml"
-        )
-    return found[0] if found else None
-
-
 class OpenNotebookPublisher:
     """Documents as text sources in one open-notebook notebook.
 
@@ -290,7 +272,7 @@ class OpenNotebookPublisher:
         """
         report = PublishReport(warnings=preflight(self.client))
         notebook = self.notebook()
-        prefix = documents[0].title.removesuffix(documents[0].key) if documents else ""
+        prefix = documents[0].title_prefix if documents else ""
         self._settle_pending(documents, selection, prefix, notebook, report)
         live: dict[str, list[PublishedSource]] = {}
         for source in self.store.load_sources():

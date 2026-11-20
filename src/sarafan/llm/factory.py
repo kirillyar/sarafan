@@ -1,13 +1,18 @@
 """Build the LLM client for a stage from the chat's settings."""
 
+from dataclasses import dataclass
 from pathlib import Path
-
-import anthropic
-import openai
 
 from sarafan.config import LLMSettings
 from sarafan.llm.client import FileCache, LLMClient, Mode, ResponseCache
-from sarafan.llm.providers import AnthropicProvider, OpenAIProvider, Provider
+from sarafan.llm.providers import (
+    AnthropicProvider,
+    OpenAIProvider,
+    Provider,
+    ProviderError,
+    estimate_input_tokens,
+)
+from sarafan.llm.types import Completion, Request
 from sarafan.storage import Store
 
 
@@ -17,24 +22,29 @@ def make_provider(settings: LLMSettings) -> Provider:
     return AnthropicProvider(settings.model, effort=settings.effort)
 
 
-# Never sent: an offline provider must not be able to spend anything.
-_OFFLINE_KEY = "sarafan-offline-no-key"
+@dataclass(frozen=True)
+class _OfflineProvider:
+    settings: LLMSettings
+
+    @property
+    def model(self) -> str:
+        return self.settings.model
+
+    def options(self) -> dict[str, object]:
+        if self.settings.provider == "openai":
+            return {"provider": "openai", "base_url": self.settings.base_url}
+        return {"provider": "anthropic", "effort": self.settings.effort}
+
+    def complete(self, request: Request) -> Completion:
+        raise ProviderError("offline mode cannot send a model request")
+
+    def count_input_tokens(self, request: Request) -> int:
+        return estimate_input_tokens(request)
 
 
 def offline_provider(settings: LLMSettings) -> Provider:
-    """The configured model and options without a usable key.
-
-    For stages that only need cache keys (which results are current), so
-    they run without a provider key in the environment.
-    """
-    if settings.provider == "openai":
-        client = openai.OpenAI(api_key=_OFFLINE_KEY, base_url=settings.base_url, max_retries=0)
-        return OpenAIProvider(settings.model, base_url=settings.base_url, client=client)
-    return AnthropicProvider(
-        settings.model,
-        effort=settings.effort,
-        client=anthropic.Anthropic(api_key=_OFFLINE_KEY, max_retries=0),
-    )
+    """Fingerprint requests and estimate tokens locally without a provider SDK client."""
+    return _OfflineProvider(settings)
 
 
 def make_client(  # noqa: PLR0913 - mirrors the stage's command-line options
@@ -52,12 +62,13 @@ def make_client(  # noqa: PLR0913 - mirrors the stage's command-line options
     With `replay_file` (replay mode in CI), answers come from that committed
     file instead, and nothing is sent to a provider.
     """
-    cache: ResponseCache = FileCache(replay_file) if replay_file is not None else store
+    cache: ResponseCache = FileCache(replay_file) if replay_file is not None else store.llm
+    factory = offline_provider if mode == "replay" else make_provider
     return LLMClient(
-        provider or make_provider(settings),
+        provider or factory(settings),
         settings.prices,
         cache,
-        store,
+        store.llm,
         stage=stage,
         mode=mode,
         budget=budget,

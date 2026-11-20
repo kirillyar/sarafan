@@ -38,25 +38,26 @@ from pydantic import BaseModel, ConfigDict, ValidationInfo, model_validator
 from pydantic_core import PydanticCustomError
 
 from sarafan.cards import (
-    CARD_TOKEN_LIMIT,
-    TEXT_FIELDS,
     card_text,
+)
+from sarafan.config import ChatConfig
+from sarafan.documents import card_block
+from sarafan.errors import SarafanError
+from sarafan.llm.client import BudgetExceeded, LLMClient, Progress
+from sarafan.llm.providers import ProviderError
+from sarafan.llm.types import CacheKey, LLMError, Request, Turn
+from sarafan.models import OTHER_TOPIC, Card
+from sarafan.stages import fingerprint as stage_fingerprint
+from sarafan.storage import DedupGroup, DedupStatus, DedupTopic, Store
+from sarafan.text import (
+    TEXT_FIELDS,
     chat_script,
     check_json_tail,
     check_language,
     check_names,
     dominant_script,
 )
-from sarafan.config import ChatConfig
-from sarafan.documents import card_block
-from sarafan.errors import SarafanError
-from sarafan.llm.client import BudgetExceeded, CacheKey, LLMClient, Progress
-from sarafan.llm.providers import ProviderError
-from sarafan.llm.types import LLMError, Request, Turn
-from sarafan.models import OTHER_TOPIC, Card
-from sarafan.stages import fingerprint as stage_fingerprint
-from sarafan.storage import DedupGroup, DedupStatus, DedupTopic, Store
-from sarafan.tokens import TokenCounter, chunk_counter
+from sarafan.tokens import CARD_TOKEN_LIMIT, TokenCounter, chunk_counter
 
 # A new version never reuses answers or results of an old one.
 PROMPT_VERSION = 1
@@ -325,16 +326,16 @@ def request_hash(client: LLMClient, config: ChatConfig) -> str:
     ]
     # The chat name and link template shape a merged card as published, which
     # its size check measured.
-    payload = json.dumps(
-        [
-            PROMPT_VERSION,
-            config.dedup.portion_size,
-            config.chat.name,
-            config.chat.link_template,
-            [[k.model, k.request_hash] for k in keys],
-        ],
-        ensure_ascii=False,
-    )
+    fields: list[object] = [
+        PROMPT_VERSION,
+        config.dedup.portion_size,
+        config.chat.name,
+        config.chat.link_template,
+        [[k.model, k.request_hash] for k in keys],
+    ]
+    if labels := config.labels.model_dump(exclude_defaults=True):
+        fields.append(labels)
+    payload = json.dumps(fields, ensure_ascii=False)
     return hashlib.sha256(payload.encode()).hexdigest()
 
 

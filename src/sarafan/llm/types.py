@@ -1,7 +1,9 @@
 """Value types shared by the LLM providers and the client."""
 
+import datetime as dt
 from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -80,6 +82,33 @@ class Completion:
     usage: Usage
     truncated: bool = False  # stopped at the output token limit
     refused: bool = False  # the model declined; the text must not be used
+
+
+Outcome = Literal["ok", "invalid", "truncated", "refused"]
+
+
+@dataclass(frozen=True, order=True)
+class CacheKey:
+    content_hash: str  # e.g. a window's content hash
+    prompt_version: str
+    model: str
+    # Hash of instructions, schema and provider options; filled in by ask().
+    request_hash: str = ""
+
+
+@dataclass(frozen=True)
+class CallRecord:
+    """One request sent to a provider, for cost accounting."""
+
+    stage: str
+    key: CacheKey
+    usage: Usage
+    cost: float
+    outcome: Outcome
+    created: dt.datetime
+    # For an invalid answer: the type of its first validation error, e.g.
+    # "json_invalid", "missing" or a check's own type such as "card_language".
+    error_kind: str = ""
 
 
 class LLMError(SarafanError):

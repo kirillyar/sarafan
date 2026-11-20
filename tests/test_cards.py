@@ -15,7 +15,6 @@ from typer.testing import CliRunner
 
 import sarafan.cards as cards_module
 from sarafan.cards import (
-    CARD_TOKEN_LIMIT,
     PROMPT_KEY,
     SAMPLE_FILE_NAME,
     CardDraft,
@@ -25,10 +24,7 @@ from sarafan.cards import (
     _tally,
     card_request,
     card_tokens,
-    chat_script,
-    dominant_script,
     extract_cards,
-    foreign_script,
     instructions,
     merge_candidates,
     merged_cards,
@@ -46,6 +42,8 @@ from sarafan.llm.types import Completion, Prices, Request, Usage
 from sarafan.models import OTHER_TOPIC, Card, StoredMessage
 from sarafan.prefilter import run_prefilter
 from sarafan.storage import CardCandidate
+from sarafan.text import chat_script, dominant_script, foreign_script
+from sarafan.tokens import CARD_TOKEN_LIMIT
 from sarafan.units import ReadUnit, load_units
 from sarafan.windows import WindowParams, run_windows
 from sarafan.workspace import Workspace, init_workspace, open_workspace
@@ -403,8 +401,8 @@ def _extract(workspace: Workspace, provider: CardProvider, **options: Any) -> An
         client = LLMClient(
             provider,
             PRICES,
-            store,
-            store,
+            store.llm,
+            store.llm,
             stage="cards",
             budget=options.pop("budget", None),
             concurrency=options.pop("concurrency", 1),
@@ -688,16 +686,17 @@ def test_units_need_building(make_export: ExportFactory) -> None:
 
 def test_cards_command(make_export: ExportFactory, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("sarafan.llm.factory.make_provider", lambda settings: CardProvider())
+    monkeypatch.setattr("sarafan.llm.factory.offline_provider", lambda settings: CardProvider())
     workspace = _workspace(make_export)
     runner = CliRunner()
     export = str(workspace.export)
 
-    dry = runner.invoke(app, ["cards", export, "--sample", "50%", "--dry-run"])
+    dry = runner.invoke(app, ["cards", export, "--sample-percent", "50%", "--dry-run"])
     assert dry.exit_code == 0, dry.output
     assert "projected full run: $" in dry.output
 
     monkeypatch.setattr("sarafan.cli.PROGRESS_SECONDS", 0.0)
-    sample = runner.invoke(app, ["cards", export, "--sample", "50%"])
+    sample = runner.invoke(app, ["cards", export, "--sample-percent", "50%"])
     assert sample.exit_code == 0, sample.output
     assert "cards: windows: 4/4 done, $" in sample.stderr
     assert "windows: 4 of 9 selected" in sample.output  # round(9 * 0.5)
@@ -706,12 +705,12 @@ def test_cards_command(make_export: ExportFactory, monkeypatch: pytest.MonkeyPat
     assert "=== windows" in text
     assert "--- result" in text
 
-    again = runner.invoke(app, ["cards", export, "--sample", "50%"])
+    again = runner.invoke(app, ["cards", export, "--sample-percent", "50%"])
     assert again.exit_code == 0, again.output
     assert "with cards: 4, without: 0 (0%)" in again.output
     assert "projected full run: unknown, every selected unit was already done" in again.output
     assert (workspace.state_dir / SAMPLE_FILE_NAME).read_text("utf-8") == text
-    dry_again = runner.invoke(app, ["cards", export, "--sample", "50%", "--dry-run"])
+    dry_again = runner.invoke(app, ["cards", export, "--sample-percent", "50%", "--dry-run"])
     assert "projected full run: unknown" in dry_again.output
 
     full = runner.invoke(app, ["cards", export])
@@ -730,15 +729,16 @@ def test_cards_command(make_export: ExportFactory, monkeypatch: pytest.MonkeyPat
     assert "  out of date by content: 8" in stats  # only the last window, 81-100, stays
 
     for bad in ("abc", "0%", "150%"):
-        result = runner.invoke(app, ["cards", export, "--sample", bad])
+        result = runner.invoke(app, ["cards", export, "--sample-percent", bad])
         assert result.exit_code == 1
-        assert "--sample" in result.output
+        assert "--sample-percent" in result.output
 
 
 def test_cards_command_reports_a_stop(
     make_export: ExportFactory, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setattr("sarafan.llm.factory.make_provider", lambda settings: CardProvider())
+    monkeypatch.setattr("sarafan.llm.factory.offline_provider", lambda settings: CardProvider())
     workspace = _workspace(make_export)
 
     # Ctrl-C ends with the resume hint.
@@ -751,9 +751,10 @@ def test_cards_command_reports_a_stop(
     assert stopped.exit_code == 130
     assert "interrupted; finished windows are kept, run the same command again" in stopped.output
     monkeypatch.setattr("sarafan.llm.factory.make_provider", lambda settings: CardProvider())
+    monkeypatch.setattr("sarafan.llm.factory.offline_provider", lambda settings: CardProvider())
     # A sample stopped before any unit has a result writes no review file.
     nothing = CliRunner().invoke(
-        app, ["cards", str(workspace.export), "--sample", "50%", "--budget", "0"]
+        app, ["cards", str(workspace.export), "--sample-percent", "50%", "--budget", "0"]
     )
     assert nothing.exit_code == 1
     assert "left as it was" in nothing.output

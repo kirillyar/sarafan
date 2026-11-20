@@ -26,8 +26,7 @@ from pathlib import Path
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from sarafan.errors import SarafanError
-from sarafan.opennotebook import OpenNotebookClient
-from sarafan.publish import find_notebook, preflight
+from sarafan.opennotebook import OpenNotebookClient, find_notebook, preflight
 
 QUESTIONS_FILE = "eval_questions.toml"
 RESULTS_FILE = "eval_private.txt"

@@ -55,7 +55,8 @@ def _sdk_errors(name: str, key_variable: str) -> Iterator[None]:
 
 
 class Provider(Protocol):
-    model: str
+    @property
+    def model(self) -> str: ...
 
     def options(self) -> dict[str, object]:
         """Settings besides the model that shape the answer (part of the cache key)."""
@@ -194,6 +195,9 @@ class OpenAIProvider:
     def count_input_tokens(self, request: Request) -> int:
         # No counting endpoint on compatible servers: a local estimate, with
         # the schema text included since structured output adds it.
-        chars = len(request.instructions) + sum(len(t.text) for t in request.turns)
-        chars += len(json.dumps(request.schema))
-        return round(chars / CHARS_PER_TOKEN)
+        return estimate_input_tokens(request)
+
+
+def estimate_input_tokens(request: Request) -> int:
+    chars = len(request.instructions) + sum(len(t.text) for t in request.turns)
+    return round((chars + len(json.dumps(request.schema))) / CHARS_PER_TOKEN)

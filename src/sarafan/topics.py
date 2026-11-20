@@ -20,8 +20,8 @@ from sarafan.errors import SarafanError
 from sarafan.llm.client import LLMClient, Progress
 from sarafan.llm.types import LLMError, Request, Turn
 from sarafan.models import StoredMessage, Window
-from sarafan.prefilter import FEW_WORDS
 from sarafan.storage import Store
+from sarafan.text import FEW_WORDS
 
 PORTION_PROMPT_VERSION = "topics-portion-v2"  # v2: windows instead of episodes
 MERGE_PROMPT_VERSION = "topics-merge-v2"

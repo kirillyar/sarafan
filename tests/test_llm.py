@@ -26,16 +26,24 @@ from sarafan.config import DEFAULT_LLM_PRICES, LLMSettings, load_config, write_c
 from sarafan.llm.check import INSTRUCTIONS
 from sarafan.llm.client import (
     BudgetExceeded,
-    CacheKey,
     CacheMiss,
-    CallRecord,
     FileCache,
     LLMClient,
     TruncatedError,
 )
 from sarafan.llm.factory import make_client, make_provider, offline_provider
 from sarafan.llm.providers import AnthropicProvider, OpenAIProvider, Provider, ProviderError
-from sarafan.llm.types import Completion, LLMError, Prices, RefusalError, Request, Turn, Usage
+from sarafan.llm.types import (
+    CacheKey,
+    CallRecord,
+    Completion,
+    LLMError,
+    Prices,
+    RefusalError,
+    Request,
+    Turn,
+    Usage,
+)
 from sarafan.storage import MIGRATIONS, Store
 from sarafan.workspace import init_workspace, open_workspace
 from tests.conftest import ExportFactory
@@ -101,6 +109,20 @@ class MemoryCache:
 
 
 VALID = '{"question": "Which oil fits?", "votes": 3}'
+
+
+def test_a_call_log_failure_does_not_lose_the_paid_answer() -> None:
+    class BrokenRecorder:
+        def record(self, call: CallRecord) -> None:
+            raise OSError("call log unavailable")
+
+    cache = MemoryCache()
+    client = LLMClient(FakeProvider(VALID), PRICES, cache, BrokenRecorder(), stage="cards")
+    request = _request()
+    key = client.key("window", "cards-v2")
+    with pytest.raises(OSError, match="call log unavailable"):
+        client.ask(request, Answer, key)
+    assert Answer.model_validate_json(cache.entries[client.full_key(request, key)]).votes == 3
 
 
 def _client(provider: Provider, **options: Any) -> tuple[LLMClient, MemoryCache, Recorder]:
@@ -551,14 +573,14 @@ def test_file_cache_round_trip(tmp_path: Path) -> None:
 def test_store_cache_and_cost_log(tmp_path: Path) -> None:
     with Store.open(tmp_path / "state.sqlite", 1) as store:
         key = CacheKey("h", "v1", "m")
-        assert store.get(key) is None
-        store.put(key, VALID)
-        assert store.get(key) == VALID
-        assert store.cached_answers() == 1
+        assert store.llm.get(key) is None
+        store.llm.put(key, VALID)
+        assert store.llm.get(key) == VALID
+        assert store.llm.cached_answers() == 1
         now = dt.datetime(2024, 3, 1, tzinfo=dt.UTC)
         for outcome in ("invalid", "ok"):
-            store.record(CallRecord("cards", key, Usage(10, 5, 2, 1), 0.5, outcome, now))
-        (totals,) = store.llm_totals()
+            store.llm.record(CallRecord("cards", key, Usage(10, 5, 2, 1), 0.5, outcome, now))
+        (totals,) = store.llm.llm_totals()
     assert (totals.stage, totals.model, totals.requests, totals.failed) == ("cards", "m", 2, 1)
     assert totals.usage == Usage(20, 10, 4, 2)
     assert totals.cost == pytest.approx(1.0)
@@ -766,7 +788,7 @@ def test_factory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         live = make_client(store, LLMSettings(), stage="cards", provider=FakeProvider(VALID))
         assert live.concurrency == 8
         live.ask(_request(), Answer, live.key("h2", "v1"))
-        assert store.get(live.full_key(_request(), live.key("h2", "v1"))) is not None
+        assert store.llm.get(live.full_key(_request(), live.key("h2", "v1"))) is not None
 
 
 def test_stats_show_llm_totals(make_export: ExportFactory) -> None:
@@ -1000,9 +1022,11 @@ def test_migration_to_v10_keeps_calls(tmp_path: Path) -> None:
     with Store.open(path, 1) as store:
         now = dt.datetime(2024, 3, 1, tzinfo=dt.UTC)
         key = CacheKey("h", "v1", "m", "r")
-        store.record(CallRecord("cards", key, Usage(1, 1), 0.1, "invalid", now, "card_language"))
-        assert store.invalid_kinds() == {"cards": {"card_language": 1, "unknown": 1}}
-        (totals,) = store.llm_totals()
+        store.llm.record(
+            CallRecord("cards", key, Usage(1, 1), 0.1, "invalid", now, "card_language")
+        )
+        assert store.llm.invalid_kinds() == {"cards": {"card_language": 1, "unknown": 1}}
+        (totals,) = store.llm.llm_totals()
     assert (totals.requests, totals.failed) == (2, 2)
 
 
@@ -1021,13 +1045,13 @@ def test_migration_to_v7_keeps_rows_and_allows_refusals(tmp_path: Path) -> None:
     conn.commit()
     conn.close()
     with Store.open(path, 1) as store:
-        assert store.get(CacheKey("h", "v1", "m")) == "{}"  # kept, empty request hash
-        assert store.get(CacheKey("h", "v1", "m", "any-real-hash")) is None
+        assert store.llm.get(CacheKey("h", "v1", "m")) == "{}"  # kept, empty request hash
+        assert store.llm.get(CacheKey("h", "v1", "m", "any-real-hash")) is None
         now = dt.datetime(2024, 3, 1, tzinfo=dt.UTC)
-        store.record(
+        store.llm.record(
             CallRecord("cards", CacheKey("h", "v1", "m", "r"), Usage(1, 1), 0.1, "refused", now)
         )
-        (totals,) = store.llm_totals()
+        (totals,) = store.llm.llm_totals()
     assert (totals.requests, totals.failed) == (2, 1)
     assert totals.cost == pytest.approx(0.6)
 

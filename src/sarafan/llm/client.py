@@ -2,8 +2,8 @@
 
 Every answer is validated against a pydantic model on our side; an invalid
 answer is retried up to twice with the validation error in the prompt.
-Validated answers are cached by (content hash, prompt version, model), so a
-repeated run costs nothing and an interrupted run keeps finished work.
+Validated answers are cached by content hash, prompt version, model and
+request hash. A repeat can reuse them and an interrupt keeps finished work.
 """
 
 import datetime as dt
@@ -25,7 +25,18 @@ from pydantic import BaseModel, ValidationError
 
 from sarafan.errors import SarafanError
 from sarafan.llm.providers import Provider, ProviderError
-from sarafan.llm.types import Completion, LLMError, Prices, RefusalError, Request, Turn, Usage
+from sarafan.llm.types import (
+    CacheKey,
+    CallRecord,
+    Completion,
+    LLMError,
+    Outcome,
+    Prices,
+    RefusalError,
+    Request,
+    Turn,
+    Usage,
+)
 
 MAX_ATTEMPTS = 3  # the first answer plus two retries
 # Tokens the provider adds around a structured-output request, for the
@@ -41,37 +52,12 @@ logger = logging.getLogger(__name__)
 Mode = Literal["live", "replay"]
 # A stage's progress: (requests done, requests to send, cost so far in USD).
 type Progress = Callable[[int, int, float], None]
-Outcome = Literal["ok", "invalid", "truncated", "refused"]
-
-
-@dataclass(frozen=True, order=True)
-class CacheKey:
-    content_hash: str  # e.g. an episode's content hash
-    prompt_version: str
-    model: str
-    # Hash of instructions, schema and provider options; filled in by ask().
-    request_hash: str = ""
 
 
 class ResponseCache(Protocol):
     def get(self, key: CacheKey) -> str | None: ...
 
     def put(self, key: CacheKey, response: str) -> None: ...
-
-
-@dataclass(frozen=True)
-class CallRecord:
-    """One request sent to a provider, for cost accounting."""
-
-    stage: str
-    key: CacheKey
-    usage: Usage
-    cost: float
-    outcome: Outcome
-    created: dt.datetime
-    # For an invalid answer: the type of its first validation error, e.g.
-    # "json_invalid", "missing" or a check's own type such as "card_language".
-    error_kind: str = ""
 
 
 class CallRecorder(Protocol):
@@ -106,6 +92,8 @@ class _Workers:
     Unlike ThreadPoolExecutor, submitting never starts a thread (a long,
     interruptible step after the job is queued) and the interpreter does not
     join these threads at exit, so a second Ctrl-C ends the run at once.
+    The first Ctrl-C lets already paid-for calls finish and cache their answers
+    without starting new calls.
     """
 
     def __init__(self, count: int) -> None:
@@ -423,7 +411,9 @@ class LLMClient:
             return resolution
 
     def _finish[T: BaseModel](self, resolution: _Resolution[T]) -> T:
-        """Account the calls of a resolved request, cache its answer or raise its error."""
+        """Keep a valid paid answer even if writing the accounting log fails."""
+        if resolution.answer is not None:
+            self.cache.put(resolution.key, resolution.answer.model_dump_json())
         for usage, outcome, kind in resolution.calls:
             self._account(resolution.key, usage, outcome, kind)
             if outcome == "invalid":
@@ -432,7 +422,6 @@ class LLMClient:
         if resolution.answer is None:
             assert resolution.error is not None
             raise resolution.error
-        self.cache.put(resolution.key, resolution.answer.model_dump_json())
         return resolution.answer
 
     def _complete(self, request: Request) -> Completion:

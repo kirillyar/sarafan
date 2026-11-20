@@ -342,3 +342,12 @@ two separately answered parts. `sarafan eval run --shared-anchor` uses
 the separate recording in `evals/shared-anchor`. Its
 `shared_anchor_recall` measures the share of shared anchors for which
 every planted question has its own card at that anchor.
+
+## 2026-11-20. Index participant names by their first word
+
+Measured on 5,000 seeded synthetic names with varied first words and
+30,000 cards, of which 1,000 mention a participant. The old combined
+regex scanned the cards in 9.98 s. The word index took 0.16 s to build
+and 0.20 s to scan the same cards. Both found the same matches.
+Within each first-word bucket the original case-insensitive match
+and word boundaries still verify the full name.

@@ -337,6 +337,7 @@ def test_shared_anchor_eval_is_recorded_and_replayed_separately(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr("sarafan.evals.make_provider", lambda _: TwoQuestionProvider())
+    monkeypatch.setattr("sarafan.evals.offline_provider", lambda _: TwoQuestionProvider())
     runner = CliRunner()
     flags = ["eval", "run", "--dir", str(tmp_path), "--shared-anchor"]
     recorded = runner.invoke(app, [*flags, "--live", "--save", "--runs", "2"])
@@ -400,6 +401,21 @@ def test_eval_config_uses_the_generator_topics(tmp_path: Path) -> None:
     assert config.window_size == EVAL_WINDOW_SIZE
 
 
+def test_eval_reports_missing_cache_and_corrupt_results(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    runner = CliRunner()
+    missing = runner.invoke(app, ["eval", "run"])
+    assert missing.exit_code == 1
+    assert "from the repository root or pass --dir" in missing.output
+    path = tmp_path / RESULTS_FILE
+    path.write_text("{broken", encoding="utf-8")
+    corrupt = runner.invoke(app, ["eval", "table", "--dir", str(tmp_path)])
+    assert corrupt.exit_code == 1
+    assert f"cannot read eval results {path}" in corrupt.output
+
+
 def test_results_per_prompt_version(tmp_path: Path) -> None:
     path = tmp_path / RESULTS_FILE
     assert load_results(path) == {}
@@ -424,12 +440,13 @@ def test_results_per_prompt_version(tmp_path: Path) -> None:
 
 def test_eval_commands(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("sarafan.evals.make_provider", lambda settings: _provider())
+    monkeypatch.setattr("sarafan.evals.offline_provider", lambda settings: _provider())
     monkeypatch.chdir(tmp_path)
     runner = CliRunner()
 
     missing = runner.invoke(app, ["eval", "run"])
     assert missing.exit_code == 1
-    assert "run `sarafan eval run --live` to record answers" in missing.output
+    assert "from the repository root or pass --dir" in missing.output
 
     unrecorded = runner.invoke(app, ["eval", "run", "--live"])
     assert unrecorded.exit_code == 1, unrecorded.output
@@ -486,6 +503,7 @@ def test_eval_commands(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_eval_commands_record_dedup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("sarafan.evals.make_provider", lambda settings: _provider())
+    monkeypatch.setattr("sarafan.evals.offline_provider", lambda settings: _provider())
     monkeypatch.chdir(tmp_path)
     runner = CliRunner()
     saved = runner.invoke(app, ["eval", "run", "--live", "--save"])
@@ -516,6 +534,7 @@ def test_eval_commands_record_dedup(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 def test_recording_takes_several_live_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     provider = _provider()
     monkeypatch.setattr("sarafan.evals.make_provider", lambda settings: provider)
+    monkeypatch.setattr("sarafan.evals.offline_provider", lambda settings: provider)
     monkeypatch.chdir(tmp_path)
     runner = CliRunner()
     assert "--runs is for recording" in runner.invoke(app, ["eval", "run", "--runs", "2"]).output

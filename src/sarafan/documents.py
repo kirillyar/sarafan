@@ -24,11 +24,10 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 
-from sarafan.cards import CARD_TOKEN_LIMIT
-from sarafan.config import ChatConfig
+from sarafan.config import ChatConfig, DocumentLabels
 from sarafan.errors import SarafanError
 from sarafan.models import OTHER_TOPIC, Card, Pseudonym
-from sarafan.tokens import TokenCounter, chunk_counter
+from sarafan.tokens import CARD_TOKEN_LIMIT, TokenCounter, chunk_counter
 
 # Questions whose word stems overlap by at least this Jaccard share are
 # placed next to each other.
@@ -46,22 +45,25 @@ _PSEUDONYM = re.compile(r"\buser_\d+\b")
 # which it stops splitting at headings: both after any leading whitespace.
 _HEADING_LIKE = re.compile(r"^(\s*)(#{1,6}(?=\s|$)|```|~~~)")
 _WORD = re.compile(r"\w+")
+_NAME_LEAD = re.compile(r"(?<![\w@])(?:@?\w+|[^\s])")
 # Characters that would restyle a name or start a link in markdown.
 _MARKUP = re.compile(r"([\\`*_~\[\]<>])")
-_ROLE = {"qa": "asked", "experience": "reported"}
 LINKED_SOURCES = 5  # source messages of a card given as links, the anchor included
-_CONSENSUS = {"agreed": "Agreed", "disputed": "Disputed", "single": "Single report"}
 
 
 @dataclass(frozen=True)
 class Document:
     key: str  # the title without the chat name; unique within a chat
-    title: str
+    title_prefix: str  # chat name and separator
     topic: str  # the topic title, or the Misc title
     content: str  # markdown with YAML frontmatter and a title, as written to files
     upload: str  # the cards alone, as uploaded to open-notebook
     content_hash: str  # of both, without the generation time
     cards: int
+
+    @property
+    def title(self) -> str:
+        return self.title_prefix + self.key
 
 
 @dataclass(frozen=True)
@@ -85,28 +87,42 @@ class Documents:
     mentioning: list[str] = field(default_factory=list)
 
 
-def participant_pattern(pseudonyms: Iterable[Pseudonym]) -> re.Pattern[str] | None:
-    """Whole-word, case-insensitive matcher of what the chat knows about people.
+type ParticipantWords = dict[str, re.Pattern[str]]
 
-    Usernames (`@name` keys) match with or without the `@`; display names
-    match only when they have two or more words, since single words are too
-    often ordinary words. None when there is nothing to look for.
-    """
-    names: set[str] = set()
+
+def _index_word(word: str) -> str:
+    # Match the case variants recognized by the Unicode regex below.
+    return word.lstrip("@").casefold().replace("\u0131", "i").replace("\u0307", "")
+
+
+def participant_words(pseudonyms: Iterable[Pseudonym]) -> ParticipantWords:
+    """Index name patterns by their first word; usernames allow an optional @."""
+    names: dict[str, set[str]] = {}
     for pseudonym in pseudonyms:
         if pseudonym.key.startswith("@") and len(pseudonym.key) > 1:
-            names.add("@?" + re.escape(pseudonym.key[1:]))
+            names.setdefault(_index_word(pseudonym.key), set()).add(
+                "@?" + re.escape(pseudonym.key[1:])
+            )
         words = (pseudonym.name or "").split()
         if len(words) >= 2:  # noqa: PLR2004 - a first and a last name at least
-            names.add(r"\s+".join(re.escape(w) for w in words))
-    if not names:
-        return None
-    alternatives = "|".join(sorted(names, key=lambda n: (-len(n), n)))
-    return re.compile(rf"(?<![\w@])(?:{alternatives})(?!\w)", re.IGNORECASE)
+            lead = _NAME_LEAD.match(words[0])
+            assert lead is not None
+            names.setdefault(_index_word(lead[0]), set()).add(
+                r"\s+".join(re.escape(word) for word in words)
+            )
+    return {
+        lead: re.compile(rf"(?:{'|'.join(sorted(matches))})(?!\w)", re.IGNORECASE)
+        for lead, matches in names.items()
+    }
 
 
-def mentions_participant(card: Card, pattern: re.Pattern[str] | None) -> bool:
-    return pattern is not None and any(pattern.search(text) for text in _texts(card))
+def mentions_participant(card: Card, words: ParticipantWords) -> bool:
+    return bool(words) and any(
+        pattern.match(text, lead.start())
+        for text in _texts(card)
+        for lead in _NAME_LEAD.finditer(text)
+        if (pattern := words.get(_index_word(lead[0]))) is not None
+    )
 
 
 def build_documents(  # noqa: PLR0913 - the cards and what they are built with
@@ -115,6 +131,7 @@ def build_documents(  # noqa: PLR0913 - the cards and what they are built with
     *,
     generated_at: dt.datetime,
     pseudonyms: Iterable[Pseudonym] = (),
+    name_index: ParticipantWords | None = None,
     authors: Mapping[int, Author] | None = None,
     counter: TokenCounter | None = None,
 ) -> Documents:
@@ -127,14 +144,14 @@ def build_documents(  # noqa: PLR0913 - the cards and what they are built with
     people = authors if config.publish.publish_authors else None
     count = counter or chunk_counter()
     result = Documents(counter=count.name)
-    pattern = participant_pattern(pseudonyms)
+    words = participant_words(pseudonyms) if name_index is None else name_index
     titles = {t.title for t in config.topics}
     by_topic: dict[str, list[Card]] = {}
     for card in cards:
         if any(_PSEUDONYM.search(text) for text in _texts(card)):
             result.named += 1
             continue
-        if mentions_participant(card, pattern):
+        if mentions_participant(card, words):
             result.mentioning.append(card.card_id)
             if not config.publish.publish_mentions:
                 continue
@@ -211,7 +228,7 @@ def _document(  # noqa: PLR0913, PLR0917 - one document and what it is built fro
     content = "---\n" + "\n".join([*head, stamp]) + "\n---\n\n" + body
     document = Document(
         key=key,
-        title=title,
+        title_prefix=f"{chat} — ",
         topic=topic,
         content=content,
         upload=upload,
@@ -256,6 +273,7 @@ def _card_block(
     card over the limit without it gets no line, so it grows no further.
     """
     label = card.topic if card.topic not in {OTHER_TOPIC, topic} else topic
+    labels = config.labels
     lines = [
         f"## {_one_line(card.question)}",
         f"*{_one_line(config.chat.name)} · {_one_line(label)}*",
@@ -263,8 +281,8 @@ def _card_block(
         escape_headings(card.answer),
     ]
     if card.conditions:
-        lines += ["", f"Conditions: {escape_headings(card.conditions)}"]
-    status = _CONSENSUS[card.consensus]
+        lines += ["", f"{_one_line(labels.conditions)}: {escape_headings(card.conditions)}"]
+    status = _one_line(getattr(labels, card.consensus))
     if card.dispute:
         status += f": {escape_headings(card.dispute)}"
     period = card.date_from.isoformat()
@@ -277,7 +295,7 @@ def _card_block(
         block = "\n".join([*lines, sources_line(card, config)])
     if authors is None:
         return block, False
-    options = people_lines(card, authors)
+    options = people_lines(card, authors, labels)
     if count(block) <= CARD_TOKEN_LIMIT:
         for line in options:
             if count(f"{block}\n{line}") <= CARD_TOKEN_LIMIT:
@@ -285,7 +303,7 @@ def _card_block(
     return block, True  # no line rather than another chunk
 
 
-def people_lines(card: Card, authors: Mapping[int, Author]) -> list[str]:
+def people_lines(card: Card, authors: Mapping[int, Author], labels: DocumentLabels) -> list[str]:
     """The People line, full first, then shorter and shorter.
 
     Each person once, with the number of their first message in the card;
@@ -309,14 +327,19 @@ def people_lines(card: Card, authors: Mapping[int, Author]) -> list[str]:
     people = []
     for message_id, author in first.values():
         name = _MARKUP.sub(r"\\\1", _one_line(author.name or "") or "deleted account")
-        role = f"{_ROLE[card.kind]}, " if askers or message_id == card.anchor_id else ""
+        role_label = labels.asked if card.kind == "qa" else labels.reported
+        role = f"{_one_line(role_label)}, " if askers or message_id == card.anchor_id else ""
         people.append(f"{name} ({role}{message_id})")
     if not people:
-        return ["People: unknown"]
+        return [f"{_one_line(labels.people)}: {_one_line(labels.unknown)}"]
     lines = []
     for shown in range(len(people), 0, -1):
         rest = len(people) - shown
-        lines.append("People: " + ", ".join(people[:shown]) + (f", +{rest} more" if rest else ""))
+        lines.append(
+            f"{_one_line(labels.people)}: "
+            + ", ".join(people[:shown])
+            + (f", +{rest} more" if rest else "")
+        )
     return lines
 
 
@@ -335,7 +358,7 @@ def sources_line(card: Card, config: ChatConfig) -> str:
     linked = {*before, card.anchor_id, *after}
     links = ", ".join(f"[{i}]({config.chat.message_link(i)})" for i in ids if i in linked)
     plain = ", ".join(str(i) for i in ids if i not in linked)
-    return f"Sources: {links}" + (f"; also {plain}" if plain else "")
+    return f"{_one_line(config.labels.sources)}: {links}" + (f"; also {plain}" if plain else "")
 
 
 def merged_sources_lines(card: Card, config: ChatConfig) -> list[str]:
@@ -347,16 +370,17 @@ def merged_sources_lines(card: Card, config: ChatConfig) -> list[str]:
     storage; only the anchors are listed, one per merged card.
     """
     anchors = list(reversed(card.merged_from))
+    prefix = _one_line(config.labels.sources) + ": "
     link = {i: f"[{i}]({config.chat.message_link(i)})" for i in anchors}
     lines = []
     for linked in range(len(anchors), 0, -1):
         plain = anchors[linked:]
-        text = "Sources: " + ", ".join(link[i] for i in anchors[:linked])
+        text = prefix + ", ".join(link[i] for i in anchors[:linked])
         lines.append(text + (f"; also {', '.join(str(i) for i in plain)}" if plain else ""))
     for shown in range(len(anchors) - 2, -1, -1):
         plain = anchors[1 : 1 + shown]
         rest = len(anchors) - 1 - shown
-        text = f"Sources: {link[anchors[0]]}"
+        text = prefix + link[anchors[0]]
         if plain:
             text += f"; also {', '.join(str(i) for i in plain)}"
         lines.append(f"{text}, +{rest} more")

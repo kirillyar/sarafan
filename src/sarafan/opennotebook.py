@@ -268,6 +268,31 @@ class OpenNotebookClient:
         ]
 
 
+def preflight(client: OpenNotebookClient) -> list[str]:
+    """Stop if open-notebook is unreachable or cannot embed; warnings otherwise."""
+    defaults = client.model_defaults()
+    if defaults.embedding is None:
+        raise SarafanError(
+            f"open-notebook at {client.url} has no default embedding model; "
+            "set one in its Models settings"
+        )
+    if defaults.chat is None:
+        return ["open-notebook has no default chat model: search works, chat and ask do not"]
+    return []
+
+
+def find_notebook(client: OpenNotebookClient, name: str) -> Notebook | None:
+    """The one notebook with this name, None if there is none; several are an error."""
+    found = [n for n in client.notebooks() if n.name == name]
+    if len(found) > 1:
+        ids = ", ".join(n.id for n in found)
+        raise SarafanError(
+            f"{len(found)} open-notebook notebooks are named {name!r} ({ids}); "
+            "rename all but one, or set another notebook name in sarafan.toml"
+        )
+    return found[0] if found else None
+
+
 def _detail(response: httpx.Response) -> str:
     try:
         data = response.json()

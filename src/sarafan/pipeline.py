@@ -1,0 +1,152 @@
+"""Compose the stored card, deduplication and document stages."""
+
+import datetime as dt
+from dataclasses import dataclass
+
+from sarafan.cards import PROMPT_KEY, candidate_groups, current_units, request_hash
+from sarafan.config import ChatConfig
+from sarafan.dedup import Applied, apply_dedup, dedup_inputs, topic_cards
+from sarafan.dedup import request_hash as dedup_request_hash
+from sarafan.documents import (
+    Author,
+    Documents,
+    ParticipantWords,
+    build_documents,
+    mentions_participant,
+    participant_words,
+)
+from sarafan.errors import SarafanError
+from sarafan.llm.factory import make_client
+from sarafan.models import Card
+from sarafan.stages import require_cards, require_windows
+from sarafan.storage import CardCandidate, Store
+from sarafan.units import ReadUnit, load_units
+from sarafan.workspace import Workspace
+
+
+@dataclass(frozen=True)
+class CardState:
+    units: list[ReadUnit]
+    current: int
+    failed: int
+    candidates: list[CardCandidate]
+    merged: list[CardCandidate]
+
+    @property
+    def cards(self) -> list[Card]:
+        return [candidate.card for candidate in self.merged]
+
+
+def read_cards(store: Store, request: str) -> CardState:
+    units = load_units(store)
+    current = current_units(store, request, units=units)
+    results = store.load_unit_results("windows", PROMPT_KEY)
+    failed = sum(results[unit.unit_id].status == "failed" for unit in current)
+    order = {unit.unit_id: unit.order for unit in current}
+    candidates = [c for c in store.load_candidates("windows", PROMPT_KEY) if c.unit_id in order]
+    merged = [group[0] for group in candidate_groups(candidates, order)]
+    return CardState(units, len(current), failed, candidates, merged)
+
+
+def offline_card_request(store: Store, config: ChatConfig) -> str:
+    return request_hash(make_client(store, config.llm, stage="cards", mode="replay"), config)
+
+
+def current_cards(store: Store, workspace: Workspace) -> CardState:
+    windows = require_windows(workspace, store)
+    request = offline_card_request(store, workspace.config)
+    require_cards(store, windows, request)
+    return read_cards(store, request)
+
+
+@dataclass
+class Publication:
+    documents: Documents
+    dedup: Applied | None
+    notices: list[str]
+
+
+def publication(store: Store, workspace: Workspace, *, partial: bool) -> Publication:
+    config = workspace.config
+    state = current_cards(store, workspace)
+    notices: list[str] = []
+    total = len(state.units)
+    if state.current < total:
+        missing = f"{total - state.current} of {total} windows have no current cards"
+        if not partial:
+            raise SarafanError(
+                f"{missing} (changed topics, model or messages since `sarafan cards`); "
+                "run `sarafan cards` first, or pass --partial to publish what there is"
+            )
+        notices.append(f"warning: {missing}; publishing the rest (--partial)")
+    if state.failed:
+        notices.append(
+            f"warning: {state.failed} windows failed in `sarafan cards`; "
+            "run it again to include them"
+        )
+    pseudonyms = store.load_pseudonyms()
+    words = participant_words(pseudonyms)
+    cards, applied = _publish_cards(
+        store, config, state.cards, words, partial=partial, notices=notices
+    )
+    authors = None
+    if config.publish.publish_authors:
+        names = {p.key: p.name for p in pseudonyms}
+        authors = {
+            message.message_id: Author(message.from_id, names.get(message.from_id))
+            for message in store.load_messages()
+        }
+    documents = build_documents(
+        cards, config, generated_at=dt.datetime.now(dt.UTC), name_index=words, authors=authors
+    )
+    if not documents.documents:
+        raise SarafanError("no cards to publish; run `sarafan cards` first")
+    return Publication(documents, applied, notices)
+
+
+def _publish_cards(  # noqa: PLR0913 - publication inputs and its notices
+    store: Store,
+    config: ChatConfig,
+    cards: list[Card],
+    words: ParticipantWords,
+    *,
+    partial: bool,
+    notices: list[str],
+) -> tuple[list[Card], Applied | None]:
+    stored = store.load_dedup()
+    if not config.publish.use_dedup:
+        if stored:
+            notices.append("note: dedup results are not used (use_dedup = false in sarafan.toml)")
+        return cards, None
+    client = make_client(store, config.llm, stage="dedup", mode="replay")
+    applied = apply_dedup(
+        cards,
+        stored,
+        dedup_request_hash(client, config),
+        keep_apart=(
+            None
+            if config.publish.publish_mentions
+            else lambda card: mentions_participant(card, words)
+        ),
+    )
+    if not applied.ran:
+        why = (
+            f"dedup undone for {', '.join(applied.reset)}"
+            if applied.reset
+            else "`sarafan dedup` has not run"
+        )
+        notices.append(f"note: {why}; publishing the cards unmerged")
+    if applied.stale:
+        topics = len(topic_cards(dedup_inputs(cards)[0]))
+        missing = (
+            f"dedup results are missing, unfinished or out of date for {len(applied.stale)} of "
+            f"{topics} topics ({', '.join(applied.stale)})"
+        )
+        if not partial:
+            raise SarafanError(
+                f"{missing}: the cards, topics, model or portion size changed since "
+                "`sarafan dedup`; run `sarafan dedup`, or pass --partial to publish those "
+                "topics unmerged"
+            )
+        notices.append(f"warning: {missing}; publishing them unmerged (--partial)")
+    return applied.cards, applied
