@@ -208,6 +208,11 @@ def test_foreign_script() -> None:
     assert foreign_script(ENGLISH, None) is None
 
 
+def test_foreign_script_requires_a_strict_majority_of_letters() -> None:
+    assert foreign_script("a" * 10 + "\u0410" * 10, "LATIN") is None
+    assert foreign_script("a" * 10 + "\u0410" * 11, "LATIN") == "CYRILLIC"
+
+
 def test_answer_in_another_language_is_rejected() -> None:
     data = draft().model_dump() | {"question": RUSSIAN, "answer": ENGLISH}
     with pytest.raises(ValidationError) as caught:

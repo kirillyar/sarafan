@@ -270,6 +270,8 @@ class ThreadedProvider:
             if text.startswith("boom"):
                 raise RuntimeError("a bug")
             if text.startswith("ctrl-c"):
+                # These two tests are marked real_sigint_timing. The sleeps
+                # leave time for the main thread to observe separate signals.
                 signal.pthread_kill(threading.main_thread().ident or 0, signal.SIGINT)
                 time.sleep(0.05)
                 if text.startswith("ctrl-c twice"):
@@ -375,6 +377,7 @@ def ctrl_c() -> Iterator[None]:
 
 
 @pytest.mark.usefixtures("ctrl_c")
+@pytest.mark.real_sigint_timing
 def test_ctrl_c_while_waiting_keeps_the_requests_in_flight() -> None:
     provider = ThreadedProvider()
     client, cache, _ = _client(provider, concurrency=3)
@@ -407,6 +410,7 @@ def test_ctrl_c_in_the_caller_still_caches_the_requests_in_flight() -> None:
 
 
 @pytest.mark.usefixtures("ctrl_c")
+@pytest.mark.real_sigint_timing
 def test_a_second_ctrl_c_quits_without_waiting() -> None:
     provider = ThreadedProvider()
     client, cache, _ = _client(provider, concurrency=2)
@@ -570,6 +574,23 @@ def test_file_cache_round_trip(tmp_path: Path) -> None:
     assert FileCache(tmp_path / "absent.jsonl").get(CacheKey("a", "v1", "m")) is None
 
 
+def test_file_cache_save_only_used_keeps_reads_and_writes(tmp_path: Path) -> None:
+    path = tmp_path / "cache.jsonl"
+    original = FileCache(path)
+    read, unused, added = [CacheKey(key, "cards-v2", "model") for key in ("read", "unused", "new")]
+    original.put(read, "{}")
+    original.put(unused, "{}")
+    original.save()
+    active = FileCache(path)
+    assert active.get(read) == "{}"
+    active.put(added, "{}")
+    active.save(only_used=True)
+    saved = FileCache(path)
+    assert saved.get(read) == "{}"
+    assert saved.get(added) == "{}"
+    assert saved.get(unused) is None
+
+
 def test_store_cache_and_cost_log(tmp_path: Path) -> None:
     with Store.open(tmp_path / "state.sqlite", 1) as store:
         key = CacheKey("h", "v1", "m")
@@ -603,7 +624,9 @@ class FakeAnthropicMessages:
         return SimpleNamespace(input_tokens=1234)
 
 
-def _anthropic(stop_reason: str = "end_turn") -> tuple[AnthropicProvider, FakeAnthropicMessages]:
+def _anthropic(
+    stop_reason: str = "end_turn", *, cache_write: int | None = None
+) -> tuple[AnthropicProvider, FakeAnthropicMessages]:
     response = SimpleNamespace(
         stop_reason=stop_reason,
         content=[
@@ -614,7 +637,7 @@ def _anthropic(stop_reason: str = "end_turn") -> tuple[AnthropicProvider, FakeAn
             input_tokens=50,
             output_tokens=20,
             cache_read_input_tokens=900,
-            cache_creation_input_tokens=None,
+            cache_creation_input_tokens=cache_write,
         ),
     )
     messages = FakeAnthropicMessages(response)
@@ -654,6 +677,11 @@ def test_anthropic_refusal_and_truncation() -> None:
     # The text block is ignored on a refusal; the billed tokens are kept.
     assert refused == Completion(text="", usage=Usage(50, 20, 900, 0), refused=True)
     assert _anthropic("max_tokens")[0].complete(_request()).truncated
+
+
+def test_anthropic_accounts_for_cache_write_tokens() -> None:
+    provider, _ = _anthropic(cache_write=120)
+    assert provider.complete(_request()).usage == Usage(50, 20, 900, 120)
 
 
 # OpenAI adapter

@@ -185,6 +185,14 @@ def test_join_groups_rechecks_chains_and_big_groups() -> None:
     assert joined.capped == 0
 
 
+def test_recheck_boundary_is_eight_cards() -> None:
+    eight = frozenset(range(1, 9))
+    nine = frozenset(range(11, 20))
+    joined = join_groups([eight, nine])
+    assert joined.sure == [sorted(eight)]
+    assert joined.recheck == [sorted(nine)]
+
+
 def test_a_joined_group_above_the_cap_falls_back_to_the_answers_groups(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

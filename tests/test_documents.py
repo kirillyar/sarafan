@@ -208,6 +208,16 @@ def test_big_topic_is_split_by_year_newest_first() -> None:
     assert docs["Engine (2022)"].cards == 3
 
 
+def test_topic_at_the_card_limit_stays_in_one_document() -> None:
+    cards = [
+        _card(10, date_from=dt.date(2022, 1, 1), date_to=dt.date(2022, 1, 1)),
+        _card(20, date_from=dt.date(2023, 1, 1), date_to=dt.date(2023, 1, 1)),
+    ]
+    docs = _build(cards, _config(topic_max_cards=2))
+    assert list(docs) == ["Engine"]
+    assert docs["Engine"].cards == 2
+
+
 def test_colliding_titles_are_refused() -> None:
     with pytest.raises(SarafanError, match="two documents would be titled 'engine'"):
         _build([_card(10), _card(20), _card(30, topic="other")], _config(misc_title="engine"))

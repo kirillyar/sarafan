@@ -150,8 +150,10 @@ without an LLM judge. A card matches a planted fact when it relies on the
 fact's answer message (for an experience report, the report itself); a card
 citing only the question is noise. The model's answers vary from run to run,
 so a prompt version is recorded with three live runs: mean, spread (max
-minus min) in brackets. CI replays the first recording and fails on a cache
-miss or on a metric worse than recorded.
+minus min) in brackets. CI replays the first recording as a deterministic
+snapshot for post-processing regressions. CI fails on a cache miss or a
+metric regression. Replay cannot measure prompt quality or model variance.
+Use live recordings and compare their means and spreads for prompt changes.
 
 | Metric (better) | v2 |
 |---|---:|
@@ -617,7 +619,7 @@ Recording a new prompt version and comparing versions:
 
 ```sh
 uv run --env-file .env sarafan eval run --live --save   # three live runs, mean and spread
-uv run sarafan eval diff 2 3               # a change within the spread is marked as noise
+uv run sarafan eval diff 2 2               # compare the only committed card version to itself
 uv run sarafan eval table                  # the Markdown table above
 uv run sarafan eval table --dedup          # the same for dedup prompt versions
 ```

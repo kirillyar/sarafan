@@ -18,8 +18,19 @@ runner = CliRunner()
 
 USAGE_ERROR = 2
 
-COMMANDS = ["init", "prefilter", "topics", "cards", "publish", "stats", "prune"]
-NEED_CONFIG = [c for c in COMMANDS if c != "init"]
+COMMANDS = ["init", "run", "prefilter", "windows", "topics", "cards", "publish", "stats", "prune"]
+NEED_CONFIG = [
+    *(([command], []) for command in COMMANDS if command != "init"),
+    (["dedup", "run"], []),
+    (["dedup", "reset"], []),
+    (["dedup", "sample"], []),
+    (["dedup", "compare"], ["--topic", "Engine"]),
+    (["review", "write"], ["cards"]),
+    (["review", "totals"], ["cards"]),
+    (["eval", "private", "run"], []),
+    (["eval", "private", "totals"], []),
+    (["llm-check"], []),
+]
 
 
 def test_no_arguments_shows_help() -> None:
@@ -121,9 +132,11 @@ def test_init_public_supergroup_without_username(make_export: ExportFactory) -> 
     assert "opens only for members of the chat" in text
 
 
-@pytest.mark.parametrize("command", NEED_CONFIG)
-def test_command_needs_config(command: str, make_export: ExportFactory) -> None:
-    result = runner.invoke(app, [command, str(make_export())])
+@pytest.mark.parametrize(("command", "options"), NEED_CONFIG)
+def test_command_needs_config(
+    command: list[str], options: list[str], make_export: ExportFactory
+) -> None:
+    result = runner.invoke(app, [*command, str(make_export()), *options])
     assert result.exit_code == 1
     assert "run `sarafan init` first" in result.output
 

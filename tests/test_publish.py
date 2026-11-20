@@ -1,5 +1,6 @@
 """Publishing documents to files and to a fake open-notebook. All values are invented."""
 
+import dataclasses
 import datetime as dt
 import json
 import re
@@ -18,7 +19,7 @@ from sarafan.documents import Document, Documents, build_documents
 from sarafan.errors import SarafanError
 from sarafan.evals import CACHE_FILE, run_public_eval
 from sarafan.models import Pseudonym, PublishedSource
-from sarafan.opennotebook import OpenNotebookClient
+from sarafan.opennotebook import Job, OpenNotebookClient
 from sarafan.publish import (
     MANIFEST_FILE,
     FilePublisher,
@@ -421,6 +422,26 @@ def test_no_embedded_chunks_after_the_job_is_a_failure(store: Store) -> None:
         client.embedded_chunks = lambda source_id: 0  # type: ignore[method-assign]
         assert re.search("no embedded chunks", publisher.publish([_doc("Engine")]).stopped)
         client.embedded_chunks = real_chunks  # type: ignore[method-assign]
+    assert store.load_sources() == []
+    assert fake.sources == {}
+
+
+def test_successful_job_reporting_zero_chunks_is_rejected(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = FakeOpenNotebook()
+    with serve(fake), OpenNotebookClient(URL) as client:
+        real_job = client.job
+
+        def report_zero(command: str) -> Job | None:
+            job = real_job(command)
+            if job is not None and job.status == "completed":
+                return dataclasses.replace(job, chunks=0)
+            return job
+
+        monkeypatch.setattr(client, "job", report_zero)
+        report = _publisher(client, store).publish([_doc("Engine")])
+    assert "no chunks" in report.stopped
     assert store.load_sources() == []
     assert fake.sources == {}
 

@@ -148,6 +148,22 @@ def test_content_hash_follows_texts_links_and_context() -> None:
     assert hashes(base)[1] != hashes([msg(1, text="other"), msg(2), msg(3, reply=1)])[1]
 
 
+def test_hash_covers_input_text_authors_and_replies_even_with_the_same_message_ids() -> None:
+    messages = [msg(1), msg(2, reply=1), msg(3, reply=1)]
+    params = WindowParams(size=2, step=2)
+    original = build_windows(messages, params)[0]
+    assert original.message_ids == [1, 2]
+    assert original.context_ids == [3]
+    for index, reply in ((1, None), (2, 2)):
+        for change in ({"reply_to_message_id": reply}, {"text": "changed"}, {"author": "user_99"}):
+            updated = messages.copy()
+            updated[index] = updated[index].model_copy(update=change)
+            window = build_windows(updated, params)[0]
+            assert window.message_ids == original.message_ids
+            assert window.context_ids == original.context_ids
+            assert window.content_hash != original.content_hash
+
+
 def test_newer_export_changes_only_the_last_window(make_export: ExportFactory) -> None:
     export = make_export(messages=[raw_message(i) for i in range(1, 91)])
     init_workspace(export)
