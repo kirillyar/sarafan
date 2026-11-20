@@ -14,7 +14,7 @@ from enum import StrEnum
 from pathlib import Path
 
 from sarafan.cards import (
-    PROMPT_VERSION,
+    PROMPT_KEY,
     candidate_groups,
     card_text,
     chat_script,
@@ -69,7 +69,7 @@ def review_items(
     """A seeded random sample of up to `size` items, in chat order."""
     units = current_units(store, fingerprint)
     by_id = {u.unit_id: u for u in units}
-    candidates = [c for c in store.load_candidates("windows", PROMPT_VERSION) if c.unit_id in by_id]
+    candidates = [c for c in store.load_candidates("windows", PROMPT_KEY) if c.unit_id in by_id]
     messages = {m.message_id: m for m in store.load_messages()}
     script = chat_script(messages.values())
     items: list[tuple[tuple[int, int], ReviewItem]] = []
@@ -83,7 +83,7 @@ def review_items(
             )
     elif kind == ReviewKind.LOSSES:
         with_cards = {c.unit_id for c in candidates}
-        reasons = store.load_unit_results("windows", PROMPT_VERSION)
+        reasons = store.load_unit_results("windows", PROMPT_KEY)
         for unit in units:
             result = reasons.get(unit.unit_id)
             if unit.unit_id in with_cards or result is None or result.status != "empty":

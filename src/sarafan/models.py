@@ -142,11 +142,11 @@ class PublishedSource(_Entity):
     chat_id: int
     source_id: str
     document_key: str
-    notebook_id: str
+    notebook_id: str | None
     content_hash: str
     state: Literal["pending", "live"]
     published_at: AwareDatetime
-    embed_command: str = ""  # command id of the embedding job, once started
+    embed_command: str | None = None  # command id of the embedding job, once started
 
 
 class Window(_Entity):

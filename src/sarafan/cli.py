@@ -7,6 +7,7 @@ workspace (`sarafan.toml` and `.sarafan/`) lives next to it.
 import contextlib
 import datetime as dt
 import os
+import sqlite3
 import tempfile
 import time
 from collections import Counter
@@ -26,6 +27,7 @@ from sarafan.cards import (
     merged_cards,
     request_hash,
 )
+from sarafan.cards import PROMPT_KEY as CARDS_PROMPT_KEY
 from sarafan.cards import PROMPT_VERSION as CARDS_PROMPT_VERSION
 from sarafan.cards import SAMPLE_FILE_NAME as CARDS_SAMPLE_FILE
 from sarafan.cards import write_sample as write_cards_sample
@@ -126,6 +128,8 @@ from sarafan.topics import (
     DEFAULT_MAX_TOPICS,
     DEFAULT_MIN_TOPICS,
     DEFAULT_SAMPLE,
+    MERGE_PROMPT_VERSION,
+    PORTION_PROMPT_VERSION,
     PROPOSAL_FILE_NAME,
     propose_topics,
     write_proposal,
@@ -624,7 +628,7 @@ def _cards_of(
 ) -> tuple[list[Card], int, int, int]:
     units = load_units(store)
     current = current_units(store, fingerprint)
-    results = store.load_unit_results("windows", CARDS_PROMPT_VERSION)
+    results = store.load_unit_results("windows", CARDS_PROMPT_KEY)
     failed = sum(results[u.unit_id].status == "failed" for u in current)
     cards = [c.card for c in merged_cards(store, fingerprint)]
     return cards, len(units), len(current), failed
@@ -646,8 +650,7 @@ def _documents(store: Store, workspace: Workspace, *, partial: bool) -> Document
         typer.echo(f"warning: {missing}; publishing the rest (--partial)", err=True)
     if failed:
         typer.echo(
-            f"warning: {failed} windows failed in `sarafan cards`; run it again to "
-            "include them",
+            f"warning: {failed} windows failed in `sarafan cards`; run it again to include them",
             err=True,
         )
     cards = _deduplicated(store, config, extracted, partial=partial).cards
@@ -1018,6 +1021,32 @@ def stats(export: ExportPath) -> None:
         _echo_llm_totals(store)
 
 
+@app.command()
+def prune(
+    export: ExportPath,
+    apply: Annotated[bool, typer.Option(help="Delete the reported rows.")] = False,
+) -> None:
+    """Preview obsolete extraction results and unreachable cached answers."""
+    workspace = _open(export)
+    other_prompts = (
+        PORTION_PROMPT_VERSION,
+        MERGE_PROMPT_VERSION,
+        f"dedup-group-v{DEDUP_PROMPT_VERSION}",
+        f"dedup-merge-v{DEDUP_PROMPT_VERSION}",
+    )
+    try:
+        with (
+            workspace.open_store() as store,
+            store.prune(CARDS_PROMPT_KEY, other_prompts, apply=apply) as counts,
+        ):
+            typer.echo("rows eligible for pruning:")
+            for table, count in counts.items():
+                typer.echo(f"  {table}: {count}")
+    except (SarafanError, sqlite3.Error) as exc:
+        raise _fail(str(exc)) from exc
+    typer.echo("pruned obsolete rows" if apply else "preview only; use --apply to delete")
+
+
 def _echo_projection(cost: float, sent: int, units: int) -> None:
     """The cost of a full run from the cost of the units sent (or priced) now."""
     if sent:
@@ -1027,9 +1056,9 @@ def _echo_projection(cost: float, sent: int, units: int) -> None:
 
 
 def _echo_card_totals(store: Store) -> None:
-    results = store.load_unit_results("windows", CARDS_PROMPT_VERSION)
+    results = store.load_unit_results("windows", CARDS_PROMPT_KEY)
     statuses = Counter(r.status for r in results.values())
-    candidates = store.load_candidates("windows", CARDS_PROMPT_VERSION)
+    candidates = store.load_candidates("windows", CARDS_PROMPT_KEY)
     over = sum(card_tokens(c.card) > CARD_TOKEN_LIMIT for c in candidates)
     typer.echo(f"cards (from windows, prompt v{CARDS_PROMPT_VERSION})")
     typer.echo(

@@ -1,6 +1,7 @@
 import datetime as dt
 import sqlite3
 from collections.abc import Iterator
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -66,7 +67,7 @@ def test_fresh_database_is_migrated(store: Store) -> None:
 
 
 def test_upgrade_removes_episode_tables_and_keeps_window_answers() -> None:
-    with sqlite3.connect(":memory:") as conn:
+    with closing(sqlite3.connect(":memory:")) as conn:
         for script in MIGRATIONS[:13]:
             conn.executescript(script)
         conn.execute("PRAGMA user_version = 13")
@@ -83,12 +84,12 @@ def test_upgrade_removes_episode_tables_and_keeps_window_answers() -> None:
         tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master")}
         assert {"episodes", "cards"}.isdisjoint(tables)
         upgraded = Store(conn, CHAT_ID)
-        assert set(upgraded.load_unit_results("windows", 2)) == {"10-20"}
-        assert [c.card for c in upgraded.load_candidates("windows", 2)] == [_card()]
+        assert set(upgraded.load_unit_results("windows", "cards-v2")) == {"10-20"}
+        assert [c.card for c in upgraded.load_candidates("windows", "cards-v2")] == [_card()]
 
 
 def test_upgrade_drops_unused_columns_without_dropping_live_rows() -> None:
-    with sqlite3.connect(":memory:") as conn:
+    with closing(sqlite3.connect(":memory:")) as conn:
         for script in MIGRATIONS[:14]:
             conn.executescript(script)
         conn.execute("PRAGMA user_version = 14")
@@ -117,6 +118,45 @@ def test_upgrade_drops_unused_columns_without_dropping_live_rows() -> None:
             "card_candidates": {"tokens"},
         }.items():
             assert removed.isdisjoint(row[1] for row in conn.execute(f"PRAGMA table_info({table})"))
+
+
+def test_upgrade_replaces_persisted_sentinels_with_nulls() -> None:
+    with closing(sqlite3.connect(":memory:")) as conn:
+        conn.executescript("".join(MIGRATIONS[:15]) + "PRAGMA user_version = 15;")
+        conn.execute("INSERT INTO dedup_topics VALUES (?, 'Tyres', 1, '', 'reset', 0)", (CHAT_ID,))
+        conn.execute(
+            "INSERT INTO published_sources VALUES (?, 'source:old', 'd', '', 'h', 'live', 0, '')",
+            (CHAT_ID,),
+        )
+        conn.commit()
+        migrate(conn)
+        store = Store(conn, CHAT_ID)
+        reset = store.load_dedup()["Tyres"]
+        assert (reset.cards_hash, reset.request_hash, reset.groups) == (None, None, [])
+        source = store.load_sources()[0]
+        assert (source.source_id, source.notebook_id, source.embed_command) == (
+            "source:old",
+            None,
+            None,
+        )
+
+
+def test_upgrade_uses_the_same_card_prompt_key_in_results_and_cache() -> None:
+    with closing(sqlite3.connect(":memory:")) as conn:
+        conn.executescript("".join(MIGRATIONS[:16]) + "PRAGMA user_version = 16;")
+        conn.execute(
+            "INSERT INTO unit_results VALUES (?, 'windows', '10-20', 2, 'h', 'r', 'empty', 'chat')",
+            (CHAT_ID,),
+        )
+        conn.execute(
+            "INSERT INTO llm_cache VALUES (?, 'h', 'cards-v2', 'model', 'r', 'answer')", (CHAT_ID,)
+        )
+        conn.commit()
+        migrate(conn)
+        keys = conn.execute(
+            "SELECT prompt_version FROM unit_results INTERSECT SELECT prompt_version FROM llm_cache"
+        ).fetchall()
+        assert keys == [("cards-v2",)]
 
 
 def test_reopen_keeps_data(tmp_path: Path) -> None:
@@ -221,7 +261,7 @@ def test_sources_of_version_10_are_kept(tmp_path: Path) -> None:
     conn.commit()
     conn.close()
     with Store.open(path, CHAT_ID) as s:
-        assert s.load_sources() == [_source("source:abc123", notebook_id="", state="live")]
+        assert s.load_sources() == [_source("source:abc123", notebook_id=None, state="live")]
 
 
 def test_card_id() -> None:
@@ -314,7 +354,7 @@ def test_unit_results_and_candidates(store: Store) -> None:
     store.save_unit_result(
         "windows",
         "10-20",
-        prompt_version=1,
+        prompt_version="cards-v1",
         content_hash="h1",
         request_hash="r1",
         status="cards",
@@ -324,18 +364,18 @@ def test_unit_results_and_candidates(store: Store) -> None:
     store.save_unit_result(
         "windows",
         "21-30",
-        prompt_version=1,
+        prompt_version="cards-v1",
         content_hash="h2",
         request_hash="r1",
         status="empty",
         reason="chat",
     )
-    results = store.load_unit_results("windows", 1)
+    results = store.load_unit_results("windows", "cards-v1")
     assert results["10-20"] == UnitResult("10-20", "h1", "r1", "cards", "")
     assert results["21-30"] == UnitResult("21-30", "h2", "r1", "empty", "chat")
-    assert store.load_unit_results("windows", 2) == {}
-    assert store.load_unit_results("episodes", 1) == {}
-    candidates = store.load_candidates("windows", 1)
+    assert store.load_unit_results("windows", "cards-v2") == {}
+    assert store.load_unit_results("episodes", "cards-v1") == {}
+    candidates = store.load_candidates("windows", "cards-v1")
     assert [(c.unit_id, c.position, c.card) for c in candidates] == [
         ("10-20", 0, _card()),
         ("10-20", 1, other),
@@ -344,15 +384,15 @@ def test_unit_results_and_candidates(store: Store) -> None:
     store.save_unit_result(
         "windows",
         "10-20",
-        prompt_version=1,
+        prompt_version="cards-v1",
         content_hash="h3",
         request_hash="r1",
         status="empty",
         reason="none",
     )
-    assert store.load_candidates("windows", 1) == []
-    store.delete_unit_results("windows", 1, ["10-20"])
-    assert list(store.load_unit_results("windows", 1)) == ["21-30"]
+    assert store.load_candidates("windows", "cards-v1") == []
+    store.delete_unit_results("windows", "cards-v1", ["10-20"])
+    assert list(store.load_unit_results("windows", "cards-v1")) == ["21-30"]
 
 
 def test_merged_card_round_trip() -> None:
@@ -367,14 +407,13 @@ def test_merged_card_round_trip() -> None:
 def test_dedup_results(store: Store) -> None:
     store.save_dedup_topic(
         "Engine oil",
-        prompt_version=1,
         cards_hash="c1",
         request_hash="r1",
         groups=[[10, 20], [30, 40, 50]],
     )
     merged = _card(message_ids=[10, 11, 20, 21], merged_from=[10, 20])
     store.save_dedup_merge("Engine oil", 0, status="merged", cards=[(merged, 120)])
-    store.save_dedup_topic("Tyres", prompt_version=1, cards_hash="c2", request_hash="r1", groups=[])
+    store.save_dedup_topic("Tyres", cards_hash="c2", request_hash="r1", groups=[])
     loaded = store.load_dedup()
     assert set(loaded) == {"Engine oil", "Tyres"}
     oil = loaded["Engine oil"]
@@ -388,9 +427,7 @@ def test_dedup_results(store: Store) -> None:
     assert loaded["Tyres"].complete  # no groups: nothing to merge
 
     # Grouping a topic again forgets its earlier groups and merges.
-    store.save_dedup_topic(
-        "Engine oil", prompt_version=1, cards_hash="c3", request_hash="r1", groups=[[10, 30]]
-    )
+    store.save_dedup_topic("Engine oil", cards_hash="c3", request_hash="r1", groups=[[10, 30]])
     again = store.load_dedup()["Engine oil"]
     assert [(g.member_ids, g.status, g.cards) for g in again.groups] == [([10, 30], "pending", [])]
     with pytest.raises(ValueError, match="no dedup group 5"):
@@ -411,9 +448,7 @@ def test_dedup_results(store: Store) -> None:
 
 
 def test_dedup_of_another_chat_is_not_seen(store: Store) -> None:
-    store.save_dedup_topic(
-        "Tyres", prompt_version=1, cards_hash="c", request_hash="r", groups=[[1, 2]]
-    )
+    store.save_dedup_topic("Tyres", cards_hash="c", request_hash="r", groups=[[1, 2]])
     other = Store(store.conn, CHAT_ID + 1)
     assert other.load_dedup() == {}
     assert other.delete_dedup() == 0
@@ -431,7 +466,7 @@ def test_version_11_rows_are_kept(tmp_path: Path) -> None:
     conn.commit()
     conn.close()
     with Store.open(path, CHAT_ID) as s:
-        assert [c.card for c in s.load_candidates("windows", 2)] == [_card()]
+        assert [c.card for c in s.load_candidates("windows", "cards-v2")] == [_card()]
         assert s.load_dedup() == {}
 
 

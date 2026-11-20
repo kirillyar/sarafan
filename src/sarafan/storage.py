@@ -3,7 +3,6 @@
 import datetime as dt
 import json
 import sqlite3
-import time
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -390,6 +389,79 @@ MIGRATIONS: tuple[str, ...] = (
     ALTER TABLE unit_results DROP COLUMN created;
     ALTER TABLE card_candidates DROP COLUMN tokens;
     """,
+    # Version 16: nullable unknown source fields and reset hashes. The dedup
+    # request hash already identifies the prompt version.
+    """
+    CREATE TABLE published_sources_v16 (
+        chat_id INTEGER NOT NULL,
+        source_id TEXT NOT NULL,
+        document_key TEXT NOT NULL,
+        notebook_id TEXT,
+        content_hash TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('pending', 'live')),
+        published_at INTEGER NOT NULL,
+        embed_command TEXT,
+        PRIMARY KEY (chat_id, source_id)
+    );
+    INSERT INTO published_sources_v16
+        SELECT chat_id, source_id, document_key, NULLIF(notebook_id, ''), content_hash,
+            state, published_at, NULLIF(embed_command, '')
+        FROM published_sources;
+    DROP TABLE published_sources;
+    ALTER TABLE published_sources_v16 RENAME TO published_sources;
+
+    CREATE TABLE dedup_topics_v16 (
+        chat_id INTEGER NOT NULL,
+        topic TEXT NOT NULL,
+        cards_hash TEXT,
+        request_hash TEXT,
+        CHECK ((cards_hash IS NULL) = (request_hash IS NULL)),
+        PRIMARY KEY (chat_id, topic)
+    );
+    INSERT INTO dedup_topics_v16
+        SELECT chat_id, topic, CASE WHEN request_hash = 'reset' THEN NULL ELSE cards_hash END,
+            NULLIF(request_hash, 'reset') FROM dedup_topics;
+    DROP TABLE dedup_topics;
+    ALTER TABLE dedup_topics_v16 RENAME TO dedup_topics;
+    """,
+    # Version 17: use the existing cache's textual card prompt key for
+    # extracted window and legacy episode results. Cache keys stay unchanged.
+    """
+    CREATE TABLE unit_results_v17 (
+        chat_id INTEGER NOT NULL,
+        unit_kind TEXT NOT NULL,
+        unit_id TEXT NOT NULL,
+        prompt_version TEXT NOT NULL,
+        content_hash TEXT NOT NULL,
+        request_hash TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('cards', 'empty', 'failed')),
+        reason TEXT NOT NULL,
+        PRIMARY KEY (chat_id, unit_kind, unit_id, prompt_version)
+    );
+    INSERT INTO unit_results_v17
+        SELECT chat_id, unit_kind, unit_id, 'cards-v' || prompt_version, content_hash,
+            request_hash, status, reason FROM unit_results;
+    DROP TABLE unit_results;
+    ALTER TABLE unit_results_v17 RENAME TO unit_results;
+
+    CREATE TABLE card_candidates_v17 (
+        chat_id INTEGER NOT NULL,
+        unit_kind TEXT NOT NULL,
+        unit_id TEXT NOT NULL,
+        prompt_version TEXT NOT NULL,
+        position INTEGER NOT NULL,
+        anchor_id INTEGER NOT NULL,
+        card TEXT NOT NULL,
+        PRIMARY KEY (chat_id, unit_kind, unit_id, prompt_version, position)
+    );
+    INSERT INTO card_candidates_v17
+        SELECT chat_id, unit_kind, unit_id, 'cards-v' || prompt_version, position, anchor_id,
+            card FROM card_candidates;
+    DROP TABLE card_candidates;
+    ALTER TABLE card_candidates_v17 RENAME TO card_candidates;
+    CREATE INDEX card_candidates_anchor
+        ON card_candidates (chat_id, unit_kind, prompt_version, anchor_id);
+    """,
 )
 
 SCHEMA_VERSION = len(MIGRATIONS)
@@ -434,9 +506,8 @@ class DedupGroup:
 @dataclass(frozen=True)
 class DedupTopic:
     topic: str
-    prompt_version: int
-    cards_hash: str  # of the topic's card set the groups were found in
-    request_hash: str  # of what shapes the requests besides the cards
+    cards_hash: str | None  # of the topic's card set the groups were found in
+    request_hash: str | None  # None means this topic was reset
     groups: list[DedupGroup]
 
     @property
@@ -798,6 +869,43 @@ class Store:
         ).fetchone()
         return int(count)
 
+    @contextmanager
+    def prune(
+        self, card_prompt: str, other_prompts: tuple[str, ...], *, apply: bool
+    ) -> Iterator[dict[str, int]]:
+        """Preview obsolete rows. With apply, delete the counted rows on success."""
+        active = (card_prompt, *other_prompts)
+        placeholders = ", ".join("?" for _ in active)
+        cache_filter = (
+            "request_hash = '' OR ((prompt_version GLOB 'cards-v[0-9]*'"
+            " OR prompt_version GLOB 'topics-*-v[0-9]*'"
+            " OR prompt_version GLOB 'dedup-*-v[0-9]*')"
+            f" AND prompt_version NOT IN ({placeholders}))"
+        )
+        retired_unit = "unit_kind = 'episodes' OR prompt_version != ?"
+        tables = (
+            ("unit_results", retired_unit, (card_prompt,)),
+            ("card_candidates", retired_unit, (card_prompt,)),
+            ("llm_cache", cache_filter, active),
+        )
+        with self.transaction():
+            if apply:
+                self.conn.execute("BEGIN IMMEDIATE")
+            counts = {}
+            for table, condition, params in tables:
+                (count,) = self.conn.execute(
+                    f"SELECT count(*) FROM {table} WHERE chat_id = ? AND ({condition})",
+                    (self.chat_id, *params),
+                ).fetchone()
+                counts[table] = int(count)
+            yield counts
+            if apply:
+                for table, condition, params in tables:
+                    self.conn.execute(
+                        f"DELETE FROM {table} WHERE chat_id = ? AND ({condition})",
+                        (self.chat_id, *params),
+                    )
+
     # Windows
 
     def save_windows(self, windows: Iterable[Window]) -> None:
@@ -848,7 +956,7 @@ class Store:
         unit_kind: str,
         unit_id: str,
         *,
-        prompt_version: int,
+        prompt_version: str,
         content_hash: str,
         request_hash: str,
         status: str,
@@ -875,7 +983,7 @@ class Store:
                 ),
             )
 
-    def load_unit_results(self, unit_kind: str, prompt_version: int) -> dict[str, UnitResult]:
+    def load_unit_results(self, unit_kind: str, prompt_version: str) -> dict[str, UnitResult]:
         rows = self.conn.execute(
             "SELECT unit_id, content_hash, request_hash, status, reason FROM unit_results"
             " WHERE chat_id = ? AND unit_kind = ? AND prompt_version = ?",
@@ -883,7 +991,7 @@ class Store:
         )
         return {r[0]: UnitResult(*r) for r in rows}
 
-    def load_candidates(self, unit_kind: str, prompt_version: int) -> list[CardCandidate]:
+    def load_candidates(self, unit_kind: str, prompt_version: str) -> list[CardCandidate]:
         rows = self.conn.execute(
             "SELECT unit_id, position, card FROM card_candidates"
             " WHERE chat_id = ? AND unit_kind = ? AND prompt_version = ?"
@@ -893,7 +1001,7 @@ class Store:
         return [CardCandidate(r[0], r[1], Card.model_validate_json(r[2])) for r in rows]
 
     def delete_unit_results(
-        self, unit_kind: str, prompt_version: int, unit_ids: Iterable[str]
+        self, unit_kind: str, prompt_version: str, unit_ids: Iterable[str]
     ) -> None:
         rows = [(self.chat_id, unit_kind, unit_id, prompt_version) for unit_id in unit_ids]
         with self.transaction():
@@ -960,9 +1068,8 @@ class Store:
         self,
         topic: str,
         *,
-        prompt_version: int,
-        cards_hash: str,
-        request_hash: str,
+        cards_hash: str | None,
+        request_hash: str | None,
         groups: Iterable[list[int]],
     ) -> None:
         """Replace a topic's grouping; every group starts pending, earlier merges go."""
@@ -970,8 +1077,8 @@ class Store:
         with self.transaction():
             self._delete_dedup(topic)
             self.conn.execute(
-                "INSERT INTO dedup_topics VALUES (?, ?, ?, ?, ?, ?)",
-                (*key, prompt_version, cards_hash, request_hash, int(time.time())),
+                "INSERT INTO dedup_topics VALUES (?, ?, ?, ?)",
+                (*key, cards_hash, request_hash),
             )
             self.conn.executemany(
                 "INSERT INTO dedup_groups VALUES (?, ?, ?, ?, 'pending', '')",
@@ -1056,11 +1163,11 @@ class Store:
                 )
             )
         rows = self.conn.execute(
-            "SELECT topic, prompt_version, cards_hash, request_hash FROM dedup_topics"
+            "SELECT topic, cards_hash, request_hash FROM dedup_topics"
             " WHERE chat_id = ? ORDER BY topic",
             (self.chat_id,),
         )
-        return {r[0]: DedupTopic(r[0], r[1], r[2], r[3], groups.get(r[0], [])) for r in rows}
+        return {r[0]: DedupTopic(r[0], r[1], r[2], groups.get(r[0], [])) for r in rows}
 
     def delete_dedup(self, topics: Iterable[str] | None = None) -> int:
         """Forget the dedup results of these topics (all when None); originals stay.

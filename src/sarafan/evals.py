@@ -16,7 +16,7 @@ from pathlib import Path
 
 from sarafan.cards import (
     CARD_TOKEN_LIMIT,
-    PROMPT_VERSION,
+    PROMPT_KEY,
     CardsRun,
     extract_cards,
     merged_cards,
@@ -158,7 +158,7 @@ def run_public_eval(  # noqa: PLR0913 - the options of one eval run
                 f"the eval's dedup did not finish: {dedup.stopped or 'failed requests'}"
             )
         units = load_units(store)
-        candidates = store.load_candidates("windows", PROMPT_VERSION)
+        candidates = store.load_candidates("windows", PROMPT_KEY)
         stored = store.load_dedup()
         applied = apply_dedup(before, stored, dedup_request_hash(dedup_client, config))
         messages = {m.message_id: m for m in store.load_messages()}

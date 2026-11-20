@@ -297,6 +297,14 @@ stores nothing and reports how many replies find their target in the window
 or its context, also with a seeded 10% of reply links hidden, the window
 count, the tokens to send and the overlap factor.
 
+### `prune`
+
+`uv run sarafan prune data/<chat>/result.json` previews obsolete extraction
+results and cached answers with retired prompt keys or no request hash. Add
+`--apply` to remove the reported rows. Current prompt answers are kept
+across settings changes so switching back can reuse them. Request cost
+history is kept.
+
 ### `topics`
 
 The model proposes a topic list from 60 windows spread over time

@@ -6,14 +6,17 @@ from typer.testing import CliRunner
 
 from sarafan.cli import app
 from sarafan.config import load_config
+from sarafan.llm.client import CacheKey
 from sarafan.tokens import chunk_counter
+from sarafan.workspace import init_workspace
 from tests.conftest import SAMPLE_MESSAGES, ExportFactory
+from tests.test_storage import _card
 
 runner = CliRunner()
 
 USAGE_ERROR = 2
 
-COMMANDS = ["init", "prefilter", "topics", "cards", "publish", "stats"]
+COMMANDS = ["init", "prefilter", "topics", "cards", "publish", "stats", "prune"]
 NEED_CONFIG = [c for c in COMMANDS if c != "init"]
 
 
@@ -23,6 +26,47 @@ def test_no_arguments_shows_help() -> None:
     assert "Usage" in result.output
     for command in COMMANDS:
         assert command in result.output
+
+
+def test_prune_previews_and_removes_only_obsolete_state(make_export: ExportFactory) -> None:
+    export = make_export()
+    workspace = init_workspace(export)
+    current = CacheKey("active", "cards-v2", "model", "a")
+    old = CacheKey("old", "cards-v1", "model", "b")
+    unrelated = CacheKey("custom", "custom-v1", "model", "c")
+    before_v7 = CacheKey("pre-v7", "cards-v2", "model")
+    with workspace.open_store() as store:
+        for key in (current, old, unrelated, before_v7):
+            store.put(key, "{}")
+        for version in ("cards-v1", "cards-v2"):
+            store.save_unit_result(
+                "windows",
+                "1-2",
+                prompt_version=version,
+                content_hash="h",
+                request_hash="r",
+                status="cards",
+                reason="",
+                cards=[_card()],
+            )
+    args = ["prune", str(export)]
+    preview = runner.invoke(app, args)
+    assert preview.exit_code == 0, preview.output
+    assert "unit_results: 1" in preview.output
+    assert "card_candidates: 1" in preview.output
+    assert "llm_cache: 2" in preview.output
+    with workspace.open_store() as store:
+        assert store.cached_answers() == 4
+    applied = runner.invoke(app, [*args, "--apply"])
+    assert applied.exit_code == 0, applied.output
+    with workspace.open_store() as store:
+        assert store.load_unit_results("windows", "cards-v1") == {}
+        assert store.load_candidates("windows", "cards-v1") == []
+        assert set(store.load_unit_results("windows", "cards-v2")) == {"1-2"}
+        assert store.get(old) is None
+        assert store.get(before_v7) is None
+        assert store.get(current) == "{}"
+        assert store.get(unrelated) == "{}"
 
 
 def test_init(make_export: ExportFactory) -> None:

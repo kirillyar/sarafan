@@ -16,7 +16,7 @@ from typer.testing import CliRunner
 import sarafan.cards as cards_module
 from sarafan.cards import (
     CARD_TOKEN_LIMIT,
-    PROMPT_VERSION,
+    PROMPT_KEY,
     SAMPLE_FILE_NAME,
     CardDraft,
     CardsRun,
@@ -406,7 +406,7 @@ def _extract(workspace: Workspace, provider: CardProvider, **options: Any) -> An
         )
         run = extract_cards(store, client, workspace.config, **options)
         merged = merged_cards(store, request_hash(client, workspace.config))
-        results = store.load_unit_results("windows", PROMPT_VERSION)
+        results = store.load_unit_results("windows", PROMPT_KEY)
     return run, merged, results, client
 
 
@@ -547,8 +547,8 @@ class RateLimitedProvider(CardProvider):
 
 def _stored(workspace: Workspace) -> Any:
     with workspace.open_store() as store:
-        results = store.load_unit_results("windows", PROMPT_VERSION)
-        candidates = store.load_candidates("windows", PROMPT_VERSION)
+        results = store.load_unit_results("windows", PROMPT_KEY)
+        candidates = store.load_candidates("windows", PROMPT_KEY)
     return results, candidates
 
 

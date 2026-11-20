@@ -70,7 +70,6 @@ SAMPLE_FILE_NAME = "dedup_sample.txt"
 # The request hash of a topic whose merges the owner undid with
 # `dedup --reset --topic`: published unmerged, and not stale, until the next
 # `sarafan dedup` groups it again.
-RESET_MARK = "reset"
 DEFAULT_SAMPLE_GROUPS = 50
 # Dry run: merges of topics not grouped yet are priced as if this share of
 # their cards were repeats, in groups of two and three.
@@ -582,7 +581,6 @@ def is_current(stored: DedupTopic | None, cards: Sequence[Card], fingerprint: st
     """Grouped from exactly these cards with the current requests."""
     return (
         stored is not None
-        and stored.prompt_version == PROMPT_VERSION
         and stored.request_hash == fingerprint
         and stored.cards_hash == cards_hash(cards)
     )
@@ -606,12 +604,12 @@ def apply_dedup(
     eligible, shared = dedup_inputs(cards)
     by_topic = topic_cards(eligible)
     # Marks of reset topics alone are no dedup result.
-    ran = any(result.request_hash != RESET_MARK for result in stored.values())
+    ran = any(result.request_hash is not None for result in stored.values())
     applied = Applied(cards=shared, ran=ran)
     for topic in sorted(by_topic):
         found = by_topic[topic]
         result = stored.get(topic)
-        if result is not None and result.request_hash == RESET_MARK:
+        if result is not None and result.request_hash is None:
             applied.reset.append(topic)
             applied.cards.extend(found)
             continue
@@ -865,7 +863,6 @@ def _store_grouping(store: Store, grouping: TopicGrouping, fingerprint: str) -> 
     with store.transaction():
         store.save_dedup_topic(
             grouping.topic,
-            prompt_version=PROMPT_VERSION,
             cards_hash=cards_hash(grouping.cards),
             request_hash=fingerprint,
             groups=grouping.groups,
@@ -970,9 +967,8 @@ def reset_topics(store: Store, topics: list[str] | None) -> int:
         for topic in had:  # a topic without results (or a typo) gets no mark
             store.save_dedup_topic(
                 topic,
-                prompt_version=PROMPT_VERSION,
-                cards_hash="",
-                request_hash=RESET_MARK,
+                cards_hash=None,
+                request_hash=None,
                 groups=[],
             )
     return forgotten

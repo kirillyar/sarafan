@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner
 
-from sarafan.cards import PROMPT_VERSION
+from sarafan.cards import PROMPT_KEY
 from sarafan.cli import app
 from sarafan.config import load_config
 from sarafan.documents import Document, Documents, build_documents
@@ -290,7 +290,7 @@ def test_timeout_keeps_the_source_pending_until_open_notebook_is_done(store: Sto
             _publisher(client, store, timeout=5).publish([_doc("Engine")]).stopped,
         )
         [first] = store.load_sources()
-        assert (first.state, first.embed_command) == ("pending", "")
+        assert (first.state, first.embed_command) == ("pending", None)
         assert first.source_id in fake.sources
 
         fake.processing = ["completed"]
@@ -302,6 +302,7 @@ def test_timeout_keeps_the_source_pending_until_open_notebook_is_done(store: Sto
         assert first.source_id in fake.deleted  # embedding never started: safe to delete
         [second] = store.load_sources()
         assert second.state == "pending"
+        assert second.embed_command is not None
         assert fake.jobs[second.embed_command].source_id == second.source_id
 
         # Its job still runs: deleting the source now would orphan the chunks.
@@ -323,6 +324,7 @@ def test_timeout_keeps_the_source_pending_until_open_notebook_is_done(store: Sto
         assert [s.state for s in store.load_sources()] == ["pending"]
         assert len(fake.jobs) == 1  # nothing embedded twice
 
+        assert second.embed_command is not None
         fake.jobs[second.embed_command].statuses = ["completed"]
         fake.calls.clear()
         again = _publisher(client, store).publish([_doc("Engine")])
@@ -665,7 +667,7 @@ def test_publish_and_stats_list_cards_mentioning_a_participant(
 ) -> None:
     export = _copy_chat(synthetic, tmp_path)
     with Store.open(export.parent / ".sarafan" / "state.sqlite", 1000000001) as store:
-        first = store.load_candidates("windows", PROMPT_VERSION)[0]
+        first = store.load_candidates("windows", PROMPT_KEY)[0]
         words = first.card.question.rstrip("?").split()
         known = max(p.number for p in store.load_pseudonyms())
         store.save_pseudonyms(

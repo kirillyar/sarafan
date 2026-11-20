@@ -35,6 +35,7 @@ from sarafan.units import ReadUnit, load_units
 # v2: no English phrasing examples (answers drifted into English), one card
 # per piece of content (no qa and experience pair for the same report).
 PROMPT_VERSION = 2
+PROMPT_KEY = f"cards-v{PROMPT_VERSION}"
 CARD_TOKEN_LIMIT = 400  # one card = one search chunk in open-notebook
 OUTPUT_TOKENS = 8000
 SAMPLE_FILE_NAME = "cards_sample.txt"
@@ -547,9 +548,9 @@ def extract_cards(  # noqa: PLR0913 - one stage run with its options
         )
     messages = {m.message_id: m for m in store.load_messages()}
     script = chat_script(messages.values())
-    results = store.load_unit_results("windows", PROMPT_VERSION)
+    results = store.load_unit_results("windows", PROMPT_KEY)
     stored_cards: dict[str, list[CardCandidate]] = {}
-    for candidate in store.load_candidates("windows", PROMPT_VERSION):
+    for candidate in store.load_candidates("windows", PROMPT_KEY):
         stored_cards.setdefault(candidate.unit_id, []).append(candidate)
     fingerprint = request_hash(client, config)
     run = CardsRun(units=len(units), selected=len(selected), sampling=sample is not None)
@@ -567,7 +568,7 @@ def extract_cards(  # noqa: PLR0913 - one stage run with its options
             continue
         to_send.append((unit, rendered, unit_hash))
     jobs = [
-        (card_request(config, rendered), client.key(unit.content_hash, f"cards-v{PROMPT_VERSION}"))
+        (card_request(config, rendered), client.key(unit.content_hash, PROMPT_KEY))
         for unit, rendered, _ in to_send
     ]
     if dry_run:
@@ -596,9 +597,7 @@ def extract_cards(  # noqa: PLR0913 - one stage run with its options
     run.samples.sort(key=lambda s: s[0].order)
     if sample is None and not run.stopped:
         current = {u.unit_id for u in units}
-        store.delete_unit_results(
-            "windows", PROMPT_VERSION, [i for i in results if i not in current]
-        )
+        store.delete_unit_results("windows", PROMPT_KEY, [i for i in results if i not in current])
     return run
 
 
@@ -626,7 +625,7 @@ def _store_answer(  # noqa: PLR0913 - one unit's answer with what it was read fr
         store.save_unit_result(
             "windows",
             unit.unit_id,
-            prompt_version=PROMPT_VERSION,
+            prompt_version=PROMPT_KEY,
             content_hash=unit.content_hash,
             request_hash=unit_hash,
             status="failed",
@@ -640,7 +639,7 @@ def _store_answer(  # noqa: PLR0913 - one unit's answer with what it was read fr
     store.save_unit_result(
         "windows",
         unit.unit_id,
-        prompt_version=PROMPT_VERSION,
+        prompt_version=PROMPT_KEY,
         content_hash=unit.content_hash,
         request_hash=unit_hash,
         status="cards" if cards else "empty",
@@ -697,12 +696,12 @@ def merged_cards(store: Store, fingerprint: str) -> list[CardCandidate]:
 
 def current_card_groups(store: Store, fingerprint: str) -> list[list[CardCandidate]]:
     order = {u.unit_id: u.order for u in current_units(store, fingerprint)}
-    return candidate_groups(store.load_candidates("windows", PROMPT_VERSION), order)
+    return candidate_groups(store.load_candidates("windows", PROMPT_KEY), order)
 
 
 def current_units(store: Store, fingerprint: str) -> list[ReadUnit]:
     """Units whose stored result matches their content and the current request."""
-    results = store.load_unit_results("windows", PROMPT_VERSION)
+    results = store.load_unit_results("windows", PROMPT_KEY)
     messages = {m.message_id: m for m in store.load_messages()}
     script = chat_script(messages.values())
     return [

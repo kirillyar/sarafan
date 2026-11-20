@@ -182,6 +182,7 @@ def test_a_stalled_embedding_stops_the_run_and_leaves_its_source_pending(store: 
         assert pending.source_id in fake.sources
 
         fake.job_statuses = ["completed"]
+        assert pending.embed_command is not None
         fake.jobs[pending.embed_command].statuses = ["completed"]
         [old_engine] = [
             s.source_id
@@ -202,6 +203,7 @@ def test_a_stalled_embedding_stops_the_run_and_leaves_its_source_pending(store: 
         report = _publisher(client, store, timeout=5).publish(_docs("v3"))
         [stale] = [s for s in store.load_sources() if s.state == "pending"]
         fake.job_statuses = ["completed"]
+        assert stale.embed_command is not None
         fake.jobs[stale.embed_command].statuses = ["completed"]
         report = _publisher(client, store).publish(_docs("v4"))
         assert (report.adopted, report.cleaned) == (0, 1)
@@ -265,6 +267,7 @@ def test_a_pending_source_outside_the_selection_is_left_alone(store: Store) -> N
         _break_second_embedding(fake, client, "stall")
         _publisher(client, store, timeout=5).publish(_docs("v2"))
         [pending] = [s for s in store.load_sources() if s.state == "pending"]
+        assert pending.embed_command is not None
         fake.jobs[pending.embed_command].statuses = ["completed"]
         report = _publisher(client, store).publish(_docs("v2"), Selection(only="tyres"))
         assert (report.adopted, report.cleaned) == (0, 0)
