@@ -70,7 +70,7 @@ RECHECK_SIZE = 8
 RECHECK_CAP = 50
 SAMPLE_FILE_NAME = "dedup_sample.txt"
 # The request hash of a topic whose merges the owner undid with
-# `dedup --reset --topic`: published unmerged, and not stale, until the next
+# `dedup reset --topic`: published unmerged until the next
 # `sarafan dedup` groups it again.
 DEFAULT_SAMPLE_GROUPS = 50
 # Dry run: merges of topics not grouped yet are priced as if this share of
@@ -598,7 +598,7 @@ def apply_dedup(
 
     Topics without a current, complete result keep their cards as they are
     and are listed in `stale`; with no stored result at all nothing is stale.
-    A topic reset by `dedup --reset --topic` keeps its cards and is not
+    A topic reset by `dedup reset --topic` keeps its cards and is not
     stale. A merged card for which `keep_apart` holds (one that would be
     left out of the documents) is dropped and its cards stand alone, so the
     content of the others is not lost with it.

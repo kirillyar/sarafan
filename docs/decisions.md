@@ -164,6 +164,9 @@ run, so that its effect on search can be measured rather than assumed.
 
 ## 2026-11-19. One recording of an eval is not a measurement
 
+These figures describe the earlier 65-fact synthetic fixture. The current
+committed snapshot uses 80 facts and has its own recorded metrics.
+
 Tried: public evals on the synthetic chat (65 planted facts) with one
 recorded run per prompt version; CI replays it and fails on a metric drop.
 Found when the cache had to be recorded again for the same prompt: recall

@@ -954,7 +954,7 @@ def _echo_dedup(run: DedupRun, cost: float) -> None:
     if run.still_failing:
         typer.echo(
             f"warning: {run.still_failing} groups still failing (their merge, or the recheck "
-            "of a joined group); their cards are published as they are; run `sarafan dedup` "
+            "of a joined group); their cards are published as they are. Run `sarafan dedup run` "
             "again to retry them",
             err=True,
         )

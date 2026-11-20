@@ -145,7 +145,7 @@ def _publish_cards(  # noqa: PLR0913 - publication inputs and its notices
         if not partial:
             raise SarafanError(
                 f"{missing}: the cards, topics, model or portion size changed since "
-                "`sarafan dedup`; run `sarafan dedup`, or pass --partial to publish those "
+                "`sarafan dedup run`; run it again, or pass --partial to publish those "
                 "topics unmerged"
             )
         notices.append(f"warning: {missing}; publishing them unmerged (--partial)")

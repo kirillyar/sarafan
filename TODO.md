@@ -1,7 +1,7 @@
 # TODO
 
-The plan of the project and its state. Each task is one batch of commits and
-one review; the commit range of a finished task is given next to it.
+The project plan and its state. Historical entries keep commit references
+where recorded.
 
 How the work is organised: a Claude Code agent team. The lead agrees each
 task with the owner and assigns it; `developer` implements it; `reviewer`
@@ -57,19 +57,18 @@ in 55% of cases, and the owner's review of a 50-episode sample showed piles
 of unrelated questions in one episode. The measured cost of the model is low
 (the whole text of a chat is a few million tokens), so the model now gets
 overlapping windows of consecutive messages and sorts out who answers whom
-itself. Episodes stay in the code as the measured baseline.
+itself. The measured episode baseline remains in `docs/decisions.md`.
 
 ## To do
 
 ### 10. `sarafan topics`
 
-- [x] The model proposes a topic list (short title and a one-line description
-  each) from a sample of episodes. The list is printed and written to a file
+- [x] The model proposes card topics (short title and a one-line description
+  each) from a sample of windows. The list is printed and written to a file
   next to `sarafan.toml`; the command never edits `sarafan.toml`, the owner
   copies what they accept.
-- [x] Sample: 300 episodes by default (option), spread evenly over time;
-  single-message episodes of a few words are left out; texts carry
-  pseudonyms.
+- [x] Sample 60 windows by default, spread over time. Only messages of more
+  than three words appear in the proposal excerpts, with pseudonyms.
 - [x] The sample is processed in portions, then one request merges the
   proposals into a list without duplicates. Target count is an option,
   default 15-25. `other` is never proposed, it always exists implicitly.
@@ -86,8 +85,8 @@ itself. Episodes stay in the code as the measured baseline.
   messages without a topic (and with an unknown one) form one more.
 - [x] A window is 60 consecutive messages of a stream, the next one starts 40
   messages later (overlap 20); both values in `sarafan.toml`. Windows are
-  anchored at fixed positions from the start of the stream, so a newer export
-  changes only the last window of a stream and adds new ones.
+  anchored at fixed positions from the start of the stream. New messages can
+  replace the partial tail window or add context to older windows.
 - [x] Context is the reply thread in both directions. For a window message
   whose reply target lies outside the window, the target is attached
   (following the chain up to two steps). Linked replies to window messages
@@ -97,7 +96,7 @@ itself. Episodes stay in the code as the measured baseline.
   marked as such.
 - [x] A window over the token limit (setting, default 12,000 input tokens) is
   split in half, recursively.
-- [x] Stored per window: stream, first and last message id, message ids,
+- [x] Stored per window: stream, message ids,
   context message ids, content hash (texts, reply links, context) as the LLM
   cache key.
 - [x] `sarafan windows --evaluate` (counts only, stores nothing): share of
@@ -105,18 +104,15 @@ itself. Episodes stay in the code as the measured baseline.
   with the links of a seeded 10% of replies hidden (target must be inside the
   window itself); window count, total tokens to send, overlap factor. On the
   synthetic chat: share of facts whose question and answer share a window.
-- [x] `sarafan topics` samples windows instead of episodes.
-- [x] `sarafan stats` shows window counts; the episodes stage stays available
-  but is no longer required by later stages.
+- [x] `sarafan topics` samples windows.
+- [x] `sarafan stats` shows window counts.
 - [x] Report the `--evaluate` numbers for both real chats next to the episode
   numbers.
 
 ### 11. Card prompt and 1% sample
 
-- [x] The unit the model reads is a setting in `sarafan.toml`:
-  `unit = "windows"` (default) or `"episodes"`. Both are an ordered list of
-  messages with optional context and a content hash. The 1% sample was run
-  with both units on both real chats; the owner chose windows for both.
+- [x] The model reads windows. The historical 1% samples led the owner
+  to choose windows for both real chats.
 - [x] `sarafan cards`: the model gets one window and returns every card it
   finds in it, or an empty list with a short reason. Useful content is a
   question with a substantive answer, or a standalone experience report.
@@ -124,10 +120,10 @@ itself. Episodes stay in the code as the measured baseline.
 - [x] Every card has an anchor: the message with the question (or the first
   message of an experience report). The model emits a card only when its
   anchor is a window message, not a context message.
-- [x] Cards from overlapping windows with the same anchor are merged into
-  one: the card relying on more messages wins, ties go to the earlier
-  window. The choice is deterministic and both candidates stay in the
-  database for review.
+- [x] Cards from overlapping windows that answer the same question are
+  merged. The card relying on more messages wins, then the earlier window.
+  Separate questions at the same anchor retain separate cards and each
+  candidate remains available for review.
 - [x] Hard rules of the prompt: only what is said in the window, no model
   knowledge; disagreements are recorded, not smoothed over; no names or
   pseudonyms in a card ("one participant reported", "two confirmed"); text
@@ -135,7 +131,8 @@ itself. Episodes stay in the code as the measured baseline.
   tokens (one card = one search chunk in open-notebook).
 - [x] Topic is chosen from the config list, or `other` with a suggested new
   topic.
-- [x] Card fields: `card_id` (chat + anchor message id), `kind` (`qa` / `experience`), `question`, `answer`, `conditions`,
+- [x] Card fields include `card_id` (chat, anchor and optional slot),
+  `kind` (`qa` / `experience`), `question`, `answer`, `conditions`,
   `consensus` (`agreed` / `disputed` / `single` + what the dispute is about),
   `confirmations`, `objections`, `date_from`, `date_to`, `message_ids`,
   `source_links`, `topic`.
@@ -145,7 +142,7 @@ itself. Episodes stay in the code as the measured baseline.
   prompt is tuned if they exceed a few percent.
 - [x] Prompt version is a number in code; a new version does not reuse the
   cache of the old one.
-- [x] `sarafan cards --sample 1%`: seeded random 1% of windows; prints
+- [x] `sarafan cards --sample-percent 1%` takes a seeded 1% of windows and prints
   windows, input and output tokens, cost, `skip` share, cards over 400
   tokens and the projected cost of a full run. Writes "window -> cards or
   reason" pairs to a file in `.sarafan/` for the owner; real text,
@@ -162,7 +159,7 @@ itself. Episodes stay in the code as the measured baseline.
   allowed). The eval uses the same function.
 - [x] The kind of a validation failure (language, names, dispute, schema) is
   recorded with the `invalid` call: migration v10, existing rows kept.
-- [x] `cards --sample` also prints wrong-language cards per field, cards per
+- [x] `cards --sample-percent` also prints wrong-language cards per field, cards per
   window, and pairs of cards from one unit whose message sets overlap by
   Jaccard >= 0.5.
 - [x] One window gave the same content as both `experience` and `qa`; volume
@@ -190,10 +187,10 @@ Part A, after card extraction:
   the ground truth: recall (facts that got a card), noise (cards matching no
   fact), consensus match, topic match. A card matches a fact when it relies
   on the fact's messages; no LLM judge for now.
-- [x] Runs in CI in replay mode from the committed cache; CI fails on a cache
-  miss and when metrics drop below the values recorded in the repo.
-- [x] Results table in README. Results are stored per prompt version and a
-  command prints the difference between two versions.
+- [x] CI runs a deterministic replay snapshot from the committed cache and
+  fails on a cache miss or post-processing regression.
+- [x] The README summarizes the results. `eval table` shows recorded
+  metrics and `eval diff` compares recorded prompt versions.
 - [x] Card metrics, stored per prompt version, in `synth/evaluate.py`:
   wrong-language cards (per field); duplicates within a unit (extra cards
   matching an already matched fact, qa/experience pairs counted apart) and
@@ -203,7 +200,10 @@ Part A, after card extraction:
 - [x] Evals run with a smaller window size in their config, so the synthetic
   chat has enough windows for per-window numbers. Facts were spread so
   evenly that no window missed all of them, so the chat also has a quiet
-  off-topic stretch: 2 of its 27 windows have no fact message.
+  off-topic stretch. Two of the committed fixture's 31 windows have no
+  fact message. The fixture has 80 planted facts.
+- [x] A separate synthetic fixture plants two separately answered questions
+  in one message and scores whether both are retained.
 - [x] Generator hard case: an experience report with a follow-up question
   answered by the reporter (expected: exactly one `qa` card).
 - [x] ~~"No card expected" threads per category of the owner's card
@@ -289,15 +289,13 @@ Part B, after publishing:
 ### 14. Full run and README
 
 - [x] Private evals (task 12, part B).
-- [ ] Both real chats in full: dry-run estimate, the owner confirms the
-  projected cost and the budget limit, then the run, publishing, private
-  evals and manual samples.
-- [ ] README: what the project does and why, pipeline diagram; one-command
-  quick start on the synthetic chat (replay mode, documents on disk, no API
-  key, no open-notebook); requirements; public evals table; final numbers of
-  private evals; processing cost (messages, episodes, cards, price per chat
-  and per thousand messages); limitations. Written; the private eval and
-  cost tables hold marked placeholders until the full runs.
+- [x] Full extraction on chat B. It cost $9.04 and took 63 minutes for
+  5,236 windows and 22,857 cards, with 10 failed windows.
+- [ ] Complete the remaining full-chat runs, publishing, private search
+  evals and manual samples with the owner.
+- [x] README covers the idea, synthetic replay quick start, requirements,
+  recorded results and limitations. The per-command reference is in
+  `docs/usage.md`.
 - [x] MIT license file.
 - [ ] Optional, last: a short terminal recording of the demo.
 
@@ -309,17 +307,16 @@ gave 9% and 15% fewer cards and shared 90 of 329 and 476 merged pairs: the
 merge step is strict, but the grouping finds different repeats each time.
 The owner judged the saving not worth the cost.
 
-- [x] `sarafan dedup` merges cards saying the same thing within a topic:
+- [x] `sarafan dedup run` merges cards saying the same thing within a topic:
   the model groups the questions (portions of `[dedup] portion_size`, a
   request per pair of portions, joined groups rechecked), one request per
   group confirms it and writes the merged card. Counts add up, the period
   covers all, every message id is kept, a later contradicting answer makes
-  it `disputed`. Originals stay stored; `dedup --reset [--topic T]` undoes
+  it `disputed`. Originals stay stored. `dedup reset [--topic T]` undoes
   the merges (schema v12, v13).
-- [x] Run controls as in `cards`, `--topic T`, `--sample N` (naming the
-  cards each group left apart), the merge step's verdicts in numbers, and
-  `--compare A,B --topic T`.
-- [x] `publish` ignores dedup results unless `use_dedup = true`; with it,
+- [x] Run controls as in `cards`, `--topic T`, `dedup sample --count N`
+  and `dedup compare --sizes A,B --topic T`.
+- [x] `publish` ignores dedup results unless `[publish].use_dedup` is true. With it,
   merged cards where current, refusal while stale (`--partial`). `stats`
   shows dedup numbers when there are results.
 - [x] Public eval: planted repeats and near misses, recorded three times,
@@ -332,5 +329,4 @@ The owner judged the saving not worth the cost.
 ## Out of scope for v1
 
 Telegram client API, own UI or search or vector store, media content,
-channels, automatic staleness marking, batch mode of the LLM provider (a full
-chat costs about $10 and takes minutes with concurrent requests).
+channels, automatic reprocessing, and batch mode of the LLM provider.

@@ -9,9 +9,8 @@ prefilter → windows → LLM card extraction → document build and publish.
 `sarafan dedup` (merging repeated cards) is experimental and off by default.
 
 The model reads overlapping windows of consecutive messages with their reply
-threads as context (`docs/decisions.md` says why). Cards record opinions, not
-facts: they keep
-dates, source message links, and confirmation/objection counts.
+threads as context (`docs/decisions.md` says why). Cards keep dates, source
+links and confirmation or objection counts for the participants' opinions.
 
 ## Workspace and CLI
 
@@ -20,7 +19,7 @@ dates, source message links, and confirmation/objection counts.
   `--from other/sarafan.toml` copies card topics, notebook, description, Misc
   title, language and LLM settings). State lives in `.sarafan/` in the same
   folder, so chats run in parallel.
-- Every other command takes the same export path and reads `sarafan.toml`.
+- Chat commands take the same export path and read `sarafan.toml`.
 - `sarafan topics` proposes a topic list from a sample of windows; the owner
   edits it into `sarafan.toml`. Topics are per chat.
 
@@ -31,9 +30,9 @@ dates, source message links, and confirmation/objection counts.
 - One source per topic, titled `<chat name> — <topic>`. Topics below a card
   threshold are merged into `<chat name> — Misc`; a topic above the size limit
   is split by year.
-- open-notebook facts are in `docs/open-notebook-api.md`: one card must be
-  one `##` block under 400 tokens; re-publishing deletes and recreates the
-  source.
+- Each card is a `##` block intended to fit under 400 tokens. Re-publishing
+  creates the new source, waits for embeddings, then deletes the old one.
+  See `docs/open-notebook-api.md`.
 
 ## Stack
 
@@ -42,7 +41,7 @@ dates, source message links, and confirmation/objection counts.
 - LLM: thin provider interface with two adapters, official `anthropic` SDK
   (default) and official `openai` SDK (OpenAI and any OpenAI-compatible
   endpoint via `base_url`); provider and model are set in config
-- `httpx` for the open-notebook client
+- `httpx` for open-notebook, `tiktoken` for chunk sizing, `tomlkit` for config
 - pytest + pytest-cov + `respx`, ruff, mypy `--strict`, GitHub Actions
 
 ## Rules
@@ -53,5 +52,5 @@ dates, source message links, and confirmation/objection counts.
 - Commit straight to `master`; history must stay meaningful.
 - Agent team: the lead pushes only approved ranges and restarts `reviewer`
   after every approved task and `developer` before a large one.
-- Before handing work to review: `ruff check`, `ruff format --check`, `mypy`,
-  and `pytest` all pass.
+- Before review, run `ruff check`, `ruff format --check`, `mypy`, `pytest`
+  and `sarafan eval run` through `uv run`.

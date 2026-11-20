@@ -1,5 +1,8 @@
 # Private inputs: real chat exports never leave this machine
 /data/
+result.json
+sarafan.toml
+.sarafan/
 
 # Secrets
 .env
@@ -24,6 +27,8 @@ htmlcov/
 *.sqlite
 *.sqlite-*
 .claude/settings.local.json
+.mcp.json
+.agentsroom/
 
 # Synthetic demo output (python -m sarafan.synth --out demo)
 /demo/
