@@ -87,6 +87,38 @@ def test_upgrade_removes_episode_tables_and_keeps_window_answers() -> None:
         assert [c.card for c in upgraded.load_candidates("windows", 2)] == [_card()]
 
 
+def test_upgrade_drops_unused_columns_without_dropping_live_rows() -> None:
+    with sqlite3.connect(":memory:") as conn:
+        for script in MIGRATIONS[:14]:
+            conn.executescript(script)
+        conn.execute("PRAGMA user_version = 14")
+        conn.execute(
+            "INSERT INTO messages VALUES (?, 10, 1000, 1001, 'user1', 'user_1', NULL, 1,"
+            " NULL, 'Hello', '{\"star\":2}', 'link', NULL, 'none', NULL)",
+            (CHAT_ID,),
+        )
+        conn.execute("INSERT INTO topics VALUES (?, 2, 'Engine', 200)", (CHAT_ID,))
+        conn.execute(
+            "INSERT INTO windows VALUES (?, '10-10', 10, 10, 'all', '[10]', '[]', 2, 'h')",
+            (CHAT_ID,),
+        )
+        conn.commit()
+        migrate(conn)
+        store = Store(conn, CHAT_ID)
+        assert store.load_messages()[0].reactions == {"star": 2}
+        assert store.load_topics()[0].title == "Engine"
+        assert store.load_windows()[0].window_id == "10-10"
+        for table, removed in {
+            "messages": {"edited", "forwarded", "link"},
+            "topics": {"created"},
+            "llm_cache": {"created"},
+            "windows": {"first_id", "last_id"},
+            "unit_results": {"created"},
+            "card_candidates": {"tokens"},
+        }.items():
+            assert removed.isdisjoint(row[1] for row in conn.execute(f"PRAGMA table_info({table})"))
+
+
 def test_reopen_keeps_data(tmp_path: Path) -> None:
     path = tmp_path / "state.sqlite"
     with Store.open(path, CHAT_ID) as s:
@@ -127,20 +159,16 @@ def test_messages_round_trip(store: Store) -> None:
             from_id="user1000000001",
             author="user_1",
             text="Which oil?",
-            link="https://t.me/c/1111111111/1",
         ),
         StoredMessage(
             message_id=2,
             date=_at(11),
-            edited=_at(12),
             from_id="user1000000002",
             author="user_2",
             reply_to_message_id=1,
-            forwarded=True,
             media="photo",
             text="[photo] 5W-30 👍",
             reactions={"👍": 2, "🔥": 1},
-            link="https://t.me/c/1111111111/2",
         ),
     ]
     store.save_messages(reversed(messages))
@@ -247,7 +275,7 @@ def test_upgrade_from_version_1(tmp_path: Path) -> None:
     with Store.open(path, CHAT_ID) as s:
         assert s.conn.execute("PRAGMA user_version").fetchone() == (SCHEMA_VERSION,)
         columns = {r[1] for r in s.conn.execute("PRAGMA table_info(messages)")}
-        assert {"author", "media", "link"} <= columns
+        assert {"author", "media"} <= columns
         assert "from_name" not in columns
 
 
@@ -256,11 +284,7 @@ def test_last_processed_id(store: Store) -> None:
     store.save_skipped([(5, "service")])
     assert store.last_processed_id() == 5
     store.save_messages(
-        [
-            StoredMessage(
-                message_id=3, date=_at(10), from_id="user1", author="user_1", text="x", link="l"
-            )
-        ]
+        [StoredMessage(message_id=3, date=_at(10), from_id="user1", author="user_1", text="x")]
     )
     assert store.last_processed_id() == 5
     store.save_skipped([(2, "service")])
@@ -268,9 +292,7 @@ def test_last_processed_id(store: Store) -> None:
 
 
 def test_transaction_is_all_or_nothing(store: Store) -> None:
-    message = StoredMessage(
-        message_id=1, date=_at(10), from_id="user1", author="user_1", text="x", link="l"
-    )
+    message = StoredMessage(message_id=1, date=_at(10), from_id="user1", author="user_1", text="x")
 
     def write_batch() -> None:
         with store.transaction():
@@ -297,7 +319,7 @@ def test_unit_results_and_candidates(store: Store) -> None:
         request_hash="r1",
         status="cards",
         reason="",
-        cards=[(_card(), 120), (other, 90)],
+        cards=[_card(), other],
     )
     store.save_unit_result(
         "windows",
@@ -314,9 +336,9 @@ def test_unit_results_and_candidates(store: Store) -> None:
     assert store.load_unit_results("windows", 2) == {}
     assert store.load_unit_results("episodes", 1) == {}
     candidates = store.load_candidates("windows", 1)
-    assert [(c.unit_id, c.position, c.card, c.tokens) for c in candidates] == [
-        ("10-20", 0, _card(), 120),
-        ("10-20", 1, other, 90),
+    assert [(c.unit_id, c.position, c.card) for c in candidates] == [
+        ("10-20", 0, _card()),
+        ("10-20", 1, other),
     ]
     # A new result replaces the unit's candidates.
     store.save_unit_result(

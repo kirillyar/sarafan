@@ -47,6 +47,8 @@ as chat A (plain supergroup, 143k messages) and chat B (forum, 231k messages).
   accounting, budget, dry run, replay mode, `sarafan llm-check`.
   `ce0fd1b..6019762`
 
+- [ ] Evaluate whether message reactions can count as confirmations for cards.
+
 ## Change of approach: windows instead of episodes
 
 Episode assembly guesses conversation boundaries with rules. On a busy chat

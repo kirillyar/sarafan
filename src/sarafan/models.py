@@ -31,15 +31,12 @@ class StoredMessage(_Entity):
 
     message_id: int
     date: AwareDatetime
-    edited: AwareDatetime | None = None
     from_id: str
     author: str
     reply_to_message_id: int | None = None
-    forwarded: bool = False
     media: str | None = None
     text: str
     reactions: dict[str, int] = Field(default_factory=dict)
-    link: str
     drop_reason: str | None = None
     topic_status: TopicStatus = "none"
     topic_id: int | None = None
@@ -56,7 +53,6 @@ class Topic(_Entity):
 
     topic_id: int
     title: str
-    created: AwareDatetime
 
 
 class Pseudonym(_Entity):

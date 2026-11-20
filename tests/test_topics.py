@@ -9,7 +9,6 @@ from pydantic import ValidationError
 from typer.testing import CliRunner
 
 from sarafan.cli import app
-from sarafan.errors import SarafanError
 from sarafan.models import Pseudonym, StoredMessage, Topic
 from sarafan.parse import IngestResult
 from sarafan.prefilter import UNSUPPORTED, prefilter_stats, run_prefilter, topic_stats
@@ -74,10 +73,9 @@ def test_topic_resolution(make_export: ExportFactory) -> None:
     }
     with workspace.open_store() as store:
         topics = store.load_topics()
-    created = dt.datetime.fromtimestamp(1709287200, tz=dt.UTC)
     assert topics == [
-        Topic(topic_id=1, title="Engine", created=created),
-        Topic(topic_id=2, title="Tyres", created=created),
+        Topic(topic_id=1, title="Engine"),
+        Topic(topic_id=2, title="Tyres"),
     ]
 
 
@@ -237,7 +235,6 @@ def test_topic_fields_must_agree() -> None:
         "from_id": "user1",
         "author": "user_1",
         "text": "x",
-        "link": "l",
     }
     with pytest.raises(ValidationError):
         StoredMessage.model_validate(base | {"topic_status": "topic"})
@@ -245,12 +242,13 @@ def test_topic_fields_must_agree() -> None:
         StoredMessage.model_validate(base | {"topic_status": "none", "topic_id": 1})
 
 
-def test_topic_without_date_is_reported(make_export: ExportFactory) -> None:
-    broken = topic_created(1, "Engine")
-    del broken["date_unixtime"]
-    workspace = _workspace(make_export, [broken])
-    with pytest.raises(SarafanError, match="topic 1: missing or invalid"):
-        run_prefilter(workspace)
+def test_topic_does_not_need_a_creation_date(make_export: ExportFactory) -> None:
+    topic = topic_created(1, "Engine")
+    del topic["date_unixtime"]
+    workspace = _workspace(make_export, [topic])
+    run_prefilter(workspace)
+    with workspace.open_store() as store:
+        assert store.load_topics() == [Topic(topic_id=1, title="Engine")]
 
 
 def test_broken_chain_before_any_topic_is_no_topic(make_export: ExportFactory) -> None:

@@ -404,7 +404,7 @@ def to_cards(
                 date_from=min(dates),
                 date_to=max(dates),
                 message_ids=relied,
-                source_links=[messages[i].link for i in relied],
+                source_links=[config.chat.message_link(i) for i in relied],
                 topic=topic,
                 suggested_topic=suggested,
             )
@@ -645,7 +645,7 @@ def _store_answer(  # noqa: PLR0913 - one unit's answer with what it was read fr
         request_hash=unit_hash,
         status="cards" if cards else "empty",
         reason=reason,
-        cards=sized,
+        cards=cards,
     )
 
 

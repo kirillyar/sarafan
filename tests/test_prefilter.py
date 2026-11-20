@@ -21,7 +21,7 @@ from tests.conftest import ExportFactory, raw_entities, raw_message, raw_service
 
 
 def _classify(raw: dict[str, Any]) -> str | None:
-    message = parse_message(raw, Pseudonyms(), lambda i: f"https://t.me/c/1/{i}")
+    message = parse_message(raw, Pseudonyms())
     assert message is not None
     return classify(raw, message)
 

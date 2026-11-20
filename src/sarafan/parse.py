@@ -206,9 +206,7 @@ def _timestamp(value: object) -> dt.datetime:
     return dt.datetime.fromtimestamp(int(str(value)), tz=dt.UTC)
 
 
-def parse_message(
-    raw: RawMessage, pseudonyms: Pseudonyms, link: Callable[[int], str]
-) -> StoredMessage | None:
+def parse_message(raw: RawMessage, pseudonyms: Pseudonyms) -> StoredMessage | None:
     """Normalise one export element; service messages and others yield None."""
     if raw.get("type") != "message":
         return None
@@ -229,19 +227,15 @@ def parse_message(
         text = f"{marker} {text}" if text else marker
     # A reply into another chat cannot be resolved inside this export.
     reply_to = None if "reply_to_peer_id" in raw else raw.get("reply_to_message_id")
-    edited = raw.get("edited_unixtime")
     return StoredMessage(
         message_id=message_id,
         date=date,
-        edited=None if edited is None else _timestamp(edited),
         from_id=from_id,
         author=author,
         reply_to_message_id=reply_to,
-        forwarded="forwarded_from" in raw,
         media=kind,
         text=text,
         reactions=_reactions(raw),
-        link=link(message_id),
     )
 
 
@@ -267,11 +261,7 @@ class TopicResolver:
     def add_service(self, raw: RawMessage) -> None:
         if raw.get("action") != "topic_created":
             return
-        try:
-            created = _timestamp(raw["date_unixtime"])
-        except (KeyError, ValueError) as exc:
-            raise SarafanError(f"topic {raw['id']}: missing or invalid {exc}") from exc
-        topic = Topic(topic_id=raw["id"], title=str(raw.get("title", "")), created=created)
+        topic = Topic(topic_id=raw["id"], title=str(raw.get("title", "")))
         self._topic_ids.add(topic.topic_id)
         self._new_topics.append(topic)
 
@@ -353,7 +343,7 @@ def ingest(workspace: Workspace, classify: Classifier) -> IngestResult:
             if raw_id <= last_id:
                 already += 1
                 continue
-            message = parse_message(raw, pseudonyms, workspace.config.chat.message_link)
+            message = parse_message(raw, pseudonyms)
             if message is None:
                 skipped += 1
                 is_service = raw.get("type") == "service"

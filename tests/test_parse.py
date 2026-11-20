@@ -22,12 +22,8 @@ from sarafan.workspace import Workspace, init_workspace, open_workspace
 from tests.conftest import ExportFactory, raw_entities, raw_message, raw_service
 
 
-def _link(message_id: int) -> str:
-    return f"https://t.me/c/1111111111/{message_id}"
-
-
 def _parse(raw: dict[str, Any], pseudonyms: Pseudonyms | None = None) -> Any:
-    return parse_message(raw, pseudonyms or Pseudonyms(), _link)
+    return parse_message(raw, pseudonyms or Pseudonyms())
 
 
 # Text
@@ -192,11 +188,8 @@ def test_message_fields() -> None:
     assert message.message_id == 7
     # date_unixtime is authoritative; the local `date` string is ignored.
     assert message.date == dt.datetime(2024, 3, 1, 10, tzinfo=dt.UTC)
-    assert message.edited == dt.datetime(2024, 3, 1, 11, tzinfo=dt.UTC)
     assert message.reply_to_message_id == 5
-    assert message.forwarded is True
     assert message.reactions == {"👍": 2, "🔥": 1, "[custom_emoji]": 4}
-    assert message.link == "https://t.me/c/1111111111/7"
     assert message.from_id == "user1000000001"
     assert message.media is None
 
@@ -285,9 +278,9 @@ def test_ingest_stores_messages(make_export: ExportFactory) -> None:
         stored = store.load_messages()
         names = {p.key: p.name for p in store.load_pseudonyms()}
         by_reason = store.count_by_reason()
-    assert [(m.message_id, m.author, m.link, m.drop_reason) for m in stored] == [
-        (1, "user_1", "https://t.me/c/1111111111/1", None),
-        (3, "user_2", "https://t.me/c/1111111111/3", "odd"),
+    assert [(m.message_id, m.author, m.drop_reason) for m in stored] == [
+        (1, "user_1", None),
+        (3, "user_2", "odd"),
     ]
     assert by_reason == {None: 1, "odd": 1, "service": 1, "unsupported": 1}
     assert names == {"user1000000001": "Test Driver", "user1000000002": "Other Person"}

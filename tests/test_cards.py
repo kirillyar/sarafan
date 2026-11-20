@@ -64,7 +64,6 @@ def msg(message_id: int, text: str = "hello", reply: int | None = None) -> Store
         author=f"user_{message_id}",
         reply_to_message_id=reply,
         text=text,
-        link=f"https://t.me/c/1111111111/{message_id}",
     )
 
 
@@ -281,7 +280,7 @@ def _candidate(unit_id: str, anchor: int, relied: int, position: int = 0) -> Car
         source_links=["l"] * relied,
         topic="Engine",
     )
-    return CardCandidate(unit_id, position, card, 50)
+    return CardCandidate(unit_id, position, card)
 
 
 def test_merge_prefers_more_messages_then_the_earlier_unit() -> None:

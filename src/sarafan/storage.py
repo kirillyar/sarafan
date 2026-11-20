@@ -378,6 +378,18 @@ MIGRATIONS: tuple[str, ...] = (
     DROP TABLE cards;
     DROP TABLE episodes;
     """,
+    # Version 15: remove unused metadata and values derived from live data.
+    """
+    ALTER TABLE messages DROP COLUMN edited;
+    ALTER TABLE messages DROP COLUMN forwarded;
+    ALTER TABLE messages DROP COLUMN link;
+    ALTER TABLE topics DROP COLUMN created;
+    ALTER TABLE llm_cache DROP COLUMN created;
+    ALTER TABLE windows DROP COLUMN first_id;
+    ALTER TABLE windows DROP COLUMN last_id;
+    ALTER TABLE unit_results DROP COLUMN created;
+    ALTER TABLE card_candidates DROP COLUMN tokens;
+    """,
 )
 
 SCHEMA_VERSION = len(MIGRATIONS)
@@ -399,7 +411,6 @@ class CardCandidate:
     unit_id: str
     position: int
     card: Card
-    tokens: int  # estimated tokens of the card's text
 
 
 # pending: no merge answer yet; merged; kept: the model merged nothing;
@@ -534,15 +545,12 @@ class Store:
                 self.chat_id,
                 m.message_id,
                 _to_unix(m.date),
-                None if m.edited is None else _to_unix(m.edited),
                 m.from_id,
                 m.author,
                 m.reply_to_message_id,
-                int(m.forwarded),
                 m.media,
                 m.text,
                 json.dumps(m.reactions, ensure_ascii=False),
-                m.link,
                 m.drop_reason,
                 m.topic_status,
                 m.topic_id,
@@ -551,17 +559,17 @@ class Store:
         )
         with self.transaction():
             self.conn.executemany(
-                "INSERT OR REPLACE INTO messages (chat_id, message_id, date, edited, from_id,"
-                " author, reply_to_message_id, forwarded, media, text, reactions, link,"
+                "INSERT OR REPLACE INTO messages (chat_id, message_id, date, from_id,"
+                " author, reply_to_message_id, media, text, reactions,"
                 " drop_reason, topic_status, topic_id)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 rows,
             )
 
     def load_messages(self) -> list[StoredMessage]:
         rows = self.conn.execute(
-            "SELECT message_id, date, edited, from_id, author, reply_to_message_id,"
-            " forwarded, media, text, reactions, link, drop_reason, topic_status, topic_id"
+            "SELECT message_id, date, from_id, author, reply_to_message_id,"
+            " media, text, reactions, drop_reason, topic_status, topic_id"
             " FROM messages"
             " WHERE chat_id = ? ORDER BY message_id",
             (self.chat_id,),
@@ -570,18 +578,15 @@ class Store:
             StoredMessage(
                 message_id=r[0],
                 date=_from_unix(r[1]),
-                edited=None if r[2] is None else _from_unix(r[2]),
-                from_id=r[3],
-                author=r[4],
-                reply_to_message_id=r[5],
-                forwarded=bool(r[6]),
-                media=r[7],
-                text=r[8],
-                reactions=_reactions.validate_json(r[9]),
-                link=r[10],
-                drop_reason=r[11],
-                topic_status=r[12],
-                topic_id=r[13],
+                from_id=r[2],
+                author=r[3],
+                reply_to_message_id=r[4],
+                media=r[5],
+                text=r[6],
+                reactions=_reactions.validate_json(r[7]),
+                drop_reason=r[8],
+                topic_status=r[9],
+                topic_id=r[10],
             )
             for r in rows
         ]
@@ -595,16 +600,16 @@ class Store:
         return None if row is None else (row[0], row[1])
 
     def save_topics(self, topics: Iterable[Topic]) -> None:
-        rows = ((self.chat_id, t.topic_id, t.title, _to_unix(t.created)) for t in topics)
+        rows = ((self.chat_id, t.topic_id, t.title) for t in topics)
         with self.transaction():
-            self.conn.executemany("INSERT OR REPLACE INTO topics VALUES (?, ?, ?, ?)", rows)
+            self.conn.executemany("INSERT OR REPLACE INTO topics VALUES (?, ?, ?)", rows)
 
     def load_topics(self) -> list[Topic]:
         rows = self.conn.execute(
-            "SELECT topic_id, title, created FROM topics WHERE chat_id = ? ORDER BY topic_id",
+            "SELECT topic_id, title FROM topics WHERE chat_id = ? ORDER BY topic_id",
             (self.chat_id,),
         )
-        return [Topic(topic_id=r[0], title=r[1], created=_from_unix(r[2])) for r in rows]
+        return [Topic(topic_id=r[0], title=r[1]) for r in rows]
 
     def count_by_topic(self) -> list[tuple[TopicStatus, int | None, int, int]]:
         """(status, topic id, messages, kept messages) per topic, in topic id order."""
@@ -721,7 +726,7 @@ class Store:
     def put(self, key: CacheKey, response: str) -> None:
         with self.transaction():
             self.conn.execute(
-                "INSERT OR REPLACE INTO llm_cache VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "INSERT OR REPLACE INTO llm_cache VALUES (?, ?, ?, ?, ?, ?)",
                 (
                     self.chat_id,
                     key.content_hash,
@@ -729,7 +734,6 @@ class Store:
                     key.model,
                     key.request_hash,
                     response,
-                    int(time.time()),
                 ),
             )
 
@@ -801,8 +805,6 @@ class Store:
             (
                 self.chat_id,
                 w.window_id,
-                w.first_id,
-                w.last_id,
                 w.stream,
                 json.dumps(w.message_ids),
                 json.dumps(w.context_ids),
@@ -813,13 +815,14 @@ class Store:
         )
         with self.transaction():
             self.conn.executemany(
-                "INSERT OR REPLACE INTO windows VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", rows
+                "INSERT OR REPLACE INTO windows VALUES (?, ?, ?, ?, ?, ?, ?)", rows
             )
 
     def load_windows(self) -> list[Window]:
         rows = self.conn.execute(
             "SELECT stream, message_ids, context_ids, tokens, content_hash"
-            " FROM windows WHERE chat_id = ? ORDER BY first_id, last_id",
+            " FROM windows WHERE chat_id = ?"
+            " ORDER BY json_extract(message_ids, '$[0]'), json_extract(message_ids, '$[#-1]')",
             (self.chat_id,),
         )
         return [
@@ -850,9 +853,9 @@ class Store:
         request_hash: str,
         status: str,
         reason: str,
-        cards: Iterable[tuple[Card, int]] = (),
+        cards: Iterable[Card] = (),
     ) -> None:
-        """Replace a unit's result and its card candidates (card, estimated tokens)."""
+        """Replace a unit's result and its card candidates."""
         key = (self.chat_id, unit_kind, unit_id, prompt_version)
         with self.transaction():
             self.conn.execute(
@@ -861,14 +864,14 @@ class Store:
                 key,
             )
             self.conn.execute(
-                "INSERT OR REPLACE INTO unit_results VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (*key, content_hash, request_hash, status, reason, int(time.time())),
+                "INSERT OR REPLACE INTO unit_results VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (*key, content_hash, request_hash, status, reason),
             )
             self.conn.executemany(
-                "INSERT INTO card_candidates VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO card_candidates VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (
-                    (*key, position, card.anchor_id, card.model_dump_json(), tokens)
-                    for position, (card, tokens) in enumerate(cards)
+                    (*key, position, card.anchor_id, card.model_dump_json())
+                    for position, card in enumerate(cards)
                 ),
             )
 
@@ -882,12 +885,12 @@ class Store:
 
     def load_candidates(self, unit_kind: str, prompt_version: int) -> list[CardCandidate]:
         rows = self.conn.execute(
-            "SELECT unit_id, position, card, tokens FROM card_candidates"
+            "SELECT unit_id, position, card FROM card_candidates"
             " WHERE chat_id = ? AND unit_kind = ? AND prompt_version = ?"
             " ORDER BY anchor_id, unit_id, position",
             (self.chat_id, unit_kind, prompt_version),
         )
-        return [CardCandidate(r[0], r[1], Card.model_validate_json(r[2]), r[3]) for r in rows]
+        return [CardCandidate(r[0], r[1], Card.model_validate_json(r[2])) for r in rows]
 
     def delete_unit_results(
         self, unit_kind: str, prompt_version: int, unit_ids: Iterable[str]

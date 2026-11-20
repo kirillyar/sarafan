@@ -43,7 +43,6 @@ def msg(
         author=f"user_{message_id % 7}",
         reply_to_message_id=reply,
         text=text,
-        link="l",
         drop_reason=dropped,
         topic_status=topic[0],
         topic_id=topic[1],

@@ -46,7 +46,6 @@ def _message(message_id: int, text: str = "a question with several words") -> St
         from_id=f"user{message_id}",
         author=f"user_{message_id}",
         text=text,
-        link="l",
     )
 
 

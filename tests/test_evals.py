@@ -152,7 +152,6 @@ def _messages(ids: list[int]) -> dict[int, StoredMessage]:
             from_id="user1",
             author="user_1",
             text="a message in English about engines and oil",
-            link=f"https://t.me/c/1/{i}",
         )
         for i in ids
     }
@@ -174,12 +173,12 @@ def test_card_quality() -> None:
         ReadUnit("20-31", (20, 21, 22, 30, 31), (), "h2"),
         ReadUnit("40-41", (40, 41), (), "h3"),
     ]
-    oil = CardCandidate("1-12", 0, _card(1, [1, 2]), 50)
-    oil_again = CardCandidate("1-12", 1, _card(2, [2, 3], kind="experience"), 50)
-    pads = CardCandidate("1-12", 2, _card(10, [10], kind="experience", answer=RUSSIAN), 50)
-    lamp = CardCandidate("20-31", 0, _card(20, [20, 21, 22], consensus="agreed"), 50)
-    chat = CardCandidate("20-31", 1, _card(30, [30, 31], topic="other"), 50)
-    gone = CardCandidate("99-100", 0, _card(1, [1]), 50)  # a unit that no longer exists
+    oil = CardCandidate("1-12", 0, _card(1, [1, 2]))
+    oil_again = CardCandidate("1-12", 1, _card(2, [2, 3], kind="experience"))
+    pads = CardCandidate("1-12", 2, _card(10, [10], kind="experience", answer=RUSSIAN))
+    lamp = CardCandidate("20-31", 0, _card(20, [20, 21, 22], consensus="agreed"))
+    chat = CardCandidate("20-31", 1, _card(30, [30, 31], topic="other"))
+    gone = CardCandidate("99-100", 0, _card(1, [1]))  # a unit that no longer exists
     quality = card_quality(
         TRUTH,
         units,
@@ -273,7 +272,7 @@ def test_dedup_quality() -> None:
 
 def test_a_card_on_the_question_alone_is_noise() -> None:
     units = [ReadUnit("1-3", (1, 2, 3), (), "h")]
-    asked = CardCandidate("1-3", 0, _card(1, [1]), 50)
+    asked = CardCandidate("1-3", 0, _card(1, [1]))
     quality = card_quality(
         TRUTH, units, [asked], [asked], messages=_messages([1, 2, 3]), topic_titles=TITLES
     )
