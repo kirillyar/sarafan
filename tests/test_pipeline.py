@@ -105,8 +105,6 @@ def test_run_stops_for_topics_and_budget_then_publishes(
     done = runner.invoke(app, [*command, "--budget", "1"])
     assert done.exit_code == 0, done.output
     assert list(out.glob("*.md"))
-    with open_workspace(export).open_store() as store:
-        assert store.load_stage_input("publish") is not None
 
 
 def test_offline_openai_commands_need_no_credentials(

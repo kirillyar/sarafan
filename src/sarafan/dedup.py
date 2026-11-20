@@ -47,7 +47,6 @@ from sarafan.llm.client import BudgetExceeded, LLMClient, Progress
 from sarafan.llm.providers import ProviderError
 from sarafan.llm.types import CacheKey, LLMError, Request, Turn
 from sarafan.models import OTHER_TOPIC, Card
-from sarafan.stages import fingerprint as stage_fingerprint
 from sarafan.storage import DedupGroup, DedupStatus, DedupTopic, Store
 from sarafan.text import (
     TEXT_FIELDS,
@@ -752,7 +751,6 @@ def run_dedup(  # noqa: PLR0913 - one stage run with its options
     stopped.
     """
     fingerprint = request_hash(client, config)
-    upstream = store.load_stage_input("cards")
     eligible, _ = dedup_inputs(cards)
     by_topic = _scope(eligible, topic)
     stored = store.load_dedup()
@@ -788,14 +786,6 @@ def run_dedup(  # noqa: PLR0913 - one stage run with its options
     if sample is None and topic is None and not run.stopped:
         store.delete_dedup([t for t in store.load_dedup() if t not in by_topic])
     _sum_up(run, store.load_dedup(), by_topic, fingerprint, sampled=sample is not None)
-    if (
-        upstream is not None
-        and sample is None
-        and topic is None
-        and not (run.stopped or run.failed_topics or run.failed_groups)
-    ):
-        inputs = stage_fingerprint(upstream, fingerprint, cards_hash(cards))
-        store.save_stage_input("dedup", inputs)
     return run
 
 

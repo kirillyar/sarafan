@@ -115,7 +115,6 @@ from sarafan.review import (
     review_path,
     write_review,
 )
-from sarafan.stages import fingerprint as stage_fingerprint
 from sarafan.stages import require_cards, require_prefilter, require_windows
 from sarafan.storage import Store
 from sarafan.text import FEW_WORDS, TEXT_FIELDS, chat_script
@@ -582,14 +581,6 @@ def publish(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
                     waiter=Waiter(timeout=timeout or config.publish.embed_timeout),
                 )
             report = publisher.publish(built.documents, selection)
-            if report.complete and not report.stopped:
-                inputs = stage_fingerprint(
-                    store.load_stage_input("cards"),
-                    config.publish.model_dump(),
-                    str(to_dir.resolve()) if to_dir is not None else url,
-                    [(doc.key, doc.content_hash) for doc in built.documents],
-                )
-                store.save_stage_input("publish", inputs)
     except KeyboardInterrupt as exc:
         typer.echo(
             "interrupted; published documents are kept, a half-published one is deleted "

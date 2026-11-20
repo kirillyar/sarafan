@@ -49,6 +49,8 @@ results, any experimental dedup results and recorded model costs. Stages
 check their upstream inputs and name the command to rerun when inputs
 have changed. An older database can record these checks by rerunning
 `prefilter`, `windows` and `cards` in order. Unchanged paid answers are reused.
+Stage fingerprints cover those three stages. Experimental dedup checks each
+topic's `cards_hash` and `request_hash`.
 
 ## Topics and cards
 
