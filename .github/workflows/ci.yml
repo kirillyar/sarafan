@@ -34,4 +34,4 @@ jobs:
       - name: Tests
         run: uv run pytest --cov-report=xml
       - name: Public eval (replay)
-        run: uv run sarafan eval run
+        run: uv run sarafan eval run && uv run sarafan eval run --shared-anchor

@@ -347,12 +347,18 @@ duplicates dropped from all current stored candidates.
 
 The default public eval continues replaying the original chat and cache.
 `python -m sarafan.synth --shared-anchor --out demo` adds a question with
-two separately answered parts. The separate recording is pending. Run
-`uv run sarafan eval run --shared-anchor --live --save` to save it in
-`evals/shared-anchor`, then replay it with
-`uv run sarafan eval run --shared-anchor`. The `shared_anchor_recall`
-metric measures the share of shared anchors for which every planted
-question has its own card at that anchor.
+two separately answered parts. Its recording is in `evals/shared-anchor`
+(made with `uv run sarafan eval run --shared-anchor --live --save`) and is
+replayed with `uv run sarafan eval run --shared-anchor`. The
+`shared_anchor_recall` metric measures the share of shared anchors for
+which every planted question has its own card at that anchor.
+
+Result. Synthetic, three runs: `shared_anchor_recall` 1.0 in each, recall
+1.0, noise 0.037. Real chat B, measured on a copy of its state with no model
+call: 78 anchors carry more than one card, so 22,857 cards become 22,949;
+5,119 cross-window duplicates are still dropped; 53 of 105 documents are
+byte-identical to what was published and the other 52 differ only by the 92
+recovered cards. The stored answers were all reused: 0 requests.
 
 ## 2026-11-20. Index participant names by their first word
 

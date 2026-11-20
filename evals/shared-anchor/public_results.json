@@ -1,0 +1,79 @@
+{
+  "2": {
+    "model": "claude-haiku-5-5",
+    "metrics": {
+      "recall": 1.0,
+      "shared_anchor_recall": 1.0,
+      "noise": 0.0326,
+      "consensus_match": 0.8171,
+      "topic_match": 0.8415,
+      "merged_per_fact": 1.0854,
+      "duplicates_in_unit": 0.0081,
+      "kind_pairs": 1.0,
+      "cards_per_unit": 4.0,
+      "empty_share_with_facts": 0.0,
+      "carded_share_without_facts": 0.0,
+      "wrong_language": 0.0
+    },
+    "runs": 3,
+    "mean": {
+      "recall": 1.0,
+      "shared_anchor_recall": 1.0,
+      "noise": 0.0366,
+      "consensus_match": 0.8374,
+      "topic_match": 0.8171,
+      "merged_per_fact": 1.0691,
+      "duplicates_in_unit": 0.0054,
+      "kind_pairs": 0.6667,
+      "cards_per_unit": 3.957,
+      "empty_share_with_facts": 0.0,
+      "carded_share_without_facts": 0.0,
+      "wrong_language": 0.0
+    },
+    "spread": {
+      "recall": 0.0,
+      "shared_anchor_recall": 0.0,
+      "noise": 0.0114,
+      "consensus_match": 0.0609,
+      "topic_match": 0.0366,
+      "merged_per_fact": 0.0244,
+      "duplicates_in_unit": 0.0081,
+      "kind_pairs": 1.0,
+      "cards_per_unit": 0.0968,
+      "empty_share_with_facts": 0.0,
+      "carded_share_without_facts": 0.0,
+      "wrong_language": 0.0
+    },
+    "found_by_case": {
+      "follow_up": [
+        4,
+        4
+      ],
+      "plain": [
+        71,
+        71
+      ],
+      "refuted_later": [
+        3,
+        3
+      ],
+      "second_question": [
+        4,
+        4
+      ]
+    },
+    "noise_by_role": {
+      "confirmation": 1,
+      "offtopic": 2
+    },
+    "wrong_language": {},
+    "counts": {
+      "facts": 82,
+      "found": 82,
+      "cards": 92,
+      "units": 31,
+      "units_without_facts": 2,
+      "candidates": 124
+    }
+  }
+}
