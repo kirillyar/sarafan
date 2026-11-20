@@ -122,9 +122,9 @@ def build_documents(  # noqa: PLR0913 - the cards and what they are built with
     `mentioning` and left out unless `publish_mentions` is set. `authors`
     (message id -> author) names the people of every card when
     `publish_authors` is set."""
-    if config.publish_authors and authors is None:
+    if config.publish.publish_authors and authors is None:
         raise ValueError("publish_authors needs the authors of the messages")
-    people = authors if config.publish_authors else None
+    people = authors if config.publish.publish_authors else None
     count = counter or chunk_counter()
     result = Documents(counter=count.name)
     pattern = participant_pattern(pseudonyms)
@@ -136,22 +136,26 @@ def build_documents(  # noqa: PLR0913 - the cards and what they are built with
             continue
         if mentions_participant(card, pattern):
             result.mentioning.append(card.card_id)
-            if not config.publish_mentions:
+            if not config.publish.publish_mentions:
                 continue
         by_topic.setdefault(card.topic, []).append(card)
     misc: list[Card] = []
     groups: list[tuple[str, list[Card]]] = []
     for topic in sorted(by_topic):
         found = by_topic[topic]
-        if topic == OTHER_TOPIC or topic not in titles or len(found) < config.topic_min_cards:
+        if (
+            topic == OTHER_TOPIC
+            or topic not in titles
+            or len(found) < config.publish.topic_min_cards
+        ):
             misc.extend(found)
         else:
             groups.append((topic, found))
     if misc:
-        groups.append((config.misc_title, misc))
+        groups.append((config.publish.misc_title, misc))
     seen: dict[str, str] = {}
     for topic, found in groups:
-        for key, part in _split_by_year(topic, found, config.topic_max_cards):
+        for key, part in _split_by_year(topic, found, config.publish.topic_max_cards):
             if key.casefold() in seen:
                 raise SarafanError(
                     f"two documents would be titled {key!r} (topics {seen[key.casefold()]!r} "

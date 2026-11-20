@@ -203,7 +203,7 @@ def init(
         Path | None,
         typer.Option(
             "--from",
-            help="Copy topics, notebook, description and Misc title from another sarafan.toml.",
+            help="Copy card topics, notebook, description, Misc title, language and LLM settings.",
         ),
     ] = None,
     username: Annotated[
@@ -388,7 +388,7 @@ def topics(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
                 client,
                 description=config.description,
                 existing=config.topics,
-                misc_title=config.misc_title,
+                misc_title=config.publish.misc_title,
                 language=config.language,
                 sample_size=sample,
                 min_topics=min_topics,
@@ -596,7 +596,7 @@ def publish(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
                 publisher = OpenNotebookPublisher(
                     client,
                     store,
-                    notebook=config.notebook,
+                    notebook=config.publish.notebook,
                     description=config.description,
                     waiter=Waiter(timeout=timeout or config.publish.embed_timeout),
                 )
@@ -612,7 +612,7 @@ def publish(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
         raise _fail(str(exc)) from exc
     for warning in report.warnings:
         typer.echo(f"warning: {warning}", err=True)
-    target = str(to_dir) if to_dir is not None else f"notebook {config.notebook!r} at {url}"
+    target = str(to_dir) if to_dir is not None else f"notebook {config.publish.notebook!r} at {url}"
     _echo_publish_report(report, target, only=only, limit=limit)
 
 
@@ -700,7 +700,7 @@ def _documents(store: Store, workspace: Workspace, *, partial: bool) -> Document
     cards = _deduplicated(store, config, extracted, partial=partial).cards
     pseudonyms = store.load_pseudonyms()
     authors = None
-    if config.publish_authors:
+    if config.publish.publish_authors:
         names = {p.key: p.name for p in pseudonyms}
         authors = {
             m.message_id: Author(m.from_id, names.get(m.from_id)) for m in store.load_messages()
@@ -722,7 +722,7 @@ def _documents(store: Store, workspace: Workspace, *, partial: bool) -> Document
             f"({', '.join(built.mentioning)}); "
             + (
                 "published (publish_mentions = true)"
-                if workspace.config.publish_mentions
+                if workspace.config.publish.publish_mentions
                 else "left out; set publish_mentions = true in sarafan.toml to include them"
             ),
             err=True,
@@ -746,14 +746,16 @@ def _deduplicated(store: Store, config: ChatConfig, cards: list[Card], *, partia
 
     Only with `use_dedup = true` (experimental); otherwise the cards as they are.
     """
-    if not config.use_dedup:
+    if not config.publish.use_dedup:
         if store.load_dedup():
             typer.echo(
                 "note: dedup results are not used (use_dedup = false in sarafan.toml)", err=True
             )
         return Applied(cards=cards, ran=False)
     client = make_client(store, config.llm, stage="publish", provider=offline_provider(config.llm))
-    pattern = None if config.publish_mentions else participant_pattern(store.load_pseudonyms())
+    pattern = (
+        None if config.publish.publish_mentions else participant_pattern(store.load_pseudonyms())
+    )
     applied = apply_dedup(
         cards,
         store.load_dedup(),
@@ -1053,7 +1055,7 @@ def stats(export: ExportPath) -> None:
             typer.echo("hint: no messages stored; run `sarafan prefilter` again", err=True)
         typer.echo("prefilter")
         _echo_prefilter_stats(prefiltered, indent="  ")
-        typer.echo("topics (messages, kept)")
+        typer.echo("forum topics (messages, kept)")
         for count in topic_stats(store):
             typer.echo(f"  {_topic_label(count)}: {count.messages}, {count.kept}")
         stats = episode_stats(store)
@@ -1123,7 +1125,7 @@ def _echo_dedup_totals(store: Store, config: ChatConfig) -> None:
         cards = []
     client = make_client(store, config.llm, stage="stats", provider=offline_provider(config.llm))
     applied = apply_dedup(cards, stored, dedup_request_hash(client, config))
-    used = "used by publish" if config.use_dedup else "not used (use_dedup = false)"
+    used = "used by publish" if config.publish.use_dedup else "not used (use_dedup = false)"
     typer.echo(f"dedup (experimental), {used}")
     typer.echo(
         f"  topics with results: {len(stored)}, missing or out of date: {len(applied.stale)}, "
@@ -1567,7 +1569,9 @@ def private_run(
     try:
         asked = load_questions(questions or workspace.root / QUESTIONS_FILE)
         with OpenNotebookClient(url, password=password) as client:
-            run = run_private_eval(client, workspace.config.notebook, asked, workspace.state_dir)
+            run = run_private_eval(
+                client, workspace.config.publish.notebook, asked, workspace.state_dir
+            )
     except SarafanError as exc:
         raise _fail(str(exc)) from exc
     path = workspace.state_dir / PRIVATE_RESULTS_FILE

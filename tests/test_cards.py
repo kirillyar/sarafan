@@ -93,10 +93,9 @@ def _config(topics: list[Any] | None = None) -> ChatConfig:
             "chat": {
                 "name": "Example Club",
                 "id": 1111111111,
-                "type": "private_supergroup",
                 "link_template": "https://t.me/c/1111111111/{message_id}",
             },
-            "notebook": "Cars",
+            "publish": {"notebook": "Cars"},
             "description": "Example Roadster owners",
             "topics": topics if topics is not None else ["Engine", "Tyres"],
         }

@@ -54,10 +54,9 @@ def _config(portion_size: int = 400, **overrides: object) -> ChatConfig:
         "chat": ChatSection(
             name="Example Club",
             id=CHAT_ID,
-            type="private_supergroup",
             link_template="https://t.me/c/1234/{message_id}",
         ),
-        "notebook": "Cars",
+        "publish": {"notebook": "Cars"},
         "topics": ["Engine", "Tyres"],
         "dedup": {"portion_size": portion_size},
     }
@@ -777,7 +776,9 @@ def test_dedup_command_and_publishing(
 
 def _use_dedup(workspace: Any) -> None:
     path = workspace.export.parent / "sarafan.toml"
-    write_config(path, load_config(path).model_copy(update={"use_dedup": True}))
+    config = load_config(path)
+    publish = config.publish.model_copy(update={"use_dedup": True})
+    write_config(path, config.model_copy(update={"publish": publish}))
 
 
 class TwoTopicProvider(ChatProvider):

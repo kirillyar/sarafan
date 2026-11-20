@@ -1,3 +1,4 @@
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -23,10 +24,9 @@ def _config(**overrides: object) -> ChatConfig:
         "chat": ChatSection(
             name="Example Club",
             id=1234,
-            type="private_supergroup",
             link_template="https://t.me/c/1234/{message_id}",
         ),
-        "notebook": "Cars",
+        "publish": {"notebook": "Cars"},
     }
     data.update(overrides)
     return ChatConfig.model_validate(data)
@@ -66,14 +66,17 @@ def test_message_link() -> None:
 def test_round_trip(tmp_path: Path) -> None:
     config = _config(
         description='Owners of the "Example Roadster"',
-        misc_title="Divers ☕",
+        publish={
+            "notebook": "Cars",
+            "misc_title": "Divers ☕",
+            "topic_min_cards": 3,
+            "topic_max_cards": 50,
+        },
         topics=[
             "Engine oil",
             {"title": "Tyres \\ wheels", "description": "Sizes, pressure, seasons"},
             "Größe und Gewicht",
         ],
-        topic_min_cards=3,
-        topic_max_cards=50,
     )
     path = tmp_path / "sarafan.toml"
     write_config(path, config)
@@ -87,6 +90,32 @@ def test_dump_has_comments_and_defaults() -> None:
     assert "topics = []" in text
     assert "topic_min_cards = 10" in text
     assert "topic_max_cards = 300" in text
+    data = tomllib.loads(text)
+    assert "notebook" not in data
+    assert "type" not in data["chat"]
+    assert data["publish"]["notebook"] == "Cars"
+    assert data["publish"]["topic_max_cards"] == 300
+
+
+def test_legacy_publish_keys_are_read_with_a_notice(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "sarafan.toml"
+    path.write_text(
+        'notebook = "Old"\npublish_authors = true\ntopic_min_cards = 3\n'
+        '[chat]\nname = "Club"\nid = 1\ntype = "private_supergroup"\n'
+        'link_template = "https://t.me/c/1/{message_id}"\n'
+        '[publish]\nnotebook = "New"\nembed_timeout = 45\n',
+        encoding="utf-8",
+    )
+    publish = load_config(path).publish
+    assert publish.notebook == "New"
+    assert publish.publish_authors
+    assert publish.topic_min_cards == 3
+    assert publish.embed_timeout == 45
+    assert (
+        "move notebook, publish_authors, topic_min_cards into [publish]" in capsys.readouterr().err
+    )
 
 
 def test_missing_config(tmp_path: Path) -> None:
@@ -132,7 +161,7 @@ def test_invalid_values(tmp_path: Path, old: str, new: str) -> None:
 
 def test_link_template_must_have_placeholder() -> None:
     with pytest.raises(ValueError, match="link_template"):
-        ChatSection(name="x", id=1, type="private_supergroup", link_template="https://t.me/c/1/")
+        ChatSection(name="x", id=1, link_template="https://t.me/c/1/")
 
 
 def test_bots_round_trip(tmp_path: Path) -> None:
@@ -186,11 +215,11 @@ def test_publish_settings_round_trip(tmp_path: Path) -> None:
     path = tmp_path / "sarafan.toml"
     write_config(path, _config())
     assert "\ndocuments_per_run =" not in path.read_text("utf-8")  # unlimited by default
-    limited = _config(publish={"documents_per_run": 20, "embed_timeout": 300.0})
+    limited = _config(publish={"notebook": "Cars", "documents_per_run": 20, "embed_timeout": 300.0})
     write_config(path, limited)
     assert load_config(path) == limited
     with pytest.raises(ValueError, match="documents_per_run"):
-        _config(publish={"documents_per_run": 0})
+        _config(publish={"notebook": "Cars", "documents_per_run": 0})
 
 
 def test_dedup_settings_round_trip(tmp_path: Path) -> None:
@@ -198,7 +227,7 @@ def test_dedup_settings_round_trip(tmp_path: Path) -> None:
     write_config(path, _config())
     assert "\n[dedup]\n" in path.read_text("utf-8")
     assert "\nuse_dedup = false\n" in path.read_text("utf-8")  # experimental, off
-    smaller = _config(dedup={"portion_size": 100}, use_dedup=True)
+    smaller = _config(dedup={"portion_size": 100}, publish={"notebook": "Cars", "use_dedup": True})
     write_config(path, smaller)
     assert load_config(path) == smaller
 

@@ -1,6 +1,7 @@
 """Per-chat configuration stored in `sarafan.toml` next to the export."""
 
 import re
+import sys
 import tomllib
 from pathlib import Path
 from typing import Annotated, Literal, Self
@@ -59,7 +60,6 @@ class ChatSection(BaseModel):
 
     name: NonEmptyStr
     id: int
-    type: NonEmptyStr
     link_template: Annotated[str, Field(pattern=r"^https://t\.me/.+\{message_id\}$")]
 
     def message_link(self, message_id: int) -> str:
@@ -88,6 +88,13 @@ class PublishSettings(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
+    notebook: NonEmptyStr
+    misc_title: NonEmptyStr = DEFAULT_MISC_TITLE
+    topic_min_cards: int = Field(default=DEFAULT_TOPIC_MIN_CARDS, ge=1)
+    topic_max_cards: int = Field(default=DEFAULT_TOPIC_MAX_CARDS, ge=1)
+    publish_mentions: bool = False
+    publish_authors: bool = False
+    use_dedup: bool = False  # experimental, opt-in
     # Changed documents uploaded per run, to stay under a daily embedding
     # quota; None uploads all of them.
     documents_per_run: int | None = Field(default=None, ge=1)
@@ -133,12 +140,10 @@ class ChatConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     chat: ChatSection
-    notebook: NonEmptyStr
     description: str = ""
     # The chat's language, named in the card and topic prompts (e.g. "Russian"); empty
     # leaves the model to follow the messages.
     language: Annotated[str, StringConstraints(strip_whitespace=True)] = ""
-    misc_title: NonEmptyStr = DEFAULT_MISC_TITLE
     topics: list[TopicSpec] = Field(default_factory=list)
     bots: list[Annotated[str, Field(pattern=r"^(user|channel)\d+$")]] = Field(default_factory=list)
     episode_window_minutes: int = Field(default=DEFAULT_EPISODE_WINDOW_MINUTES, ge=1)
@@ -153,17 +158,8 @@ class ChatConfig(BaseModel):
     window_max_tokens: int = Field(default=DEFAULT_WINDOW_TOKENS, ge=1000)
     # The unit the card model reads.
     unit: Literal["windows", "episodes"] = "windows"
-    topic_min_cards: int = Field(default=DEFAULT_TOPIC_MIN_CARDS, ge=1)
-    topic_max_cards: int = Field(default=DEFAULT_TOPIC_MAX_CARDS, ge=1)
-    # Publish cards whose text mentions a known participant (left out by default).
-    publish_mentions: bool = False
-    # Name the people whose messages a card relies on (local names, at publish time).
-    publish_authors: bool = False
-    # Experimental: publish merged cards from `sarafan dedup` in place of the
-    # cards they were merged from. Off: dedup results are ignored.
-    use_dedup: bool = False
     llm: LLMSettings = Field(default_factory=LLMSettings)
-    publish: PublishSettings = Field(default_factory=PublishSettings)
+    publish: PublishSettings
     dedup: DedupSettings = Field(default_factory=DedupSettings)
 
     @model_validator(mode="after")
@@ -208,6 +204,15 @@ def load_config(path: Path) -> ChatConfig:
         raise SarafanError(f"cannot read {path}: {exc.strerror}") from exc
     except tomllib.TOMLDecodeError as exc:
         raise SarafanError(f"{path} is not valid TOML: {exc}") from exc
+    chat = data.get("chat")
+    if isinstance(chat, dict):
+        chat.pop("type", None)
+    legacy = sorted(data.keys() & PublishSettings.model_fields.keys())
+    publish = data.setdefault("publish", {})
+    if legacy and isinstance(publish, dict):
+        for key in legacy:
+            publish.setdefault(key, data.pop(key))
+        print(f"{path}: move {', '.join(legacy)} into [publish]", file=sys.stderr)
     try:
         return ChatConfig.model_validate(data)
     except ValidationError as exc:
@@ -219,14 +224,10 @@ def dump_config(config: ChatConfig) -> str:
     doc = tomlkit.document()
     doc.add(tomlkit.comment("Sarafan settings for one chat. Edit topics and texts by hand."))
     doc.add(tomlkit.nl())
-    doc.add(tomlkit.comment("Name of the open-notebook notebook; created if missing."))
-    doc.add("notebook", config.notebook)
     doc.add(tomlkit.comment("Short description of the chat subject, used in LLM prompts."))
     doc.add("description", config.description)
     _add_language(doc, config.language)
-    doc.add(tomlkit.comment("Document title suffix for topics too small to stand alone."))
-    doc.add("misc_title", config.misc_title)
-    doc.add(tomlkit.comment("Topic list; `sarafan topics` proposes one. Other always exists."))
+    doc.add(tomlkit.comment("Card topics; `sarafan topics` proposes them. Other always exists."))
     doc.add("topics", topics_array(config.topics))
     doc.add(tomlkit.comment("Sender ids (`user123`) whose messages are bot output and dropped."))
     bots = tomlkit.array()
@@ -253,7 +254,6 @@ def dump_config(config: ChatConfig) -> str:
     doc.add("window_max_tokens", config.window_max_tokens)
     doc.add(tomlkit.comment("What the card model reads: windows (default) or episodes."))
     doc.add("unit", config.unit)
-    _add_document_settings(doc, config)
     doc.add(tomlkit.nl())
 
     doc.add("chat", _chat_table(config.chat))
@@ -271,7 +271,6 @@ def _chat_table(section: ChatSection) -> tomlkit.items.Table:
     chat.add(tomlkit.comment("Taken from the export; the id is checked on every run."))
     chat.add("name", section.name)
     chat.add("id", section.id)
-    chat.add("type", section.type)
     chat.add(tomlkit.comment("Message links: t.me/c/<id>/... opens only for members of the chat;"))
     chat.add(tomlkit.comment("t.me/<username>/... (init --username) opens for everyone in a"))
     chat.add(tomlkit.comment("public chat. Links are rebuilt from this at every publish."))
@@ -281,11 +280,26 @@ def _chat_table(section: ChatSection) -> tomlkit.items.Table:
 
 def _publish_table(publish: PublishSettings) -> tomlkit.items.Table:
     table = tomlkit.table()
+    table.add(tomlkit.comment("Name of the open-notebook notebook; created if missing."))
+    table.add("notebook", publish.notebook)
+    table.add(tomlkit.comment("Document title suffix for card topics too small to stand alone."))
+    table.add("misc_title", publish.misc_title)
+    table.add(tomlkit.comment("Smaller card topics go into Misc; larger ones are split by year."))
+    table.add("topic_min_cards", publish.topic_min_cards)
+    table.add("topic_max_cards", publish.topic_max_cards)
+    table.add(tomlkit.comment("Include cards mentioning known participants."))
+    table.add("publish_mentions", publish.publish_mentions)
+    table.add(tomlkit.comment("Name the people whose messages each card relies on."))
+    table.add("publish_authors", publish.publish_authors)
+    table.add(tomlkit.comment("Experimental: publish merges from `sarafan dedup`."))
+    table.add("use_dedup", publish.use_dedup)
     table.add(tomlkit.comment("Upload at most this many changed documents per run (to stay under"))
     table.add(tomlkit.comment("a daily embedding quota); the next run continues. Unlimited when"))
     table.add(tomlkit.comment("left out, e.g. documents_per_run = 20."))
     if publish.documents_per_run is not None:
         table.add("documents_per_run", publish.documents_per_run)
+    else:
+        table.add(tomlkit.comment("documents_per_run = 20"))
     table.add(tomlkit.comment("Seconds to wait for open-notebook to embed one document."))
     table.add("embed_timeout", publish.embed_timeout)
     return table
@@ -311,27 +325,6 @@ def _add_language(doc: tomlkit.TOMLDocument, language: str) -> None:
         doc.add("language", language)
     else:
         doc.add(tomlkit.comment('language = "Russian"'))
-
-
-def _add_document_settings(doc: tomlkit.TOMLDocument, config: ChatConfig) -> None:
-    doc.add(tomlkit.comment("Documents: a topic with fewer cards than topic_min_cards goes into"))
-    doc.add(
-        tomlkit.comment("the Misc document; one with more than topic_max_cards is split by year.")
-    )
-    doc.add("topic_min_cards", config.topic_min_cards)
-    doc.add("topic_max_cards", config.topic_max_cards)
-    doc.add(tomlkit.comment("Cards mentioning a known participant (a username, or a display name"))
-    doc.add(tomlkit.comment("of two or more words) are left out of documents unless this is true."))
-    doc.add("publish_mentions", config.publish_mentions)
-    doc.add(tomlkit.comment("Add to every card a line naming the people it relies on, linked to"))
-    doc.add(tomlkit.comment("their messages. Off by default: documents may be embedded or stored"))
-    doc.add(tomlkit.comment("by third-party services."))
-    doc.add("publish_authors", config.publish_authors)
-    doc.add(
-        tomlkit.comment("Experimental: publish the merged cards of `sarafan dedup` in place of")
-    )
-    doc.add(tomlkit.comment("the cards they came from. Off: dedup results are ignored."))
-    doc.add("use_dedup", config.use_dedup)
 
 
 def _llm_table(llm: LLMSettings) -> tomlkit.items.Table:

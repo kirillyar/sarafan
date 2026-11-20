@@ -32,7 +32,7 @@ def test_init(make_export: ExportFactory) -> None:
     )
     assert result.exit_code == 0, result.output
     config = load_config(export.parent / "sarafan.toml")
-    assert (config.notebook, config.description) == ("Cars", "Roadster owners")
+    assert (config.publish.notebook, config.description) == ("Cars", "Roadster owners")
     assert config.chat.link_template == "https://t.me/c/1234/{message_id}"
     assert (export.parent / ".sarafan" / "state.sqlite").exists()
 
@@ -54,7 +54,7 @@ def test_init_from_and_username(make_export: ExportFactory) -> None:
     )
     assert result.exit_code == 0, result.output
     config = load_config(second.parent / "sarafan.toml")
-    assert config.notebook == "Cars"
+    assert config.publish.notebook == "Cars"
     assert config.chat.message_link(3) == "https://t.me/example_club/3"
 
 
@@ -129,7 +129,7 @@ def test_prefilter_and_stats(make_export: ExportFactory) -> None:
         "  dropped: 1",
         "    sticker: 1",
         "  would drop (rule not applied), few words without replies (<= 3 words): 0",
-        "topics (messages, kept)",
+        "forum topics (messages, kept)",
         "  no topic: 2, 1",
         "episodes",
         "  episodes: 0, messages in them: 0",
@@ -161,7 +161,7 @@ def test_stats_lists_bot_candidates(make_export: ExportFactory) -> None:
     assert runner.invoke(app, ["prefilter", str(export)]).exit_code == 0
     result = runner.invoke(app, ["stats", str(export)])
     lines = result.output.splitlines()
-    at = lines.index("topics (messages, kept)")
+    at = lines.index("forum topics (messages, kept)")
     assert lines[at - 2 : at] == [
         "  bot candidates (add ids to `bots` in sarafan.toml):",
         "    user1000000077  Example Bot  1 messages",

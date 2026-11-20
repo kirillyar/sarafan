@@ -10,6 +10,8 @@ from sarafan.config import (
     DEFAULT_MISC_TITLE,
     ChatConfig,
     ChatSection,
+    LLMSettings,
+    PublishSettings,
     link_template_for,
     load_config,
     write_config,
@@ -57,8 +59,8 @@ def init_workspace(
 ) -> Workspace:
     """Write `sarafan.toml` next to the export.
 
-    Topics, notebook, description and the Misc title come from `from_config` when given;
-    explicit arguments override them. An existing config is never overwritten.
+    Topics, notebook, description, Misc title, language and LLM settings come from
+    `from_config` when given. Explicit arguments override them.
     """
     config_path = config_path_for(export)
     if config_path.exists():
@@ -68,12 +70,16 @@ def init_workspace(
     link_template = link_template_for(info, username)
     try:
         config = ChatConfig(
-            chat=ChatSection(
-                name=info.name, id=info.id, type=info.type, link_template=link_template
+            chat=ChatSection(name=info.name, id=info.id, link_template=link_template),
+            publish=PublishSettings(
+                notebook=_pick(
+                    notebook, template.publish.notebook if template else None, info.name
+                ),
+                misc_title=template.publish.misc_title if template else DEFAULT_MISC_TITLE,
             ),
-            notebook=_pick(notebook, template.notebook if template else None, info.name),
             description=_pick(description, template.description if template else None, ""),
-            misc_title=template.misc_title if template else DEFAULT_MISC_TITLE,
+            language=template.language if template else "",
+            llm=template.llm if template else LLMSettings(),
             topics=list(template.topics) if template else [],
         )
     except ValidationError as exc:

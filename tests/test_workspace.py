@@ -16,11 +16,10 @@ def test_init_defaults(make_export: ExportFactory) -> None:
     config = load_config(export.parent / "sarafan.toml")
     assert config.chat.name == "Example Club"
     assert config.chat.id == 1234
-    assert config.chat.type == "private_supergroup"
     assert config.chat.link_template == "https://t.me/c/1234/{message_id}"
-    assert config.notebook == "Example Club"
+    assert config.publish.notebook == "Example Club"
     assert config.description == ""
-    assert config.misc_title == "Misc"
+    assert config.publish.misc_title == "Misc"
     assert config.topics == []
 
 
@@ -35,7 +34,7 @@ def test_init_refuses_to_overwrite(make_export: ExportFactory) -> None:
     init_workspace(export, notebook="First")
     with pytest.raises(SarafanError, match="already exists"):
         init_workspace(export, notebook="Second")
-    assert load_config(config_path_for(export)).notebook == "First"
+    assert load_config(config_path_for(export)).publish.notebook == "First"
 
 
 def test_init_from_other_config(make_export: ExportFactory) -> None:
@@ -44,9 +43,11 @@ def test_init_from_other_config(make_export: ExportFactory) -> None:
     first_config = config_path_for(first)
     text = first_config.read_text(encoding="utf-8")
     first_config.write_text(
-        text.replace("topics = []", 'topics = ["Engine", "Tyres"]').replace(
-            'misc_title = "Misc"', 'misc_title = "Other"'
-        ),
+        text.replace("topics = []", 'topics = ["Engine", "Tyres"]')
+        .replace('misc_title = "Misc"', 'misc_title = "Other"')
+        .replace('provider = "anthropic"', 'provider = "openai"')
+        .replace('model = "claude-haiku-5-5"', 'model = "test-model"')
+        .replace('# language = "Russian"', 'language = "English"'),
         encoding="utf-8",
     )
 
@@ -54,10 +55,12 @@ def test_init_from_other_config(make_export: ExportFactory) -> None:
     config = init_workspace(second, from_config=first_config).config
     assert config.chat.name == "Club Two"
     assert config.chat.id == 2
-    assert config.notebook == "Cars"
+    assert config.publish.notebook == "Cars"
     assert config.description == "Example Roadster owners"
+    assert config.language == "English"
+    assert config.llm == load_config(first_config).llm
     assert [t.title for t in config.topics] == ["Engine", "Tyres"]
-    assert config.misc_title == "Other"
+    assert config.publish.misc_title == "Other"
 
 
 def test_explicit_options_override_from(make_export: ExportFactory) -> None:
@@ -67,7 +70,7 @@ def test_explicit_options_override_from(make_export: ExportFactory) -> None:
     config = init_workspace(
         second, from_config=config_path_for(first), notebook="Trucks", description=""
     ).config
-    assert config.notebook == "Trucks"
+    assert config.publish.notebook == "Trucks"
     assert config.description == ""
 
 

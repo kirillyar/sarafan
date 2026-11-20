@@ -25,21 +25,19 @@ from sarafan.tokens import UPPER_BOUND, TokenCounter, chunk_counter
 GENERATED = dt.datetime(2026, 1, 2, 3, 4, 5, tzinfo=dt.UTC)
 
 
-def _config(**overrides: object) -> ChatConfig:
-    data: dict[str, object] = {
-        "chat": ChatSection(
-            name="Example Club",
-            id=1234,
-            type="private_supergroup",
-            link_template="https://t.me/c/1234/{message_id}",
-        ),
-        "notebook": "Cars",
-        "topics": ["Engine", "Tyres", "Electrics"],
-        "topic_min_cards": 2,
-        "topic_max_cards": 4,
-    }
-    data.update(overrides)
-    return ChatConfig.model_validate(data)
+def _config(chat: ChatSection | None = None, **publish: object) -> ChatConfig:
+    return ChatConfig.model_validate(
+        {
+            "chat": chat
+            or ChatSection(
+                name="Example Club",
+                id=1234,
+                link_template="https://t.me/c/1234/{message_id}",
+            ),
+            "topics": ["Engine", "Tyres", "Electrics"],
+            "publish": {"notebook": "Cars", "topic_min_cards": 2, "topic_max_cards": 4} | publish,
+        }
+    )
 
 
 def _card(anchor: int, topic: str = "Engine", **fields: Any) -> Card:

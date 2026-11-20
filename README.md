@@ -253,11 +253,11 @@ uv run sarafan eval private run chat/result.json        # after writing chat/eva
 
 ### `init`
 
-Writes `sarafan.toml`: chat name, id, type and the message link template come
-from the export; notebook, description and topics are for you to edit.
+Writes `sarafan.toml` with the chat name, id and message link template.
+Edit the description, card topics and `[publish]` settings there.
 `--notebook NAME`, `--description TEXT` set those fields (the notebook
-defaults to the chat name); `--from other/sarafan.toml` copies topics,
-notebook, description and Misc title from another chat. Message links are
+defaults to the chat name); `--from other/sarafan.toml` copies card topics,
+notebook, description, Misc title, language and LLM settings. Message links are
 `t.me/c/<id>/<message>` by default, which open only for members of the chat:
 pass `--username NAME` for a public chat if readers who are not members
 should open them too (a public channel needs it).
@@ -382,7 +382,7 @@ uv run sarafan review totals chat/result.json cards
 ### `publish`
 
 Builds one markdown document per topic and uploads each as a text source to
-open-notebook, into the notebook named in `sarafan.toml` (created if
+open-notebook, into the notebook named under `[publish]` in `sarafan.toml` (created if
 missing; several chats may share one).
 
 - A document is titled `<chat name> — <topic>`. Topics with fewer than

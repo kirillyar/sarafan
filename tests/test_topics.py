@@ -146,7 +146,7 @@ def test_topic_stats(make_export: ExportFactory) -> None:
     result = CliRunner().invoke(app, ["stats", str(workspace.export)])
     assert result.exit_code == 0, result.output
     lines = result.output.splitlines()
-    topics_at = lines.index("topics (messages, kept)")
+    topics_at = lines.index("forum topics (messages, kept)")
     assert lines[topics_at + 1 : topics_at + 5] == [
         "  #1 Engine: 4, 3",
         "  #2 Tyres: 1, 1",
