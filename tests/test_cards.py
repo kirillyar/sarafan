@@ -385,11 +385,16 @@ def _workspace(
     export = make_export(folder, messages=messages)
     init_workspace(export)
     path = export.parent / "sarafan.toml"
-    write_config(path, load_config(path).model_copy(update={"topics": [TopicSpec(title="Engine")]}))
+    write_config(
+        path,
+        load_config(path).model_copy(
+            update={"topics": [TopicSpec(title="Engine")], "window_size": 20, "window_step": 10}
+        ),
+    )
     workspace = open_workspace(export)
     run_prefilter(workspace)
     with workspace.open_store() as store:
-        run_windows(store, WindowParams(size=20, step=10))
+        run_windows(store, WindowParams.from_config(workspace.config))
     return workspace
 
 

@@ -720,7 +720,7 @@ def test_dedup_command_and_publishing(
 
     nothing = runner.invoke(app, ["dedup", export])
     assert nothing.exit_code == 1
-    assert "no cards; run `sarafan cards` first" in nothing.output
+    assert "run `sarafan cards` first" in nothing.output
     assert runner.invoke(app, ["cards", export]).exit_code == 0
     plain = runner.invoke(app, ["publish", export, "--to-dir", out])
     assert (plain.exit_code, plain.stderr) == (0, "")

@@ -462,6 +462,15 @@ MIGRATIONS: tuple[str, ...] = (
     CREATE INDEX card_candidates_anchor
         ON card_candidates (chat_id, unit_kind, prompt_version, anchor_id);
     """,
+    # Version 18: stage inputs are independent of the model's request keys.
+    """
+    CREATE TABLE stage_inputs (
+        chat_id INTEGER NOT NULL,
+        stage TEXT NOT NULL,
+        fingerprint TEXT NOT NULL,
+        PRIMARY KEY (chat_id, stage)
+    );
+    """,
 )
 
 SCHEMA_VERSION = len(MIGRATIONS)
@@ -607,6 +616,20 @@ class Store:
 
     def __exit__(self, *exc_info: object) -> None:
         self.close()
+
+    def load_stage_input(self, stage: str) -> str | None:
+        row = self.conn.execute(
+            "SELECT fingerprint FROM stage_inputs WHERE chat_id = ? AND stage = ?",
+            (self.chat_id, stage),
+        ).fetchone()
+        return None if row is None else str(row[0])
+
+    def save_stage_input(self, stage: str, fingerprint: str) -> None:
+        with self.transaction():
+            self.conn.execute(
+                "INSERT OR REPLACE INTO stage_inputs VALUES (?, ?, ?)",
+                (self.chat_id, stage, fingerprint),
+            )
 
     # Messages
 

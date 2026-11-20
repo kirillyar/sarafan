@@ -27,6 +27,7 @@ from sarafan.llm.client import BudgetExceeded, LLMClient, Progress
 from sarafan.llm.providers import ProviderError
 from sarafan.llm.types import LLMError, Request, Turn
 from sarafan.models import OTHER_TOPIC, Card, StoredMessage
+from sarafan.stages import cards_input
 from sarafan.storage import CardCandidate, Store, UnitResult
 from sarafan.tokens import chunk_counter
 from sarafan.units import ReadUnit, load_units
@@ -539,6 +540,7 @@ def extract_cards(  # noqa: PLR0913 - one stage run with its options
     each result is stored as it arrives; `progress` hears (done, to send,
     cost so far) after each one.
     """
+    upstream = store.load_stage_input("windows")
     units = load_units(store)
     selected = units
     if sample is not None:
@@ -598,6 +600,8 @@ def extract_cards(  # noqa: PLR0913 - one stage run with its options
     if sample is None and not run.stopped:
         current = {u.unit_id for u in units}
         store.delete_unit_results("windows", PROMPT_KEY, [i for i in results if i not in current])
+    if upstream is not None:
+        store.save_stage_input("cards", cards_input(upstream, fingerprint))
     return run
 
 

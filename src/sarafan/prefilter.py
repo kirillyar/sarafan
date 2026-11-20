@@ -1,14 +1,16 @@
 """First pipeline stage: store new messages and drop the ones without content.
 
 Short messages are never dropped: a reply like "yes, they fit" can be the
-most valuable part of a discussion, and value is judged per episode later.
+most valuable part of a discussion, and value is judged per window later.
 """
 
 from collections.abc import Iterable
 from dataclasses import dataclass
 
+from sarafan.errors import SarafanError
 from sarafan.models import StoredMessage, TopicStatus
 from sarafan.parse import IngestResult, RawMessage, has_text_structure, ingest
+from sarafan.stages import prefilter_input
 from sarafan.storage import Store
 from sarafan.workspace import Workspace
 
@@ -59,9 +61,13 @@ def run_prefilter(workspace: Workspace) -> IngestResult:
     The bots list is applied to all stored messages on every run, so adding or
     removing an id in sarafan.toml takes effect without re-reading the export.
     """
+    inputs = prefilter_input(workspace)
     result = ingest(workspace, classify)
-    with workspace.open_store() as store:
+    if inputs != prefilter_input(workspace):
+        raise SarafanError("export changed while reading it; run `sarafan prefilter` again")
+    with workspace.open_store() as store, store.transaction():
         store.mark_listed_senders(workspace.config.bots, LISTED_BOT)
+        store.save_stage_input("prefilter", inputs)
     return result
 
 

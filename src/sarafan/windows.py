@@ -28,6 +28,7 @@ from sarafan.config import (
     ChatConfig,
 )
 from sarafan.models import StoredMessage, Window
+from sarafan.stages import windows_input
 from sarafan.storage import Store
 
 MAX_CONTEXT = 30
@@ -187,6 +188,7 @@ class WindowsResult:
 
 def run_windows(store: Store, params: WindowParams) -> WindowsResult:
     """Rebuild windows from stored messages and write only the differences."""
+    upstream = store.load_stage_input("prefilter")
     windows = build_windows(store.load_messages(), params)
     old = {w.window_id: w for w in store.load_windows()}
     new_ids = {w.window_id for w in windows}
@@ -196,6 +198,10 @@ def run_windows(store: Store, params: WindowParams) -> WindowsResult:
     with store.transaction():
         store.delete_windows(removed)
         store.save_windows(changed + added)
+        if upstream is not None:
+            store.save_stage_input(
+                "windows", windows_input(upstream, params.size, params.step, params.max_tokens)
+            )
     return WindowsResult(
         total=len(windows),
         new=len(added),

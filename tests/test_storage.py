@@ -63,6 +63,7 @@ def test_fresh_database_is_migrated(store: Store) -> None:
         "dedup_topics",
         "dedup_groups",
         "dedup_cards",
+        "stage_inputs",
     }
 
 

@@ -122,6 +122,8 @@ from sarafan.review import (
     review_path,
     write_review,
 )
+from sarafan.stages import fingerprint as stage_fingerprint
+from sarafan.stages import require_cards, require_prefilter, require_windows
 from sarafan.storage import Store
 from sarafan.tokens import chunk_counter
 from sarafan.topics import (
@@ -263,13 +265,15 @@ def windows(
     """Cut kept messages into overlapping windows for the card model."""
     workspace = _open(export)
     params = WindowParams.from_config(workspace.config)
-    with workspace.open_store() as store:
-        if not store.load_pseudonyms():
-            raise _fail("no messages stored; run `sarafan prefilter` first")
-        if evaluate_only:
-            _echo_window_evaluation(evaluate_windows(store.load_messages(), params))
-            return
-        result = run_windows(store, params)
+    try:
+        with workspace.open_store() as store:
+            require_prefilter(workspace, store)
+            if evaluate_only:
+                _echo_window_evaluation(evaluate_windows(store.load_messages(), params))
+                return
+            result = run_windows(store, params)
+    except SarafanError as exc:
+        raise _fail(str(exc)) from exc
     typer.echo(
         f"windows: {result.total} (new {result.new}, changed {result.changed}, "
         f"unchanged {result.unchanged}, removed {result.removed})"
@@ -331,6 +335,7 @@ def topics(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
     config = workspace.config
     try:
         with workspace.open_store() as store:
+            require_windows(workspace, store)
             client = make_client(
                 store,
                 config.llm,
@@ -411,6 +416,7 @@ def cards(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
     config = workspace.config
     try:
         with workspace.open_store() as store:
+            require_windows(workspace, store)
             client = make_client(
                 store,
                 config.llm,
@@ -558,6 +564,14 @@ def publish(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
                     waiter=Waiter(timeout=timeout or config.publish.embed_timeout),
                 )
             report = publisher.publish(built.documents, selection)
+            if report.complete and not report.stopped:
+                inputs = stage_fingerprint(
+                    store.load_stage_input("cards"),
+                    config.publish.model_dump(),
+                    str(to_dir.resolve()) if to_dir is not None else url,
+                    [(doc.key, doc.content_hash) for doc in built.documents],
+                )
+                store.save_stage_input("publish", inputs)
     except KeyboardInterrupt as exc:
         typer.echo(
             "interrupted; published documents are kept, a half-published one is deleted "
@@ -637,7 +651,11 @@ def _cards_of(
 def _documents(store: Store, workspace: Workspace, *, partial: bool) -> Documents:
     """The documents of the current cards, with warnings about what is left out."""
     config = workspace.config
-    extracted, units, current, failed = _current_cards(store, config)
+    upstream = require_windows(workspace, store)
+    client = make_client(store, config.llm, stage="publish", provider=offline_provider(config.llm))
+    request = request_hash(client, config)
+    require_cards(store, upstream, request)
+    extracted, units, current, failed = _cards_of(store, config, request)
     if current < units:
         missing = f"{units - current} of {units} windows have no current cards"
         if not partial:
@@ -825,6 +843,7 @@ def dedup(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
                     + " until the next `sarafan dedup`"
                 )
                 return
+            upstream = require_windows(workspace, store)
             client = make_client(
                 store,
                 config.llm,
@@ -834,7 +853,9 @@ def dedup(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
                 replay_file=replay,
             )
             client.on_interrupt = _finishing
-            cards, units, current, _ = _cards_of(store, config, request_hash(client, config))
+            request = request_hash(client, config)
+            require_cards(store, upstream, request)
+            cards, units, current, _ = _cards_of(store, config, request)
             if current < units:
                 typer.echo(
                     f"warning: {units - current} of {units} windows have no current "
@@ -1045,6 +1066,28 @@ def prune(
     except (SarafanError, sqlite3.Error) as exc:
         raise _fail(str(exc)) from exc
     typer.echo("pruned obsolete rows" if apply else "preview only; use --apply to delete")
+
+
+@app.command()
+def run(
+    export: ExportPath,
+    budget: Budget = None,
+    to_dir: Annotated[
+        Path | None, typer.Option(help="Write documents to this folder instead of open-notebook.")
+    ] = None,
+) -> None:
+    """Run prefilter, windows, cards and publish. Pause for card topics or a budget."""
+    workspace = _open(export)
+    prefilter(export)
+    windows(export)
+    if not workspace.config.topics:
+        typer.echo("add card topics to sarafan.toml or run `sarafan topics` for a proposal")
+        return
+    if budget is None:
+        typer.echo("pass --budget to allow card extraction and continue to publish")
+        return
+    cards(export, budget=budget)
+    publish(export, to_dir=to_dir, url=os.environ.get("OPEN_NOTEBOOK_URL") or DEFAULT_URL)
 
 
 def _echo_projection(cost: float, sent: int, units: int) -> None:

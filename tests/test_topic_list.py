@@ -12,7 +12,7 @@ import pytest
 from typer.testing import CliRunner
 
 from sarafan.cli import app
-from sarafan.config import TopicSpec, load_config
+from sarafan.config import TopicSpec, load_config, write_config
 from sarafan.llm.client import LLMClient
 from sarafan.llm.types import Completion, LLMError, Prices, Request, Usage
 from sarafan.models import StoredMessage, Window
@@ -205,11 +205,15 @@ class TopicProvider:
 @pytest.fixture
 def synthetic(tmp_path: Path) -> Workspace:
     export_path, _ = write(42, tmp_path)
-    init_workspace(export_path)
+    initialized = init_workspace(export_path)
+    write_config(
+        export_path.parent / "sarafan.toml",
+        initialized.config.model_copy(update={"window_size": 10, "window_step": 5}),
+    )
     workspace = open_workspace(export_path)
     run_prefilter(workspace)
     with workspace.open_store() as store:
-        run_windows(store, WindowParams(size=10, step=5))  # enough windows to sample
+        run_windows(store, WindowParams.from_config(workspace.config))
     return workspace
 
 

@@ -297,6 +297,19 @@ stores nothing and reports how many replies find their target in the window
 or its context, also with a seeded 10% of reply links hidden, the window
 count, the tokens to send and the overlap factor.
 
+### `run`
+
+`uv run sarafan run data/<chat>/result.json` runs prefilter and windows,
+then pauses if the card topic list is empty or `--budget` was omitted.
+With topics and a budget it extracts cards and publishes. Pass `--to-dir`
+to write local documents. Experimental dedup remains a separate command.
+
+Each stage checks that the previous results came from current inputs.
+After upgrading older state, rerun prefilter, windows and cards in order.
+This records their inputs and reuses any current paid card results.
+Prefilter still ingests new IDs only and ignores edits or deletions of
+already ingested messages.
+
 ### `prune`
 
 `uv run sarafan prune data/<chat>/result.json` previews obsolete extraction

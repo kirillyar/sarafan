@@ -570,13 +570,12 @@ def test_publish_command_errors(
     to_dir = ["--to-dir", str(tmp_path / "d")]
     result = CliRunner().invoke(app, ["publish", str(export), *to_dir])
     assert result.exit_code == 1
-    assert "error: 31 of 31 windows have no current cards" in result.output
-    assert "pass --partial" in result.output
+    assert "cards results are missing or out of date; run `sarafan cards` first" in result.output
     assert not (tmp_path / "d").exists()
     result = CliRunner().invoke(app, ["publish", str(export), *to_dir, "--partial"])
     assert result.exit_code == 1
-    assert "warning: 31 of 31 windows have no current cards; publishing the rest" in (result.output)
-    assert "error: no cards to publish; run `sarafan cards` first" in result.output
+    assert "cards results are missing or out of date; run `sarafan cards` first" in result.output
+    assert not (tmp_path / "d").exists()
 
 
 def test_publish_command_interrupted(
