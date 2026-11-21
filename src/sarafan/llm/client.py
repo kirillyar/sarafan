@@ -81,7 +81,7 @@ class _Resolution[T: BaseModel]:
     """What one request came to, before it is accounted on the caller's thread."""
 
     key: CacheKey
-    calls: list[tuple[Usage, Outcome, str]] = field(default_factory=list)  # with error kind
+    calls: list[tuple[Usage | None, float, Outcome, str]] = field(default_factory=list)
     answer: T | None = None
     error: SarafanError | None = None
 
@@ -283,6 +283,7 @@ class LLMClient:
         self._lock = threading.Lock()
         self._spent = 0.0
         self._reserved = 0.0  # worst case of the calls in flight
+        self._warned_missing_usage = False
 
     def key(self, content_hash: str, prompt_version: str) -> CacheKey:
         return CacheKey(content_hash, prompt_version, self.provider.model)
@@ -364,15 +365,15 @@ class LLMClient:
         enlarged = False
         try:
             for _ in range(MAX_ATTEMPTS):
-                completion = self._complete(attempt_request)
+                completion, cost = self._complete(attempt_request)
                 if completion.refused:
                     # A distinct result, never retried as a validation failure.
-                    resolution.calls.append((completion.usage, "refused", ""))
+                    resolution.calls.append((completion.usage, cost, "refused", ""))
                     raise RefusalError(f"{self.provider.model} declined the request for {key}")
                 if completion.truncated:
                     # The same limit would cut the retry off again: retry the same
                     # request once with twice the limit, then give up on the item.
-                    resolution.calls.append((completion.usage, "truncated", ""))
+                    resolution.calls.append((completion.usage, cost, "truncated", ""))
                     if enlarged:
                         raise TruncatedError(
                             f"answer for {key} cut off at "
@@ -388,7 +389,7 @@ class LLMClient:
                 except ValidationError as exc:
                     error = _short(exc)
                     kind = exc.errors()[0]["type"] if exc.errors() else "invalid"
-                    resolution.calls.append((completion.usage, "invalid", kind))
+                    resolution.calls.append((completion.usage, cost, "invalid", kind))
                     attempt_request = replace(
                         attempt_request,
                         turns=(
@@ -402,7 +403,7 @@ class LLMClient:
                         ),
                     )
                     continue
-                resolution.calls.append((completion.usage, "ok", ""))
+                resolution.calls.append((completion.usage, cost, "ok", ""))
                 resolution.answer = parsed
                 return resolution
             raise LLMError(f"no valid answer for {key} after {MAX_ATTEMPTS} attempts: {error}")
@@ -414,8 +415,8 @@ class LLMClient:
         """Keep a valid paid answer even if writing the accounting log fails."""
         if resolution.answer is not None:
             self.cache.put(resolution.key, resolution.answer.model_dump_json())
-        for usage, outcome, kind in resolution.calls:
-            self._account(resolution.key, usage, outcome, kind)
+        for usage, cost, outcome, kind in resolution.calls:
+            self._account(resolution.key, usage, cost, outcome, kind)
             if outcome == "invalid":
                 self.summary.invalid += 1
                 self.summary.invalid_kinds[kind] += 1
@@ -424,7 +425,7 @@ class LLMClient:
             raise resolution.error
         return resolution.answer
 
-    def _complete(self, request: Request) -> Completion:
+    def _complete(self, request: Request) -> tuple[Completion, float]:
         """One provider call, started only if its worst case fits the budget.
 
         Spent plus the worst case of the calls in flight never exceeds the
@@ -439,15 +440,16 @@ class LLMClient:
                     f"${worst:.4f}; finished answers are kept"
                 )
             self._reserved += worst
-        actual = 0.0
+        cost = 0.0
         try:
             completion = self.provider.complete(request)
-            actual = completion.usage.cost(self.prices)
+            usage = completion.usage
+            cost = worst if usage is None else usage.cost(self.prices)
         finally:
             with self._lock:
                 self._reserved -= worst
-                self._spent += actual
-        return completion
+                self._spent += cost
+        return completion, cost
 
     def worst_cost(self, request: Request) -> float:
         """An upper bound on the cost of one call, without calling anything.
@@ -509,7 +511,22 @@ class LLMClient:
         self.summary.estimated_cost += total
         return total
 
-    def _account(self, key: CacheKey, usage: Usage, outcome: Outcome, kind: str = "") -> None:
+    def _account(
+        self, key: CacheKey, reported_usage: Usage | None, cost: float, outcome: Outcome, kind: str
+    ) -> None:
+        cost_estimated = reported_usage is None
+        if reported_usage is None:
+            with self._lock:
+                warn = not self._warned_missing_usage
+                self._warned_missing_usage = True
+            if warn:
+                logger.warning(
+                    "%s omitted token usage; using the worst-case cost estimate for such calls",
+                    self.provider.model,
+                )
+            usage = Usage()
+        else:
+            usage = reported_usage
         prompt = usage.input + usage.cache_read + usage.cache_write
         if prompt > LONG_PROMPT_TOKENS:
             # Priced higher than configured: our prompts should never get here.
@@ -521,7 +538,6 @@ class LLMClient:
                 prompt,
                 LONG_PROMPT_TOKENS,
             )
-        cost = usage.cost(self.prices)
         self.summary.requests += 1
         self.summary.usage = self.summary.usage + usage
         self.summary.cost += cost
@@ -534,6 +550,7 @@ class LLMClient:
                 outcome=outcome,
                 created=dt.datetime.now(dt.UTC),
                 error_kind=kind,
+                cost_estimated=cost_estimated,
             )
         )
 

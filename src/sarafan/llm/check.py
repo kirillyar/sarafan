@@ -36,7 +36,7 @@ class CheckAnswer(BaseModel):
 @dataclass(frozen=True)
 class CheckCall:
     completion: Completion
-    cost: float
+    cost: float | None
     valid: bool
 
 
@@ -57,5 +57,7 @@ def run_check(settings: LLMSettings, calls: int = 2) -> list[CheckCall]:
             valid = not completion.refused and answer.ok and answer.word == "sarafan"
         except ValidationError:
             valid = False
-        results.append(CheckCall(completion, completion.usage.cost(settings.prices), valid))
+        usage = completion.usage
+        cost = None if usage is None else usage.cost(settings.prices)
+        results.append(CheckCall(completion, cost, valid))
     return results

@@ -79,7 +79,7 @@ class Completion:
     """Raw answer text of one request and what it used."""
 
     text: str
-    usage: Usage
+    usage: Usage | None  # None when the provider omits token counts
     truncated: bool = False  # stopped at the output token limit
     refused: bool = False  # the model declined; the text must not be used
 
@@ -109,6 +109,7 @@ class CallRecord:
     # For an invalid answer: the type of its first validation error, e.g.
     # "json_invalid", "missing" or a check's own type such as "card_language".
     error_kind: str = ""
+    cost_estimated: bool = False
 
 
 class LLMError(SarafanError):

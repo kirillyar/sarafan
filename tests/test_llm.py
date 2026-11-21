@@ -777,10 +777,81 @@ def test_openai_request_and_usage() -> None:
 
 def test_openai_refusal_truncation_and_missing_usage() -> None:
     refused = _openai(refusal="no")[0].complete(_request())
-    assert (refused.refused, refused.text, refused.usage.output) == (True, "", 30)
+    assert refused.refused
+    assert refused.text == ""
+    assert refused.usage is not None
+    assert refused.usage.output == 30
     completion = _openai(finish="length", usage=None)[0].complete(_request())
     assert completion.truncated
-    assert completion.usage == Usage()
+    assert completion.usage is None
+
+
+def test_missing_openai_usage_consumes_the_budget_and_keeps_the_answer() -> None:
+    provider, completions = _openai(usage=None)
+    request = _request()
+    client, _, recorder = _client(provider)
+    worst = client.worst_cost(request)
+    client.budget = worst
+    key = client.key("first", "v1")
+
+    answer = client.ask(request, Answer, key)
+    assert answer == Answer.model_validate_json(VALID)
+    assert client.ask(request, Answer, key) == answer
+    with pytest.raises(BudgetExceeded):
+        client.ask(request, Answer, client.key("second", "v1"))
+
+    assert len(completions.calls) == 1
+    assert client.summary.requests == client.summary.cache_hits == 1
+    assert client.summary.cost == pytest.approx(worst)
+    assert client.summary.usage == Usage()
+    [call] = recorder.calls
+    assert call.cost_estimated
+    assert call.cost == pytest.approx(worst)
+
+
+def test_explicit_zero_openai_usage_is_not_estimated(caplog: pytest.LogCaptureFixture) -> None:
+    zero_usage = SimpleNamespace(prompt_tokens=0, completion_tokens=0, prompt_tokens_details=None)
+    provider, completions = _openai(usage=zero_usage)
+    request = _request()
+    client, _, recorder = _client(provider)
+    client.budget = client.worst_cost(request)
+
+    for name in ("first", "second"):
+        client.ask(request, Answer, client.key(name, "v1"))
+
+    assert len(completions.calls) == 2
+    assert client.summary.cost == 0
+    assert [(call.usage, call.cost, call.cost_estimated) for call in recorder.calls] == [
+        (Usage(), 0, False),
+        (Usage(), 0, False),
+    ]
+    assert "omitted token usage" not in caplog.text
+
+
+def test_missing_usage_is_estimated_for_each_retry_and_refusal(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    provider = FakeProvider(
+        Completion(text="invalid JSON", usage=None),
+        Completion(text="", usage=None, truncated=True),
+        Completion(text="", usage=None, refused=True),
+    )
+    request = _request()
+    client, cache, recorder = _client(provider)
+
+    with pytest.raises(RefusalError):
+        client.ask(request, Answer, client.key("refusal", "v1"))
+
+    first, correction, enlarged = provider.requests
+    assert correction.turns != first.turns
+    assert enlarged.max_output_tokens == 2 * correction.max_output_tokens
+    estimates = [client.worst_cost(attempt) for attempt in (first, correction, enlarged)]
+    assert [call.outcome for call in recorder.calls] == ["invalid", "truncated", "refused"]
+    assert all(call.cost_estimated for call in recorder.calls)
+    assert [call.cost for call in recorder.calls] == pytest.approx(estimates)
+    assert client.summary.cost == pytest.approx(sum(estimates))
+    assert cache.entries == {}
+    assert caplog.text.count("omitted token usage") == 1
 
 
 # Settings and factory
@@ -934,6 +1005,18 @@ def test_llm_check_reports_both_calls(monkeypatch: pytest.MonkeyPatch) -> None:
     assert lines[1].startswith("call 1: valid, tokens in 40, out 12, cache read 0, cache write 650")
     assert lines[2].startswith("call 2: valid, tokens in 40, out 12, cache read 600, cache write 0")
     assert lines[3] == "prompt caching: works"
+
+
+def test_llm_check_reports_unknown_cost_and_cache_status(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    answer = Completion(text='{"ok": true, "word": "sarafan"}', usage=None)
+    result = _run_check(monkeypatch, FakeProvider(answer, answer))
+
+    assert result.exit_code == 0, result.output
+    assert "call 1: valid, token usage and cost unknown" in result.output
+    assert "call 2: valid, token usage and cost unknown" in result.output
+    assert "prompt caching: unknown" in result.output
 
 
 def test_llm_check_flags_problems(monkeypatch: pytest.MonkeyPatch) -> None:

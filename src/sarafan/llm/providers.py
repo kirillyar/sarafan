@@ -177,12 +177,15 @@ class OpenAIProvider:
                 response_format=response_format,
             )
         usage = response.usage
-        prompt = output = cached = 0
+        tokens = None
         if usage is not None:
-            prompt, output = usage.prompt_tokens, usage.completion_tokens
-            if usage.prompt_tokens_details is not None:
-                cached = usage.prompt_tokens_details.cached_tokens or 0
-        tokens = Usage(input=prompt - cached, output=output, cache_read=cached)
+            details = usage.prompt_tokens_details
+            cached = (details.cached_tokens or 0) if details is not None else 0
+            tokens = Usage(
+                input=usage.prompt_tokens - cached,
+                output=usage.completion_tokens,
+                cache_read=cached,
+            )
         choice = response.choices[0]
         if choice.message.refusal:
             return Completion(text="", usage=tokens, refused=True)

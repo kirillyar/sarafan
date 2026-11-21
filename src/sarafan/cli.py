@@ -1140,6 +1140,11 @@ def _echo_llm_totals(store: Store) -> None:
             f"tokens in {u.input}, out {u.output}, cache read {u.cache_read}, "
             f"cache write {u.cache_write}, ${row.cost:.4f}"
         )
+        if row.estimated_requests:
+            typer.echo(
+                f"    requests without reported usage: {row.estimated_requests}"
+                " (cost includes their budget upper bounds)"
+            )
     typer.echo(f"  total cost: ${sum(row.cost for row in totals):.4f}")
     for stage, kinds in store.llm.invalid_kinds().items():
         listed = ", ".join(f"{kind} {count}" for kind, count in kinds.items())
@@ -1187,14 +1192,20 @@ def llm_check(
     for number, result in enumerate(results, start=1):
         u = result.completion.usage
         status = "refused" if result.completion.refused else "valid" if result.valid else "invalid"
+        if u is None or result.cost is None:
+            typer.echo(f"call {number}: {status}, token usage and cost unknown")
+            continue
         typer.echo(
             f"call {number}: {status}, tokens in {u.input}, out {u.output}, "
             f"cache read {u.cache_read}, cache write {u.cache_write}, ${result.cost:.6f}"
         )
-    cached = results[-1].completion.usage.cache_read > 0
-    typer.echo(
-        "prompt caching: works" if cached else "prompt caching: no cache read on the repeated call"
-    )
+    repeated_usage = results[-1].completion.usage
+    if repeated_usage is None:
+        typer.echo("prompt caching: unknown (token usage missing on the repeated call)")
+    elif repeated_usage.cache_read > 0:
+        typer.echo("prompt caching: works")
+    else:
+        typer.echo("prompt caching: no cache read on the repeated call")
     if not all(r.valid for r in results):
         raise typer.Exit(code=1)
 

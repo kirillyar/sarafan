@@ -17,6 +17,7 @@ class LLMTotals:
     failed: int  # answers that failed validation, were cut off or were refused
     usage: Usage
     cost: float
+    estimated_requests: int
 
 
 class LLMState:
@@ -54,7 +55,10 @@ class LLMState:
     def record(self, call: CallRecord) -> None:
         with self._store.transaction():
             self._store.conn.execute(
-                "INSERT INTO llm_calls VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO llm_calls (chat_id, created, stage, content_hash, prompt_version,"
+                " model, request_hash, input_tokens, output_tokens, cache_read_tokens,"
+                " cache_write_tokens, cost, outcome, error_kind, cost_estimated)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     self._store.chat_id,
                     int(call.created.timestamp()),
@@ -70,6 +74,7 @@ class LLMState:
                     call.cost,
                     call.outcome,
                     call.error_kind,
+                    call.cost_estimated,
                 ),
             )
 
@@ -77,7 +82,8 @@ class LLMState:
         """Requests, tokens and cost per stage and model."""
         rows = self._store.conn.execute(
             "SELECT stage, model, count(*), sum(outcome != 'ok'), sum(input_tokens),"
-            " sum(output_tokens), sum(cache_read_tokens), sum(cache_write_tokens), sum(cost)"
+            " sum(output_tokens), sum(cache_read_tokens), sum(cache_write_tokens), sum(cost),"
+            " sum(cost_estimated)"
             " FROM llm_calls WHERE chat_id = ? GROUP BY stage, model ORDER BY stage, model",
             (self._store.chat_id,),
         )
@@ -89,6 +95,7 @@ class LLMState:
                 failed=r[3],
                 usage=Usage(r[4], r[5], r[6], r[7]),
                 cost=r[8],
+                estimated_requests=r[9],
             )
             for r in rows
         ]

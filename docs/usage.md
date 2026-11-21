@@ -76,6 +76,10 @@ a cache file and fails on a miss. Both work without provider keys.
 `--budget USD` limits the current invocation's estimated model spend
 using the configured prices and worst-case cost of requests in flight.
 Each invocation has its own budget. Embedding costs are separate.
+If an OpenAI-compatible provider omits token usage, Sarafan charges that
+attempt's full reserved estimate to the budget. The cost total includes
+the estimate. `stats` shows how many requests used this fallback, and
+its token counts include only usage the provider reported.
 
 Set the provider, model and concurrency under `[llm]`. For an
 OpenAI-compatible endpoint use `provider = "openai"` and `base_url`.

@@ -470,6 +470,12 @@ MIGRATIONS: tuple[str, ...] = (
         PRIMARY KEY (chat_id, stage)
     );
     """,
+    # Version 19: flag calls charged at the budget upper bound when the
+    # provider omitted usage. Earlier costs are preserved as recorded.
+    """
+    ALTER TABLE llm_calls ADD COLUMN cost_estimated INTEGER NOT NULL DEFAULT 0
+        CHECK (cost_estimated IN (0, 1));
+    """,
 )
 
 SCHEMA_VERSION = len(MIGRATIONS)

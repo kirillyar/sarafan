@@ -1,14 +1,16 @@
+import datetime as dt
 import runpy
 import sqlite3
 import sys
+from contextlib import closing
 
 import pytest
 from typer.testing import CliRunner
 
 from sarafan.cli import app
 from sarafan.config import load_config
-from sarafan.llm.types import CacheKey
-from sarafan.storage import Store
+from sarafan.llm.types import CacheKey, CallRecord, Usage
+from sarafan.storage import MIGRATIONS, Store
 from sarafan.tokens import chunk_counter
 from sarafan.workspace import init_workspace
 from tests.conftest import SAMPLE_MESSAGES, ExportFactory
@@ -39,6 +41,40 @@ def test_no_arguments_shows_help() -> None:
     assert "Usage" in result.output
     for command in COMMANDS:
         assert command in result.output
+
+
+def test_stats_include_estimated_cost_alongside_pre_upgrade_calls(
+    make_export: ExportFactory,
+) -> None:
+    export = make_export()
+    workspace = init_workspace(export)
+    workspace.state_dir.mkdir()
+    with closing(sqlite3.connect(workspace.db_path)) as conn:
+        conn.executescript("".join(MIGRATIONS[:18]) + "PRAGMA user_version = 18;")
+        conn.execute(
+            "INSERT INTO llm_calls VALUES"
+            " (?, 0, 'cards', 'old', 'v1', 'model', 'r', 100, 20, 0, 0, 0.01, 'ok', '')",
+            (workspace.config.chat.id,),
+        )
+        conn.commit()
+
+    with workspace.open_store() as store:
+        store.llm.record(
+            CallRecord(
+                stage="cards",
+                key=CacheKey("new", "v1", "model", "r"),
+                usage=Usage(),
+                cost=0.03,
+                outcome="ok",
+                created=dt.datetime.now(dt.UTC),
+                cost_estimated=True,
+            )
+        )
+    result = runner.invoke(app, ["stats", str(export)])
+    assert result.exit_code == 0, result.output
+    assert "2 requests (0 failed), tokens in 100, out 20" in result.output
+    assert "requests without reported usage: 1" in result.output
+    assert "total cost: $0.0400" in result.output
 
 
 def test_prune_previews_and_removes_only_obsolete_state(make_export: ExportFactory) -> None:
