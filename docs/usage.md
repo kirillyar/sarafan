@@ -134,10 +134,12 @@ uploads up to N changed documents, smallest first. Set default per-run
 limits with `[publish].documents_per_run` and wait time with
 `[publish].embed_timeout`. The `--timeout` option overrides that wait.
 
-An upstream stage fingerprint must be current. `--partial` lets you
-publish current cards from an unfinished extraction, or use original
-cards for topics with stale dedup results. This can shrink documents
-or remove sources that become empty.
+An upstream stage fingerprint must be current. If any window failed during
+card extraction, `publish` stops before changing files or notebook sources.
+Rerun `sarafan cards` to retry failed windows. To publish the available
+cards from an unfinished or partly failed extraction, pass `--partial`.
+This also allows original cards for topics with stale dedup results.
+A partial publication can shrink documents or remove sources that become empty.
 
 By default, cards mentioning known participants are held back.
 `[publish].publish_mentions` allows those cards, and

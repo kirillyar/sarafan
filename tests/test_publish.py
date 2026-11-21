@@ -748,17 +748,60 @@ def test_publish_names_the_people_of_each_card(synthetic: Path, tmp_path: Path) 
     assert not missing, (missing[:3], sorted(names)[:10])
 
 
-def test_publish_command_warns_about_failed_units(synthetic: Path, tmp_path: Path) -> None:
+def test_publish_requires_partial_after_window_failure(synthetic: Path, tmp_path: Path) -> None:
     export = _copy_chat(synthetic, tmp_path)
-    with Store.open(export.parent / ".sarafan" / "state.sqlite", 1000000001) as store:
-        store.conn.execute(
-            "UPDATE unit_results SET status = 'failed' WHERE unit_id = "
-            "(SELECT min(unit_id) FROM unit_results)"
+    chat_id = load_config(export.parent / "sarafan.toml").chat.id
+    out = tmp_path / "d"
+    runner = CliRunner()
+    command = ["publish", str(export), "--to-dir", str(out)]
+    full = runner.invoke(app, command)
+    assert full.exit_code == 0, full.output
+    assert "documents: 5 from 88 cards" in full.output
+    previous = {path.name: path.read_bytes() for path in out.iterdir()}
+    manifest_name = MANIFEST_FILE.format(chat_id=chat_id)
+    assert manifest_name in previous
+
+    with Store.open(export.parent / ".sarafan" / "state.sqlite", chat_id) as store:
+        candidates = store.load_candidates("windows", PROMPT_KEY)
+        result = store.load_unit_results("windows", PROMPT_KEY)[candidates[0].unit_id]
+        store.save_unit_result(
+            "windows",
+            result.unit_id,
+            prompt_version=PROMPT_KEY,
+            content_hash=result.content_hash,
+            request_hash=result.request_hash,
+            status="failed",
+            reason="synthetic extraction error",
         )
-        store.conn.commit()
-    result = CliRunner().invoke(app, ["publish", str(export), "--to-dir", str(tmp_path / "d")])
-    assert result.exit_code == 0, result.output
-    assert "warning: 1 windows failed in `sarafan cards`" in result.output
+
+    refused = runner.invoke(app, command)
+    assert refused.exit_code == 1, refused.output
+    assert "error: failed windows in `sarafan cards`: 1" in refused.output
+    assert "run `sarafan cards` again" in refused.output
+    assert "publish --partial" in refused.output
+    assert {path.name: path.read_bytes() for path in out.iterdir()} == previous
+
+    fake = FakeOpenNotebook()
+    with serve(fake):
+        remote = runner.invoke(app, ["publish", str(export), "--url", URL])
+    assert remote.exit_code == 1, remote.output
+    assert "error: failed windows in `sarafan cards`: 1" in remote.output
+    assert fake.calls == []
+
+    partial = runner.invoke(app, [*command, "--partial"])
+    assert partial.exit_code == 0, partial.output
+    assert "warning: failed windows in `sarafan cards`: 1" in partial.output
+    published = sum(path.read_text("utf-8").count("\n## ") for path in out.glob("*.md"))
+    assert 0 < published < 88
+    assert (out / manifest_name).read_bytes() != previous[manifest_name]
+
+    cache = Path(__file__).parents[1] / "evals" / CACHE_FILE
+    retry = runner.invoke(app, ["cards", str(export), "--replay", str(cache)])
+    assert retry.exit_code == 0, retry.output
+    restored = runner.invoke(app, command)
+    assert restored.exit_code == 0, restored.output
+    assert "documents: 5 from 88 cards" in restored.output
+    assert (out / manifest_name).read_bytes() == previous[manifest_name]
 
 
 def test_a_create_cut_off_after_the_server_stored_it_is_found_by_title_and_text(

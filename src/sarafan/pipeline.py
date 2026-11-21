@@ -80,9 +80,15 @@ def publication(store: Store, workspace: Workspace, *, partial: bool) -> Publica
             )
         notices.append(f"warning: {missing}; publishing the rest (--partial)")
     if state.failed:
+        failed = f"failed windows in `sarafan cards`: {state.failed}"
+        if not partial:
+            raise SarafanError(
+                f"{failed}; run `sarafan cards` again, or use `sarafan publish --partial` "
+                "to publish the available cards"
+            )
         notices.append(
-            f"warning: {state.failed} windows failed in `sarafan cards`; "
-            "run it again to include them"
+            f"warning: {failed}; publishing the rest (--partial), run `sarafan cards` again "
+            "to include the failed windows"
         )
     pseudonyms = store.load_pseudonyms()
     words = participant_words(pseudonyms)

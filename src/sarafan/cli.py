@@ -543,8 +543,9 @@ def publish(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
         bool,
         typer.Option(
             "--partial",
-            help="Publish current cards from an unfinished extraction and use original cards "
-            "where dedup is stale. Documents can shrink and empty sources can be deleted.",
+            help="Publish available cards when windows failed or extraction is unfinished. "
+            "Use original cards where dedup is stale. Documents can shrink and sources "
+            "can be deleted.",
         ),
     ] = False,
 ) -> None:
