@@ -5,6 +5,7 @@ import datetime as dt
 import json
 import re
 import shutil
+import sys
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -24,6 +25,7 @@ from sarafan.publish import (
     MANIFEST_FILE,
     FilePublisher,
     OpenNotebookPublisher,
+    Selection,
     Waiter,
     run_notebook_check,
 )
@@ -78,6 +80,178 @@ def test_file_publisher(tmp_path: Path) -> None:
     assert manifest == {"Example Club — Engine.md": "hash of Engine 0W-30"}
 
 
+def test_file_publisher_recovers_after_installing_its_first_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    documents = [_doc("Engine"), _doc("Tyres")]
+    publisher = FilePublisher(tmp_path, CHAT_ID)
+    link = Path.hardlink_to
+
+    def interrupt_after_link(path: Path, target: Path) -> None:
+        link(path, target)
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "hardlink_to", interrupt_after_link)
+        with pytest.raises(KeyboardInterrupt):
+            publisher.publish(documents)
+
+    assert {path.name for path in tmp_path.glob("*.md")} == {"Example Club — Engine.md"}
+    report = FilePublisher(tmp_path, CHAT_ID).publish(documents)
+    assert report.unchanged == [documents[0].title]
+    assert report.created == [documents[1].title]
+    names = {f"{doc.title}.md": doc.content_hash for doc in documents}
+    assert json.loads((tmp_path / MANIFEST).read_text("utf-8")) == names
+    expected = {*names, MANIFEST}
+    if sys.platform == "win32":
+        expected.add(".sarafan-publish.lock")
+    assert {path.name for path in tmp_path.iterdir()} == expected
+
+
+@pytest.mark.parametrize("before", [True, False])
+def test_file_publisher_recovers_replacement_and_uses_current_selection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, before: bool
+) -> None:
+    publisher = FilePublisher(tmp_path, CHAT_ID)
+    engine = tmp_path / "Example Club — Engine.md"
+    old_engine = _doc("Engine")
+    changed_engine = _doc("Engine", "changed")
+    old_tyres, new_tyres = _doc("Tyres"), _doc("Tyres", "new")
+    publisher.publish([old_engine, old_tyres])
+    replace = Path.replace
+
+    def interrupt_replacement(path: Path, target: Path) -> Path:
+        if target != engine:
+            return replace(path, target)
+        if not before:
+            replace(path, target)
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "replace", interrupt_replacement)
+        with pytest.raises(KeyboardInterrupt):
+            publisher.publish([changed_engine, old_tyres])
+
+    installed = old_engine if before else changed_engine
+    assert engine.read_text("utf-8") == installed.content
+    report = publisher.publish([old_engine, new_tyres], Selection(only="tyres"))
+    assert report.replaced == [new_tyres.title]
+    assert report.outside_changed == (0 if before else 1)
+    assert engine.read_text("utf-8") == installed.content
+    assert json.loads(publisher.manifest_path.read_text("utf-8"))[engine.name] == (
+        installed.content_hash
+    )
+    publisher.publish([old_engine, new_tyres])
+    assert engine.read_text("utf-8") == old_engine.content
+
+
+@pytest.mark.parametrize("before", [True, False])
+def test_file_publisher_recovers_interrupted_manifest_replacement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, before: bool
+) -> None:
+    publisher = FilePublisher(tmp_path, CHAT_ID)
+    old, new = _doc("Engine"), _doc("Engine", "new")
+    publisher.publish([old])
+    replace = Path.replace
+
+    def interrupt_manifest(path: Path, target: Path) -> Path:
+        if target != publisher.manifest_path:
+            return replace(path, target)
+        if not before:
+            replace(path, target)
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "replace", interrupt_manifest)
+        with pytest.raises(KeyboardInterrupt):
+            publisher.publish([new])
+
+    name = f"{new.title}.md"
+    assert json.loads(publisher.manifest_path.read_text("utf-8")) == {
+        name: old.content_hash if before else new.content_hash
+    }
+    assert publisher.publish([new]).unchanged == [new.title]
+    assert (tmp_path / name).read_text("utf-8") == new.content
+    assert json.loads(publisher.manifest_path.read_text("utf-8")) == {name: new.content_hash}
+    assert list(tmp_path.glob("*.work")) == []
+
+
+def test_file_publisher_releases_name_removed_before_interruption(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    publisher = FilePublisher(tmp_path, CHAT_ID)
+    old, new = _doc("Old"), _doc("New")
+    publisher.publish([old])
+    old_path = tmp_path / f"{old.title}.md"
+    replace = Path.replace
+
+    def interrupt_removal(path: Path, target: Path) -> Path:
+        result = replace(path, target)
+        if path == old_path:
+            raise KeyboardInterrupt
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "replace", interrupt_removal)
+        with pytest.raises(KeyboardInterrupt):
+            publisher.publish([new])
+
+    assert not old_path.exists()
+    old_path.write_text("owner's notes", "utf-8")
+    publisher.publish([new])
+    assert old_path.read_text("utf-8") == "owner's notes"
+    assert json.loads(publisher.manifest_path.read_text("utf-8")) == {
+        f"{new.title}.md": new.content_hash
+    }
+
+
+def test_file_publisher_discards_a_create_interrupted_before_recording_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    publisher = FilePublisher(tmp_path, CHAT_ID)
+    replace = Path.replace
+
+    def interrupt_journal(path: Path, target: Path) -> Path:
+        if target.name == "pending.json":
+            raise KeyboardInterrupt
+        return replace(path, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "replace", interrupt_journal)
+        with pytest.raises(KeyboardInterrupt):
+            publisher.publish([_doc("Engine")])
+
+    assert list(tmp_path.glob("*.md")) == []
+    new = _doc("Tyres")
+    assert publisher.publish([new]).created == [new.title]
+    assert list(tmp_path.glob("*.work")) == []
+    assert {p.name for p in tmp_path.glob("*.md")} == {f"{new.title}.md"}
+
+
+def test_file_publisher_wont_adopt_a_foreign_file_after_preparing_a_create(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    publisher = FilePublisher(tmp_path, CHAT_ID)
+    document = _doc("Engine")
+
+    def interrupt_link(path: Path, target: Path) -> None:
+        path.write_text(
+            document.content, "utf-8"
+        )  # even identical bytes do not establish ownership
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "hardlink_to", interrupt_link)
+        with pytest.raises(KeyboardInterrupt):
+            publisher.publish([document])
+
+    with pytest.raises(SarafanError, match="files sarafan did not write"):
+        publisher.publish([document])
+    assert not publisher.manifest_path.exists()
+    assert (tmp_path / f"{document.title}.md").read_text("utf-8") == document.content
+    assert list(tmp_path.glob("*.work")) == []
+
+
 def test_file_publisher_ignores_paths_in_a_tampered_manifest(tmp_path: Path) -> None:
     out = tmp_path / "docs"
     out.mkdir()
@@ -111,6 +285,52 @@ def test_chats_share_a_folder_without_touching_each_others_files(tmp_path: Path)
     ]
 
 
+def test_file_publisher_respects_another_chats_manifest_when_its_file_is_missing(
+    tmp_path: Path,
+) -> None:
+    document = _doc("Engine")
+    owner = FilePublisher(tmp_path, CHAT_ID)
+    owner.publish([document])
+    path = tmp_path / f"{document.title}.md"
+    path.unlink()
+    with pytest.raises(SarafanError, match="files sarafan did not write"):
+        FilePublisher(tmp_path, CHAT_ID + 1).publish([document])
+    assert not path.exists()
+    assert owner.publish([document]).replaced == [document.title]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows symlinks require privileges")
+def test_file_publisher_refuses_a_symlink_in_place_of_an_owned_file(tmp_path: Path) -> None:
+    publisher = FilePublisher(tmp_path, CHAT_ID)
+    old, new = _doc("Engine"), _doc("Engine", "new")
+    publisher.publish([old])
+    path = tmp_path / f"{old.title}.md"
+    path.unlink()
+    target = tmp_path / "owner.txt"
+    path.symlink_to(target)
+    with pytest.raises(SarafanError, match="is not a regular file"):
+        publisher.publish([new])
+    assert path.is_symlink()
+    assert not target.exists()
+
+
+def test_file_publisher_reports_unavailable_hard_links(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    publisher = FilePublisher(tmp_path, CHAT_ID)
+    document = _doc("Engine")
+
+    def unsupported(path: Path, target: Path) -> None:
+        raise OSError("operation not supported")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "hardlink_to", unsupported)
+        with pytest.raises(SarafanError, match="Local publication requires hard links"):
+            publisher.publish([document])
+    assert list(tmp_path.glob("*.md")) == []
+    assert publisher.publish([document]).created == [document.title]
+
+
 def test_file_publisher_never_overwrites_a_file_it_did_not_write(tmp_path: Path) -> None:
     out = tmp_path / "docs"
     out.mkdir()
@@ -120,6 +340,7 @@ def test_file_publisher_never_overwrites_a_file_it_did_not_write(tmp_path: Path)
         FilePublisher(out, CHAT_ID).publish([_doc("Tyres"), _doc("Engine")])
     assert mine.read_text("utf-8") == "the owner's notes"
     assert not (out / "Example Club — Tyres.md").exists()
+    assert list(out.glob("*.work")) == []
 
 
 def test_file_publisher_errors(tmp_path: Path) -> None:

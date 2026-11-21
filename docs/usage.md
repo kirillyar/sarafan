@@ -124,7 +124,11 @@ uv run sarafan publish "$sarafan_export" --only Engine --limit 3
 embedding timeout and visibility options. Small card topics go into Misc
 and large topics are split by year. Change `[labels]` to localize headings
 and status words inside cards. Local output uses a per-chat manifest to
-track files.
+track files. If local publication is interrupted, rerun `publish`. Sarafan
+reconciles the last file operation with the manifest before applying the
+current documents and selection. Choose an output filesystem that supports
+hard links so Sarafan can install new files atomically without overwriting
+existing paths.
 
 In open-notebook, a replacement source is created and verified embedded
 before the old source is deleted. Sarafan deletes only its own recorded
