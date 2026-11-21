@@ -47,9 +47,8 @@ Today media is a marker in the text and media without text is dropped.
 
 ### More publishing targets
 
-- Google NotebookLM (Gemini notebooks): check whether there is a public API
-  for adding sources; if not, the file publisher's output can be uploaded by
-  hand.
+- Gemini NotebookLM through its API: a publisher next to open-notebook,
+  with the same rules (one source per topic, only own sources deleted).
 - Other targets behind the same publisher interface.
 
 ### Other
