@@ -43,25 +43,62 @@ uv run sarafan stats demo/result.json
 Open `demo/documents/` to read five topic documents with 88 cards.
 Experimental dedup is off in the demo's publication settings.
 
-For your own export, start with
-`uv run sarafan init 'data/<chat>/result.json'`, then use
-`uv run sarafan run 'data/<chat>/result.json'`. It runs the local stages,
-then pauses for a card-topic list or a model budget. The
-[command reference](docs/usage.md) covers setup, budgets, publishing and review.
+### Your Telegram export to Markdown
+
+Export a group as JSON from Telegram Desktop into its own folder.
+
+```sh
+sarafan_export='data/<chat>/result.json'
+uv run sarafan init "$sarafan_export"
+uv run sarafan run "$sarafan_export"
+```
+
+`init` writes `sarafan.toml` beside the export. The first `run` filters
+messages and builds windows locally, then pauses for topics or a budget.
+Edit `topics` in `sarafan.toml` to choose the card labels.
+
+Live extraction sends message windows, reply context and configured chat
+description and topics to the model provider. Topic suggestions send
+sampled excerpts and can include forum section titles. Prefilter
+pseudonymizes authors and Telegram-tagged mentions (except bot handles)
+and masks tagged bank card numbers. Plain-text names, phone numbers and
+email addresses can still reach the provider. A separate publication
+filter holds back cards matching known participant names or usernames by
+default.
+
+Export `ANTHROPIC_API_KEY` in your shell for the default provider, or
+`OPENAI_API_KEY` for OpenAI and compatible endpoints.
+
+For topic suggestions, run `uv run sarafan topics "$sarafan_export" --sample 60 --budget 1`
+and edit the proposal into `sarafan.toml`. With topics set, extract the
+cards and write Markdown to `./documents`.
+
+```sh
+uv run sarafan run "$sarafan_export" --budget 1 --to-dir ./documents
+```
+
+`--budget 1` caps estimated model spend at $1 per invocation. If
+extraction stops at the cap, rerun the command with a fresh budget.
+Completed work is saved and unchanged answers are reused. See the
+[command reference](docs/usage.md) for details.
 
 ## Requirements
 
-- For live extraction, set `ANTHROPIC_API_KEY` (the default provider) or
-  `OPENAI_API_KEY`. OpenAI-compatible endpoints can set `[llm].base_url`.
-  See [the example environment file](.env.example).
+- OpenAI-compatible endpoints can set `[llm].base_url`. See
+  [the example environment file](.env.example).
 - For search, run open-notebook with a default embedding model. Its ask
   feature also needs a chat model. Local Markdown publication uses
   `--to-dir` and works without open-notebook.
 
 ## Results
 
-The committed synthetic replay recovers all 80 planted facts across 31
-windows. Experimental dedup takes the replay from 88 to 74 cards and
+The committed synthetic replay matches 80 of 80 planted facts across 31
+windows by checking which cards cite the planted answer or experience
+messages. The match counts source citations only and leaves the wording
+and accuracy of the card text unscored. The first matching card for
+each fact has the expected consensus label 86.25% of the time
+(`consensus_match`) and the expected topic 83.75% of the time
+(`topic_match`). Experimental dedup takes the replay from 88 to 74 cards and
 joins 10 of 11 planted repeat pairs. CI replays a fixed snapshot to detect
 post-processing regressions. Prompt quality and model variance are
 measured with separate live recordings.
@@ -70,8 +107,10 @@ one committed card prompt version.
 
 On one owner-run chat of about 231,000 messages, 5,236 windows produced
 22,857 cards after overlap merging. Ten windows failed. The run took
-63 minutes and cost $9.04. On one real topic with 1,956 cards, experimental
-dedup reduced the count by 9–15%, depending on portion size. See the
+63 minutes and cost $9.04. Recomputing overlap merges from the saved
+answers produced 22,949 cards with zero new model requests. On one real
+topic with 1,956 cards, experimental dedup reduced the count by 9–15%,
+depending on portion size. See the
 [decision journal](docs/decisions.md) for the measurements and tradeoffs.
 
 ## How it was built
@@ -95,8 +134,6 @@ uses synthetic chat text in tests and examples.
   dedup is opt-in. Review its results before publishing them.
 - Language checks distinguish scripts. Quality on a real chat takes
   local review or private evaluation.
-- Known participant names are masked or held back by default. Names
-  absent from the export can still appear in cards.
 - A changed document is uploaded and embedded as a whole.
 
 [MIT license](LICENSE).
