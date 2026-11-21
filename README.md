@@ -79,7 +79,8 @@ dedup reduced the count by 9–15%, depending on portion size. See the
 A human owner worked with a [Claude Code](https://claude.com/claude-code)
 agent team. A lead scoped each task, a developer implemented it in small
 commits, and a reviewer checked the batch with fresh context. The
-[project plan](TODO.md), [decision journal](docs/decisions.md) and
+[history](HISTORY.md), [plan](NEXT.md),
+[decision journal](docs/decisions.md) and
 [agent definitions](.claude/agents/) record the process. The repository
 uses synthetic chat text in tests and examples.
 

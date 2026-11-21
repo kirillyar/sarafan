@@ -22,8 +22,8 @@ Run your checks in your own `git worktree` with `COVERAGE_FILE` set to a
 path of your own: the developer works in the main tree at the same time.
 
 You start without history. `origin/master` is what has been approved and
-pushed; task text is in `TODO.md`, reasons for past turns in
-`docs/decisions.md`.
+pushed; task text is in `NEXT.md` (done tasks in `HISTORY.md`), reasons
+for past turns in `docs/decisions.md`.
 
 The lead and the user stay out of the review loop. Escalate to the lead only
 for a scope or design decision the task does not cover, or a disagreement

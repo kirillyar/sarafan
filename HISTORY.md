@@ -1,7 +1,7 @@
-# TODO
+# History
 
-The project plan and its state. Historical entries keep commit references
-where recorded.
+What has been built, task by task, with commit references where recorded.
+What comes next is in [`NEXT.md`](NEXT.md).
 
 How the work is organised: a Claude Code agent team. The lead agrees each
 task with the owner and assigns it; `developer` implements it; `reviewer`
@@ -47,8 +47,6 @@ as chat A (plain supergroup, 143k messages) and chat B (forum, 231k messages).
   accounting, budget, dry run, replay mode, `sarafan llm-check`.
   `ce0fd1b..6019762`
 
-- [ ] Evaluate whether message reactions can count as confirmations for cards.
-
 ## Change of approach: windows instead of episodes
 
 Episode assembly guesses conversation boundaries with rules. On a busy chat
@@ -59,7 +57,7 @@ of unrelated questions in one episode. The measured cost of the model is low
 overlapping windows of consecutive messages and sorts out who answers whom
 itself. The measured episode baseline remains in `docs/decisions.md`.
 
-## To do
+## After the change
 
 ### 10. `sarafan topics`
 
@@ -230,7 +228,6 @@ Part B, after publishing:
   and reused while the results are unchanged. Only final numbers go to
   README. (`sarafan eval private run` / `totals`; a mark is kept per
   question, expected answer and result text.)
-- [ ] The owner writes the questions for both real chats.
 
 ### 13. open-notebook client, documents, publishing
 
@@ -291,13 +288,12 @@ Part B, after publishing:
 - [x] Private evals (task 12, part B).
 - [x] Full extraction on chat B. It cost $9.04 and took 63 minutes for
   5,236 windows and 22,857 cards, with 10 failed windows.
-- [ ] Complete the remaining full-chat runs, publishing, private search
-  evals and manual samples with the owner.
+- [x] Chat B published: 105 sources in open-notebook, within one day of the
+  embedding provider's free quota.
 - [x] README covers the idea, synthetic replay quick start, requirements,
   recorded results and limitations. The per-command reference is in
   `docs/usage.md`.
 - [x] MIT license file.
-- [ ] Optional, last: a short terminal recording of the demo.
 
 ### 15. Card deduplication (experimental)
 
@@ -321,12 +317,15 @@ The owner judged the saving not worth the cost.
   shows dedup numbers when there are results.
 - [x] Public eval: planted repeats and near misses, recorded three times,
   replayed in CI (`evals/dedup_results.json`).
-- Open idea: candidates from embeddings (nearest neighbours within a
-  topic, judged by the existing merge step) instead of model grouping:
-  deterministic, about $0.02 of embeddings for 23,000 cards, but it needs
-  an embedding endpoint.
 
-## Out of scope for v1
+### 16. Audit and clean-up
 
-Telegram client API, own UI or search or vector store, media content,
-channels, automatic reprocessing, and batch mode of the LLM provider.
+An independent audit of the code, data schema, tests, architecture and
+documentation turned into six tasks, all done:
+
+- [x] Keep every card when one message asks several questions.
+- [x] Detect stale upstream state between stages (stage fingerprints).
+- [x] Clean up schema, config and leftovers (episodes removed).
+- [x] Untangle pipeline composition, storage and CLI.
+- [x] Close the test gaps the audit found.
+- [x] Finish README, plan and repository hygiene for going public.

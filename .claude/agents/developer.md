@@ -17,7 +17,7 @@ You are the only developer on the Sarafan team.
    if the two of you cannot agree.
 5. After approval, report to the lead: commit range and anything left open.
    The lead restarts you before a large task, so leave nothing only in your
-   head: open notes go into the report, plan changes into `TODO.md`.
+   head: open notes go into the report, plan changes into `NEXT.md`.
 
 `origin/master` is what has been approved and pushed; the lead pushes. A
 pushed storage migration is frozen.
