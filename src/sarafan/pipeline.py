@@ -3,7 +3,7 @@
 import datetime as dt
 from dataclasses import dataclass
 
-from sarafan.cards import PROMPT_KEY, candidate_groups, current_units, request_hash
+from sarafan.cards import PROMPT_KEY, candidate_groups, matching_units, request_hash
 from sarafan.config import ChatConfig
 from sarafan.dedup import Applied, apply_dedup, dedup_inputs, topic_cards
 from sarafan.dedup import request_hash as dedup_request_hash
@@ -19,7 +19,7 @@ from sarafan.errors import SarafanError
 from sarafan.llm.factory import make_client
 from sarafan.models import Card
 from sarafan.stages import require_cards, require_windows
-from sarafan.storage import CardCandidate, Store
+from sarafan.storage import CardCandidate, Store, UnitResult
 from sarafan.units import ReadUnit, load_units
 from sarafan.workspace import Workspace
 
@@ -38,12 +38,27 @@ class CardState:
 
 
 def read_cards(store: Store, request: str) -> CardState:
-    units = load_units(store)
-    current = current_units(store, request, units=units)
-    results = store.load_unit_results("windows", PROMPT_KEY)
+    return select_current_cards(
+        store,
+        request,
+        load_units(store),
+        store.load_unit_results("windows", PROMPT_KEY),
+        store.load_candidates("windows", PROMPT_KEY),
+    )
+
+
+def select_current_cards(
+    store: Store,
+    request: str,
+    units: list[ReadUnit],
+    results: dict[str, UnitResult],
+    stored_candidates: list[CardCandidate],
+) -> CardState:
+    """Select and merge candidates from windows that still match the extraction request."""
+    current = matching_units(store, request, units, results)
     failed = sum(results[unit.unit_id].status == "failed" for unit in current)
     order = {unit.unit_id: unit.order for unit in current}
-    candidates = [c for c in store.load_candidates("windows", PROMPT_KEY) if c.unit_id in order]
+    candidates = [c for c in stored_candidates if c.unit_id in order]
     merged = [group[0] for group in candidate_groups(candidates, order)]
     return CardState(units, len(current), failed, candidates, merged)
 

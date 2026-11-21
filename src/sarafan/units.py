@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 
 from sarafan.errors import SarafanError
+from sarafan.models import Window
 from sarafan.storage import Store
 
 
@@ -20,10 +21,15 @@ class ReadUnit:
 
 
 def load_units(store: Store) -> list[ReadUnit]:
-    units = [
-        ReadUnit(w.window_id, tuple(w.message_ids), tuple(w.context_ids), w.content_hash)
-        for w in store.load_windows()
-    ]
+    units = units_from_windows(store.load_windows())
     if not units:
         raise SarafanError("no windows stored; run `sarafan windows` first")
+    return units
+
+
+def units_from_windows(windows: list[Window]) -> list[ReadUnit]:
+    units = [
+        ReadUnit(w.window_id, tuple(w.message_ids), tuple(w.context_ids), w.content_hash)
+        for w in windows
+    ]
     return sorted(units, key=lambda u: u.order)

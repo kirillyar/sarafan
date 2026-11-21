@@ -646,11 +646,21 @@ def current_units(
 ) -> list[ReadUnit]:
     """Units whose stored result matches their content and the current request."""
     results = store.load_unit_results("windows", PROMPT_KEY)
+    return matching_units(
+        store, fingerprint, load_units(store) if units is None else units, results
+    )
+
+
+def matching_units(
+    store: Store, fingerprint: str, units: list[ReadUnit], results: dict[str, UnitResult]
+) -> list[ReadUnit]:
+    if not units or not results:
+        return []
     messages = {m.message_id: m for m in store.load_messages()}
     script = chat_script(messages.values())
     return [
         u
-        for u in (load_units(store) if units is None else units)
+        for u in units
         if _up_to_date(
             results.get(u.unit_id),
             u,

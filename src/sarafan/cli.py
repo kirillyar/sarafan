@@ -9,7 +9,6 @@ import os
 import sqlite3
 import tempfile
 import time
-from collections import Counter
 from pathlib import Path
 from typing import Annotated
 
@@ -21,7 +20,6 @@ from sarafan.cards import PROMPT_KEY as CARDS_PROMPT_KEY
 from sarafan.cards import PROMPT_VERSION as CARDS_PROMPT_VERSION
 from sarafan.cards import SAMPLE_FILE_NAME as CARDS_SAMPLE_FILE
 from sarafan.cards import (
-    card_tokens,
     current_card_groups,
     extract_cards,
     request_hash,
@@ -34,7 +32,6 @@ from sarafan.dedup import (
     Applied,
     DedupRun,
     Verdicts,
-    apply_dedup,
     batches,
     compare_portions,
     dedup_inputs,
@@ -45,12 +42,7 @@ from sarafan.dedup import (
 )
 from sarafan.dedup import PROMPT_VERSION as DEDUP_PROMPT_VERSION
 from sarafan.dedup import SAMPLE_FILE_NAME as DEDUP_SAMPLE_FILE
-from sarafan.dedup import request_hash as dedup_request_hash
 from sarafan.dedup import write_sample as write_dedup_sample
-from sarafan.documents import (
-    mentions_participant,
-    participant_words,
-)
 from sarafan.errors import SarafanError
 from sarafan.evals import (
     CACHE_FILE,
@@ -76,13 +68,12 @@ from sarafan.llm.factory import make_client
 from sarafan.llm.providers import ProviderError
 from sarafan.models import Card
 from sarafan.opennotebook import DEFAULT_URL, OpenNotebookClient
-from sarafan.pipeline import Publication, offline_card_request, publication, read_cards
+from sarafan.pipeline import Publication, publication, read_cards
 from sarafan.prefilter import (
     PrefilterStats,
     TopicCount,
     prefilter_stats,
     run_prefilter,
-    topic_stats,
 )
 from sarafan.private_eval import (
     MARKS_FILE,
@@ -116,6 +107,7 @@ from sarafan.review import (
     write_review,
 )
 from sarafan.stages import require_cards, require_prefilter, require_windows
+from sarafan.stats import CardStats, DedupStats, OverlapCounts, Stats, collect_stats, overlap_counts
 from sarafan.storage import Store
 from sarafan.text import FEW_WORDS, TEXT_FIELDS, chat_script
 from sarafan.tokens import CARD_TOKEN_LIMIT, chunk_counter
@@ -129,7 +121,6 @@ from sarafan.topics import (
     propose_topics,
     write_proposal,
 )
-from sarafan.units import load_units
 from sarafan.windows import WindowEvaluation, WindowParams, evaluate_windows, run_windows
 from sarafan.workspace import Workspace, config_path_for, init_workspace, open_workspace
 
@@ -457,7 +448,9 @@ def cards(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
     typer.echo(f"windows: {run.selected} of {run.units} selected, {run.reused} unchanged")
     if run.estimated_cost is not None:
         typer.echo(f"estimated cost: ${run.estimated_cost:.4f} (nothing sent)")
-        _echo_overlap_counts([group[0].card for group in groups], sum(map(len, groups)))
+        _echo_overlap_counts(
+            overlap_counts([group[0].card for group in groups], sum(map(len, groups)))
+        )
         if share is not None:
             _echo_projection(run.estimated_cost, run.selected - run.reused, run.units)
         return
@@ -489,7 +482,7 @@ def cards(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
         kinds = ", ".join(f"{k} {n}" for k, n in summary.invalid_kinds.most_common())
         typer.echo(f"invalid answers (asked again): {kinds}")
     typer.echo(f"cards after merging overlaps: {len(groups)}")
-    _echo_overlap_counts([group[0].card for group in groups], sum(map(len, groups)))
+    _echo_overlap_counts(overlap_counts([group[0].card for group in groups], sum(map(len, groups))))
     if share is not None:
         _echo_projection(summary.cost, run.extracted, run.units)
         path = workspace.state_dir / CARDS_SAMPLE_FILE
@@ -980,20 +973,23 @@ def stats(export: ExportPath) -> None:
     """Show counts for each pipeline stage."""
     workspace = _open(export)
     with workspace.open_store() as store:
-        prefiltered = prefilter_stats(store, workspace.config.bots)
-        if prefiltered.total == 0 and store.load_pseudonyms():
-            # Messages were stored before, so a schema upgrade cleared them.
-            typer.echo("hint: no messages stored; run `sarafan prefilter` again", err=True)
-        typer.echo("prefilter")
-        _echo_prefilter_stats(prefiltered, indent="  ")
-        typer.echo("forum topics (messages, kept)")
-        for count in topic_stats(store):
-            typer.echo(f"  {_topic_label(count)}: {count.messages}, {count.kept}")
-        _echo_window_totals(store)
-        _echo_card_totals(store)
-        _echo_mentions(store, workspace.config)
-        _echo_dedup_totals(store, workspace.config)
-        _echo_llm_totals(store)
+        report = collect_stats(store, workspace.config)
+    if report.needs_reingest:
+        typer.echo("hint: no messages stored; run `sarafan prefilter` again", err=True)
+    typer.echo("prefilter")
+    _echo_prefilter_stats(report.prefilter, indent="  ")
+    typer.echo("forum topics (messages, kept)")
+    for topic in report.topics:
+        typer.echo(f"  {_topic_label(topic)}: {topic.messages}, {topic.kept}")
+    typer.echo("windows")
+    typer.echo(
+        f"  windows: {report.windows} in {report.streams} streams, "
+        f"input tokens: {report.window_tokens}"
+    )
+    _echo_card_totals(report.cards)
+    if report.dedup is not None:
+        _echo_dedup_totals(report.dedup, report.cards.current_cards, workspace.config)
+    _echo_llm_totals(report)
 
 
 @app.command()
@@ -1052,88 +1048,50 @@ def _echo_projection(cost: float, sent: int, units: int) -> None:
         typer.echo("projected full run: unknown, every selected unit was already done")
 
 
-def _echo_card_totals(store: Store) -> None:
-    results = store.load_unit_results("windows", CARDS_PROMPT_KEY)
-    statuses = Counter(r.status for r in results.values())
-    candidates = store.load_candidates("windows", CARDS_PROMPT_KEY)
-    over = sum(card_tokens(c.card) > CARD_TOKEN_LIMIT for c in candidates)
+def _echo_card_totals(cards: CardStats) -> None:
+    statuses = cards.stored_statuses
     typer.echo(f"cards (from windows, prompt v{CARDS_PROMPT_VERSION})")
     typer.echo(
-        f"  windows done: {len(results)}, with cards: {statuses['cards']}, "
+        f"  windows done: {statuses.total()}, with cards: {statuses['cards']}, "
         f"without: {statuses['empty']}, failed: {statuses['failed']}"
     )
     typer.echo(
-        f"  candidates: {len(candidates)}, over {CARD_TOKEN_LIMIT} tokens: {over} "
-        f"(counted {chunk_counter().name})"
+        f"  candidates: {cards.stored_candidates}, over {CARD_TOKEN_LIMIT} tokens: "
+        f"{cards.over_token_limit} (counted {chunk_counter().name})"
     )
-    try:
-        current = {u.unit_id: u.content_hash for u in load_units(store)}
-    except SarafanError:  # no units built
-        current = {}
-    stale = sum(current.get(r.unit_id) != r.content_hash for r in results.values())
-    typer.echo(f"  out of date by content: {stale}")
-
-
-def _echo_overlap_counts(cards: list[Card], candidates: int, *, indent: str = "") -> None:
-    anchors = Counter(card.anchor_id for card in cards)
+    typer.echo(f"  out of date by content: {cards.stale_by_content}")
     typer.echo(
-        f"{indent}anchors with multiple cards: {sum(n > 1 for n in anchors.values())}, "
-        f"cross-window duplicates dropped: {candidates - len(cards)}"
+        f"  current cards: {cards.current_cards}, mentioning a participant: {len(cards.mentioning)}"
+    )
+    _echo_overlap_counts(cards.overlaps, indent="  ")
+    if cards.mentioning:
+        typer.echo(f"    {_limited_ids(cards.mentioning)}")
+
+
+def _echo_overlap_counts(counts: OverlapCounts, *, indent: str = "") -> None:
+    typer.echo(
+        f"{indent}anchors with multiple cards: {counts.multiple_anchors}, "
+        f"cross-window duplicates dropped: {counts.duplicates_dropped}"
     )
 
 
-def _echo_mentions(store: Store, config: ChatConfig) -> None:
-    try:
-        state = read_cards(store, offline_card_request(store, config))
-        cards, candidates = state.cards, len(state.candidates)
-    except SarafanError:  # no units built
-        cards = []
-        candidates = 0
-    pattern = participant_words(store.load_pseudonyms())
-    mentioning = [card.card_id for card in cards if mentions_participant(card, pattern)]
-    typer.echo(f"  current cards: {len(cards)}, mentioning a participant: {len(mentioning)}")
-    _echo_overlap_counts(cards, candidates, indent="  ")
-    if mentioning:
-        typer.echo(f"    {_limited_ids(mentioning)}")
-
-
-def _echo_dedup_totals(store: Store, config: ChatConfig) -> None:
-    """Only when `sarafan dedup` (experimental) left results."""
-    stored = store.load_dedup()
-    if not stored:
-        return
-    try:
-        cards = read_cards(store, offline_card_request(store, config)).cards
-    except SarafanError:  # no units built
-        cards = []
-    client = make_client(store, config.llm, stage="stats", mode="replay")
-    applied = apply_dedup(cards, stored, dedup_request_hash(client, config))
+def _echo_dedup_totals(dedup: DedupStats, current_cards: int, config: ChatConfig) -> None:
     used = "used by publish" if config.publish.use_dedup else "not used (use_dedup = false)"
     typer.echo(f"dedup (experimental), {used}")
     typer.echo(
-        f"  topics with results: {len(stored)}, missing or out of date: {len(applied.stale)}, "
-        f"undone: {len(applied.reset)}, groups failing: {applied.failed}"
+        f"  topics with results: {dedup.topics}, missing or out of date: {dedup.stale}, "
+        f"undone: {dedup.reset}, groups failing: {dedup.failed}"
     )
     typer.echo(
-        f"  merged cards: {applied.merged} in place of {applied.replaced}; "
-        f"cards {len(cards)} -> {len(applied.cards)}"
+        f"  merged cards: {dedup.merged} in place of {dedup.replaced}; "
+        f"cards {current_cards} -> {dedup.cards_after}"
     )
 
 
-def _echo_window_totals(store: Store) -> None:
-    stored = store.load_windows()
-    streams = {w.stream for w in stored}
-    typer.echo("windows")
-    typer.echo(
-        f"  windows: {len(stored)} in {len(streams)} streams, "
-        f"input tokens: {sum(w.tokens for w in stored)}"
-    )
-
-
-def _echo_llm_totals(store: Store) -> None:
-    totals = store.llm.llm_totals()
+def _echo_llm_totals(report: Stats) -> None:
+    totals = report.llm
     typer.echo("llm")
-    typer.echo(f"  cached answers: {store.llm.cached_answers()}")
+    typer.echo(f"  cached answers: {report.cached_answers}")
     for row in totals:
         u = row.usage
         typer.echo(
@@ -1147,7 +1105,7 @@ def _echo_llm_totals(store: Store) -> None:
                 " (cost includes their budget upper bounds)"
             )
     typer.echo(f"  total cost: ${sum(row.cost for row in totals):.4f}")
-    for stage, kinds in store.llm.invalid_kinds().items():
+    for stage, kinds in report.invalid_kinds.items():
         listed = ", ".join(f"{kind} {count}" for kind, count in kinds.items())
         typer.echo(f"  invalid answers ({stage}): {listed}")
 

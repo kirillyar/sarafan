@@ -7,6 +7,7 @@ import re
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 from pydantic import ValidationError
@@ -781,6 +782,27 @@ def test_dedup_command_and_publishing(
     assert "publish uses the original cards until" in everything.output
     plain = runner.invoke(app, ["publish", export, "--to-dir", out])
     assert "`sarafan dedup` has not run" in plain.stderr
+
+
+def test_stats_share_current_cards_with_dedup(
+    make_export: ExportFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("sarafan.llm.factory.make_provider", lambda settings: ChatProvider())
+    monkeypatch.setattr("sarafan.llm.factory.offline_provider", lambda settings: ChatProvider())
+    workspace = _workspace(make_export, TAGGED_CHAT)
+    export = str(workspace.export)
+    runner = CliRunner()
+    for command in (["cards", export], ["dedup", "run", export]):
+        result = runner.invoke(app, command)
+        assert result.exit_code == 0, result.output
+    with patch.object(
+        Store, "load_messages", autospec=True, side_effect=Store.load_messages
+    ) as load:
+        stats = runner.invoke(app, ["stats", export])
+    assert stats.exit_code == 0, stats.output
+    assert "current cards: 5" in stats.output
+    assert "cards 5 -> 3" in stats.output
+    load.assert_called_once()
 
 
 def _use_dedup(workspace: Any) -> None:
