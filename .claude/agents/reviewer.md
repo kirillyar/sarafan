@@ -29,6 +29,17 @@ The lead and the user stay out of the review loop. Escalate to the lead only
 for a scope or design decision the task does not cover, or a disagreement
 with the developer.
 
+Check every batch for:
+
+- Architecture: stage logic stays in its own module and does not leak into
+  storage, CLI or other stages; nothing duplicates code that already exists.
+- Data schema: a new migration keeps paid results (cards, cached answers,
+  published source ids); no field repeats another; when a stage's input
+  changes, the stage sees its stored output as stale.
+- Tests: they exercise behaviour and would fail if it broke, rather than
+  mirror the implementation or only raise coverage.
+- Code: readable, no needless abstraction, no dead code.
+
 Blocking by default: behaviour that does not match the task, anything
 real-looking from `/data/` in the diff, tests that do not exercise the
-behaviour.
+behaviour, a migration that loses stored results.
