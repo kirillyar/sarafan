@@ -9,6 +9,7 @@ import sqlite3
 import threading
 import time
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Self, cast
@@ -362,6 +363,48 @@ def test_ask_all_never_exceeds_the_budget() -> None:
     assert provider.most_in_flight == 3
     assert len(done) == len(provider.started) == len(cache.entries)
     assert client.summary.cost <= budget
+
+
+def test_budget_accounts_for_completion_before_admitting_next_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    provider = FakeProvider(VALID, VALID)
+    request = _request()
+    client, _, recorder = _client(provider)
+    client.budget = client.worst_cost(request)
+    settlement_unlocked = threading.Event()
+    resume_first_request = threading.Event()
+    lock = client._lock
+
+    class PauseAfterSettlement:
+        worker_unlocks = 0
+
+        def __enter__(self) -> None:
+            lock.acquire()
+
+        def __exit__(self, *exc: object) -> None:
+            lock.release()
+            if threading.current_thread() is not threading.main_thread():
+                self.worker_unlocks += 1
+                if self.worker_unlocks == 2:
+                    # Admit the contender between releasing the reservation and
+                    # the former, separate lock acquisition to record spending.
+                    settlement_unlocked.set()
+                    assert resume_first_request.wait(timeout=5)
+
+    monkeypatch.setattr(client, "_lock", PauseAfterSettlement())
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        first = executor.submit(client.ask, request, Answer, client.key("first", "v1"))
+        try:
+            assert settlement_unlocked.wait(timeout=5)
+            with pytest.raises(BudgetExceeded):
+                client.ask(request, Answer, client.key("second", "v1"))
+        finally:
+            resume_first_request.set()
+        assert first.result() == Answer.model_validate_json(VALID)
+    assert provider.requests == [request]
+    assert client.summary.cost == pytest.approx(0.002)
+    assert len(recorder.calls) == 1
 
 
 @pytest.fixture

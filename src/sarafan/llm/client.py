@@ -439,13 +439,14 @@ class LLMClient:
                     f"${worst:.4f}; finished answers are kept"
                 )
             self._reserved += worst
+        actual = 0.0
         try:
             completion = self.provider.complete(request)
+            actual = completion.usage.cost(self.prices)
         finally:
             with self._lock:
                 self._reserved -= worst
-        with self._lock:
-            self._spent += completion.usage.cost(self.prices)
+                self._spent += actual
         return completion
 
     def worst_cost(self, request: Request) -> float:
