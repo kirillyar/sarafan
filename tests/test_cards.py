@@ -773,7 +773,7 @@ def test_cards_command(make_export: ExportFactory, monkeypatch: pytest.MonkeyPat
     assert dry.exit_code == 0, dry.output
     assert "projected full run: $" in dry.output
 
-    monkeypatch.setattr("sarafan.cli.PROGRESS_SECONDS", 0.0)
+    monkeypatch.setattr("sarafan.commands.common.PROGRESS_SECONDS", 0.0)
     sample = runner.invoke(app, ["cards", export, "--sample-percent", "50%"])
     assert sample.exit_code == 0, sample.output
     assert "cards: windows: 4/4 done, $" in sample.stderr

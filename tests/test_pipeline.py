@@ -164,7 +164,7 @@ def test_run_matches_the_standalone_stages(
         opens.append(path)
         return open_workspace(path)
 
-    monkeypatch.setattr("sarafan.cli.open_workspace", track_open)
+    monkeypatch.setattr("sarafan.commands.common.open_workspace", track_open)
     runner = CliRunner()
     together = make_export("together", messages=CHAT)
     separate = make_export("separate", messages=CHAT)

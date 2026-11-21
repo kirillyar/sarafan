@@ -3,7 +3,7 @@
 from collections import Counter
 from dataclasses import dataclass
 
-from sarafan.cards import PROMPT_KEY, card_tokens
+from sarafan.cards import PROMPT_KEY, OverlapCounts, card_tokens, overlap_counts
 from sarafan.config import ChatConfig
 from sarafan.dedup import apply_dedup
 from sarafan.dedup import request_hash as dedup_request_hash
@@ -16,17 +16,6 @@ from sarafan.prefilter import PrefilterStats, TopicCount, prefilter_stats, topic
 from sarafan.storage import Store
 from sarafan.tokens import CARD_TOKEN_LIMIT
 from sarafan.units import units_from_windows
-
-
-@dataclass(frozen=True)
-class OverlapCounts:
-    multiple_anchors: int
-    duplicates_dropped: int
-
-
-def overlap_counts(cards: list[Card], candidate_count: int) -> OverlapCounts:
-    anchors = Counter(card.anchor_id for card in cards)
-    return OverlapCounts(sum(count > 1 for count in anchors.values()), candidate_count - len(cards))
 
 
 @dataclass(frozen=True)

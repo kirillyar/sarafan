@@ -334,6 +334,17 @@ def card_tokens(card: Card) -> int:
 # Merging candidates from overlapping units
 
 
+@dataclass(frozen=True)
+class OverlapCounts:
+    multiple_anchors: int
+    duplicates_dropped: int
+
+
+def overlap_counts(cards: list[Card], candidate_count: int) -> OverlapCounts:
+    anchors = Counter(card.anchor_id for card in cards)
+    return OverlapCounts(sum(count > 1 for count in anchors.values()), candidate_count - len(cards))
+
+
 def merge_candidates(
     candidates: Iterable[CardCandidate], unit_order: dict[str, tuple[int, int]]
 ) -> list[CardCandidate]:

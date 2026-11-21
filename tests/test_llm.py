@@ -22,7 +22,8 @@ from pydantic import BaseModel, ConfigDict, ValidationInfo, model_validator
 from pydantic_core import PydanticCustomError
 from typer.testing import CliRunner
 
-from sarafan.cli import _finishing, app
+from sarafan.cli import app
+from sarafan.commands.common import finishing
 from sarafan.config import DEFAULT_LLM_PRICES, LLMSettings, load_config, write_config
 from sarafan.llm.check import INSTRUCTIONS
 from sarafan.llm.client import (
@@ -1211,5 +1212,5 @@ def test_migration_to_v7_keeps_rows_and_allows_refusals(tmp_path: Path) -> None:
 
 
 def test_cli_says_it_is_finishing(capsys: pytest.CaptureFixture[str]) -> None:
-    _finishing(3)
+    finishing(3)
     assert "finishing 3 requests in flight; Ctrl-C again to quit" in capsys.readouterr().err

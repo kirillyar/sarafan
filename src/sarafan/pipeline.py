@@ -9,10 +9,11 @@ from pathlib import Path
 from sarafan.cards import (
     PROMPT_KEY,
     CardsRun,
+    OverlapCounts,
     candidate_groups,
-    current_card_groups,
     extract_cards,
     matching_units,
+    overlap_counts,
     request_hash,
 )
 from sarafan.config import ChatConfig
@@ -62,7 +63,8 @@ class CardState:
 class CardExtraction:
     run: CardsRun
     summary: RunSummary
-    groups: list[list[CardCandidate]]
+    merged_count: int
+    overlaps: OverlapCounts
 
 
 def extract_workspace_cards(  # noqa: PLR0913 - extraction options and callbacks
@@ -91,8 +93,11 @@ def extract_workspace_cards(  # noqa: PLR0913 - extraction options and callbacks
         run = extract_cards(
             store, client, config, sample=sample, seed=seed, dry_run=dry_run, progress=progress
         )
-        groups = current_card_groups(store, request_hash(client, config))
-    return CardExtraction(run, client.summary, groups)
+        state = read_cards(store, request_hash(client, config))
+    cards = state.cards
+    return CardExtraction(
+        run, client.summary, len(cards), overlap_counts(cards, len(state.candidates))
+    )
 
 
 def read_cards(store: Store, request: str) -> CardState:

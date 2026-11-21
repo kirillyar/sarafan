@@ -721,7 +721,7 @@ def test_dedup_command_and_publishing(
 ) -> None:
     monkeypatch.setattr("sarafan.llm.factory.make_provider", lambda settings: ChatProvider())
     monkeypatch.setattr("sarafan.llm.factory.offline_provider", lambda settings: ChatProvider())
-    monkeypatch.setattr("sarafan.cli.PROGRESS_SECONDS", 0.0)
+    monkeypatch.setattr("sarafan.commands.common.PROGRESS_SECONDS", 0.0)
     workspace = _workspace(make_export, TAGGED_CHAT)
     export = str(workspace.export)
     out = str(tmp_path / "docs")
