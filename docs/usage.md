@@ -174,7 +174,19 @@ compares v2 to itself because it is the only committed card version.
 `eval run --live --save` records three live passes by default. Recording
 costs money. Use `--budget` to cap the recording invocation, or add
 `--shared-anchor` to use a separate fixture with two questions in one
-message. CI uses the original replay snapshot.
+message. CI replays both committed snapshots.
+
+Every `eval run` also checks hand-authored responses using the same card
+conversion, source matching and overlap merge as the synthetic replay.
+One controlled torque-limit example checks the number, unit and upper-limit
+wording in the answer. Its unchanged citations still match the source when
+the number or negation changes. This check covers the fixture's wording.
+The overlap example reports how many facts survive when two windows each
+return one card about a different question at the same anchor. The current
+merge keeps one of two facts. Keeping both window outputs would recover
+both here, and would leave an extra card in the separate paraphrase control.
+The checks allow an improvement in coverage and reject additional cards
+in the paraphrase case.
 
 For a private search eval, put a list like this in `eval_questions.toml`
 next to the export.

@@ -32,7 +32,7 @@ from sarafan.evals import (
 from sarafan.llm.types import Completion, Request
 from sarafan.models import Card, StoredMessage
 from sarafan.storage import CardCandidate
-from sarafan.synth import write
+from sarafan.synth import replay_cases, write
 from sarafan.synth.evaluate import card_quality, dedup_quality, match_fact
 from sarafan.synth.generator import GroundTruth, MessageRole, PlantedFact, load_templates
 from sarafan.units import ReadUnit
@@ -574,3 +574,65 @@ def test_mean_and_spread_over_runs(tmp_path: Path) -> None:
     record = result_record([run, worse])
     assert record["incomplete"] == summary.incomplete
     assert "incomplete" not in result_record([run, run])
+
+
+def test_curated_cases_report_source_recall_separately_from_answer_text() -> None:
+    evals_dir = Path(__file__).resolve().parents[1] / "evals"
+    result = CliRunner().invoke(app, ["eval", "run", "--dir", str(evals_dir)])
+    assert result.exit_code == 0, result.output
+    assert "faithful answer: source matches 1/1, answer text matches 1/1" in result.output
+    assert "faithful paraphrase: source matches 1/1, answer text matches 1/1" in result.output
+    assert "changed number: source matches 1/1, answer text matches 0/1" in result.output
+    assert "changed unit: source matches 1/1, answer text matches 0/1" in result.output
+    assert "dropped negation: source matches 1/1, answer text matches 0/1" in result.output
+    assert "two questions at one anchor, before merge: source matches 2/2" in result.output
+    assert any(
+        f"two questions at one anchor, after merge: source matches {found}/2, extra cards 0"
+        in result.output
+        for found in (1, 2)
+    )
+    assert (
+        "one question paraphrased, before merge: source matches 1/1, extra cards 1" in result.output
+    )
+    assert (
+        "one question paraphrased, after merge: source matches 1/1, extra cards 0" in result.output
+    )
+
+
+@pytest.mark.parametrize("keep_paraphrases", [False, True])
+def test_curated_replay_can_measure_recovery_and_extra_cards(
+    monkeypatch: pytest.MonkeyPatch, keep_paraphrases: bool
+) -> None:
+    original = cards_module.merge_candidates
+
+    def restore_distinct_sources(
+        candidates: list[CardCandidate], order: dict[str, tuple[int, int]]
+    ) -> list[CardCandidate]:
+        # Simulate alternatives without changing the production merge. In this
+        # fixture the sealant card cites message 5, which the torque cards omit.
+        if keep_paraphrases or any(5 in c.card.message_ids for c in candidates):
+            return candidates
+        return original(candidates, order)
+
+    monkeypatch.setattr(replay_cases, "merge_candidates", restore_distinct_sources)
+    evals_dir = Path(__file__).resolve().parents[1] / "evals"
+    result = CliRunner().invoke(app, ["eval", "run", "--dir", str(evals_dir)])
+    assert result.exit_code == int(keep_paraphrases), result.output
+    assert "two questions at one anchor, after merge: source matches 2/2" in result.output
+    if keep_paraphrases:
+        assert (
+            "one question paraphrased, after merge: source matches 1/1, extra cards 1 [FAIL]"
+            in result.output
+        )
+
+
+def test_curated_replay_rejects_counting_the_source_as_answer_fidelity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(replay_cases, "_torque_limit", lambda _: 80)
+    evals_dir = Path(__file__).resolve().parents[1] / "evals"
+    result = CliRunner().invoke(app, ["eval", "run", "--dir", str(evals_dir)])
+    assert result.exit_code == 1, result.output
+    assert "changed number: source matches 1/1, answer text matches 1/1 [FAIL]" in result.output
+    assert "changed unit: source matches 1/1, answer text matches 1/1 [FAIL]" in result.output
+    assert "dropped negation: source matches 1/1, answer text matches 1/1 [FAIL]" in result.output

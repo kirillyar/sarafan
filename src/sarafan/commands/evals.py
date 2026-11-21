@@ -50,6 +50,7 @@ from sarafan.private_eval import (
     totals,
 )
 from sarafan.private_eval import RESULTS_FILE as PRIVATE_RESULTS_FILE
+from sarafan.synth.replay_cases import run_curated_cases
 
 app = typer.Typer(
     help="Evals: the public one on the synthetic chat, the private one on a real chat.",
@@ -121,6 +122,7 @@ def eval_run(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
         raise fail(
             f"{evals_dir / CACHE_FILE} is missing; run from the repository root or pass --dir"
         )
+    _check_curated_cases()
     done = _eval_runs(
         evals_dir, count, live=live, budget=budget, keep=keep, shared_anchor=shared_anchor
     )
@@ -161,6 +163,27 @@ def eval_run(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
     if failed:
         raise fail(f"{failed} metrics are worse than recorded")
     typer.echo("no metric is worse than recorded")
+
+
+def _check_curated_cases() -> None:
+    try:
+        cases = run_curated_cases()
+    except SarafanError as exc:
+        raise fail(str(exc)) from exc
+    typer.echo("Curated offline responses")
+    for case in cases:
+        detail = f"source matches {case.found}/{case.facts}"
+        if case.faithful is not None:
+            detail += f", answer text matches {case.faithful}/{case.facts}"
+        else:
+            detail += f", extra cards {case.extra_cards}"
+        if case.min_found is not None and case.min_found < case.facts:
+            detail += f" (compatibility baseline {case.min_found}/{case.facts})"
+        if not case.passed:
+            detail += " [FAIL]"
+        typer.echo(f"  {case.name}: {detail}")
+    if any(not case.passed for case in cases):
+        raise fail("curated offline responses did not meet expectations")
 
 
 def _eval_runs(  # noqa: PLR0913 - options of one eval or recording
