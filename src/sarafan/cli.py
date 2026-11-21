@@ -20,8 +20,6 @@ from sarafan.cards import PROMPT_KEY as CARDS_PROMPT_KEY
 from sarafan.cards import PROMPT_VERSION as CARDS_PROMPT_VERSION
 from sarafan.cards import SAMPLE_FILE_NAME as CARDS_SAMPLE_FILE
 from sarafan.cards import (
-    current_card_groups,
-    extract_cards,
     request_hash,
 )
 from sarafan.cards import write_sample as write_cards_sample
@@ -68,7 +66,13 @@ from sarafan.llm.factory import make_client
 from sarafan.llm.providers import ProviderError
 from sarafan.models import Card
 from sarafan.opennotebook import DEFAULT_URL, OpenNotebookClient
-from sarafan.pipeline import Publication, publication, read_cards
+from sarafan.pipeline import (
+    CardExtraction,
+    Publication,
+    extract_workspace_cards,
+    publish_workspace,
+    read_cards,
+)
 from sarafan.prefilter import (
     PrefilterStats,
     TopicCount,
@@ -90,9 +94,6 @@ from sarafan.private_eval import (
     RESULTS_FILE as PRIVATE_RESULTS_FILE,
 )
 from sarafan.publish import (
-    FilePublisher,
-    OpenNotebookPublisher,
-    Publisher,
     PublishReport,
     Selection,
     Waiter,
@@ -242,7 +243,10 @@ def init(
 @app.command()
 def prefilter(export: ExportPath) -> None:
     """Store new messages of the export and drop those without content."""
-    workspace = _open(export)
+    _show_prefilter(_open(export))
+
+
+def _show_prefilter(workspace: Workspace) -> None:
     try:
         result = run_prefilter(workspace)
     except SarafanError as exc:
@@ -267,7 +271,10 @@ def windows(
     ] = False,
 ) -> None:
     """Cut kept messages into overlapping windows for the card model."""
-    workspace = _open(export)
+    _show_windows(_open(export), evaluate_only=evaluate_only)
+
+
+def _show_windows(workspace: Workspace, *, evaluate_only: bool = False) -> None:
     params = WindowParams.from_config(workspace.config)
     try:
         with workspace.open_store() as store:
@@ -417,44 +424,49 @@ def cards(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
 ) -> None:
     """Extract opinion cards from windows with an LLM."""
     share = _sample_share(sample)
-    workspace = _open(export)
-    config = workspace.config
+    _show_cards(
+        _open(export), share=share, seed=seed, dry_run=dry_run, budget=budget, replay=replay
+    )
+
+
+def _show_cards(  # noqa: PLR0913 - extraction options
+    workspace: Workspace,
+    *,
+    share: float | None = None,
+    seed: int = 0,
+    dry_run: bool = False,
+    budget: float | None = None,
+    replay: Path | None = None,
+) -> None:
     try:
-        with workspace.open_store() as store:
-            require_windows(workspace, store)
-            client = make_client(
-                store,
-                config.llm,
-                stage="cards",
-                mode="replay" if replay or dry_run else "live",
-                budget=budget,
-                replay_file=replay,
-            )
-            client.on_interrupt = _finishing
-            run = extract_cards(
-                store,
-                client,
-                config,
-                sample=share,
-                seed=seed,
-                dry_run=dry_run,
-                progress=ProgressLine("cards: windows"),
-            )
-            groups = current_card_groups(store, request_hash(client, config))
+        extraction = extract_workspace_cards(
+            workspace,
+            sample=share,
+            seed=seed,
+            dry_run=dry_run,
+            budget=budget,
+            replay=replay,
+            progress=ProgressLine("cards: windows"),
+            on_interrupt=_finishing,
+        )
     except KeyboardInterrupt as exc:
         raise _interrupted("windows") from exc
     except SarafanError as exc:
         raise _fail(str(exc)) from exc
+    _echo_cards(extraction, workspace.state_dir)
+
+
+def _echo_cards(extraction: CardExtraction, state_dir: Path) -> None:
+    run, summary, groups = extraction.run, extraction.summary, extraction.groups
     typer.echo(f"windows: {run.selected} of {run.units} selected, {run.reused} unchanged")
     if run.estimated_cost is not None:
         typer.echo(f"estimated cost: ${run.estimated_cost:.4f} (nothing sent)")
         _echo_overlap_counts(
             overlap_counts([group[0].card for group in groups], sum(map(len, groups)))
         )
-        if share is not None:
+        if run.sampling:
             _echo_projection(run.estimated_cost, run.selected - run.reused, run.units)
         return
-    summary = client.summary
     u = summary.usage
     typer.echo(
         f"sent: {run.extracted} windows, {summary.requests} requests "
@@ -483,9 +495,9 @@ def cards(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
         typer.echo(f"invalid answers (asked again): {kinds}")
     typer.echo(f"cards after merging overlaps: {len(groups)}")
     _echo_overlap_counts(overlap_counts([group[0].card for group in groups], sum(map(len, groups))))
-    if share is not None:
+    if run.sampling:
         _echo_projection(summary.cost, run.extracted, run.units)
-        path = workspace.state_dir / CARDS_SAMPLE_FILE
+        path = state_dir / CARDS_SAMPLE_FILE
         if run.samples:
             write_cards_sample(path, run)
             typer.echo(f"wrote {path}")
@@ -551,30 +563,39 @@ def publish(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
     continues.
     The password, if open-notebook has one, comes from OPEN_NOTEBOOK_PASSWORD.
     """
-    workspace = _open(export)
+    _show_publish(
+        _open(export),
+        to_dir=to_dir,
+        url=url,
+        timeout=timeout,
+        selection=Selection(only=only, limit=limit),
+        partial=partial,
+    )
+
+
+def _show_publish(  # noqa: PLR0913 - publication destination and options
+    workspace: Workspace,
+    *,
+    to_dir: Path | None = None,
+    url: str | None = None,
+    timeout: float | None = None,
+    selection: Selection | None = None,
+    partial: bool = False,
+) -> None:
     config = workspace.config
-    if to_dir is None and limit is None:
-        limit = config.publish.documents_per_run
-    selection = Selection(only=only, limit=limit)
+    if url is None:
+        url = os.environ.get("OPEN_NOTEBOOK_URL") or DEFAULT_URL
     try:
-        with workspace.open_store() as store, contextlib.ExitStack() as stack:
-            prepared = publication(store, workspace, partial=partial)
-            _echo_publication(prepared, config)
-            built = prepared.documents
-            publisher: Publisher
-            if to_dir is not None:
-                publisher = FilePublisher(to_dir, config.chat.id)
-            else:
-                password = os.environ.get("OPEN_NOTEBOOK_PASSWORD") or None
-                client = stack.enter_context(OpenNotebookClient(url, password=password))
-                publisher = OpenNotebookPublisher(
-                    client,
-                    store,
-                    notebook=config.publish.notebook,
-                    description=config.description,
-                    waiter=Waiter(timeout=timeout or config.publish.embed_timeout),
-                )
-            report = publisher.publish(built.documents, selection)
+        report, selection = publish_workspace(
+            workspace,
+            to_dir=to_dir,
+            url=url,
+            password=os.environ.get("OPEN_NOTEBOOK_PASSWORD") or None,
+            timeout=timeout,
+            selection=selection or Selection(),
+            partial=partial,
+            on_prepared=lambda prepared: _echo_publication(prepared, config),
+        )
     except KeyboardInterrupt as exc:
         typer.echo(
             "interrupted; published documents are kept, a half-published one is deleted "
@@ -587,7 +608,7 @@ def publish(  # noqa: PLR0913, PLR0917 - Typer maps each parameter to an option
     for warning in report.warnings:
         typer.echo(f"warning: {warning}", err=True)
     target = str(to_dir) if to_dir is not None else f"notebook {config.publish.notebook!r} at {url}"
-    _echo_publish_report(report, target, only=only, limit=limit)
+    _echo_publish_report(report, target, only=selection.only, limit=selection.limit)
 
 
 def _echo_publish_report(
@@ -1028,16 +1049,16 @@ def run(
 ) -> None:
     """Run prefilter, windows, cards and publish. Pause for card topics or a budget."""
     workspace = _open(export)
-    prefilter(export)
-    windows(export)
+    _show_prefilter(workspace)
+    _show_windows(workspace)
     if not workspace.config.topics:
         typer.echo("add card topics to sarafan.toml or run `sarafan topics` for a proposal")
         return
     if budget is None:
         typer.echo("pass --budget to allow card extraction and continue to publish")
         return
-    cards(export, budget=budget)
-    publish(export, to_dir=to_dir, url=os.environ.get("OPEN_NOTEBOOK_URL") or DEFAULT_URL)
+    _show_cards(workspace, budget=budget)
+    _show_publish(workspace, to_dir=to_dir)
 
 
 def _echo_projection(cost: float, sent: int, units: int) -> None:

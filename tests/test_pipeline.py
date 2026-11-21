@@ -8,6 +8,7 @@ from typer.testing import CliRunner
 
 from sarafan.cli import app
 from sarafan.config import LLMSettings, TopicSpec, load_config, write_config
+from sarafan.errors import SarafanError
 from sarafan.parse import Classifier, IngestResult, ingest
 from sarafan.workspace import Workspace, config_path_for, init_workspace, open_workspace
 from tests.conftest import ExportFactory
@@ -146,6 +147,88 @@ def test_run_stops_for_topics_and_budget_then_publishes(
     done = runner.invoke(app, [*command, "--budget", "1"])
     assert done.exit_code == 0, done.output
     assert list(out.glob("*.md"))
+
+
+@pytest.mark.parametrize("budget", ["0", "1"])
+def test_run_matches_the_standalone_stages(
+    make_export: ExportFactory,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    provider: CardProvider,
+    budget: str,
+) -> None:
+    exit_code = 1 if budget == "0" else 0
+    opens: list[Path] = []
+
+    def track_open(path: Path) -> Workspace:
+        opens.append(path)
+        return open_workspace(path)
+
+    monkeypatch.setattr("sarafan.cli.open_workspace", track_open)
+    runner = CliRunner()
+    together = make_export("together", messages=CHAT)
+    separate = make_export("separate", messages=CHAT)
+    for export in (together, separate):
+        init_workspace(export)
+        _set_config(export, topics=[TopicSpec(title="Engine")])
+
+    combined_out = tmp_path / "combined"
+    result = runner.invoke(
+        app, ["run", str(together), "--budget", budget, "--to-dir", str(combined_out)]
+    )
+    assert result.exit_code == exit_code, result.output
+    assert opens == [together]
+
+    separate_out = tmp_path / "standalone"
+    steps = [
+        ["prefilter", str(separate)],
+        ["windows", str(separate)],
+        ["cards", str(separate), "--budget", budget],
+        ["publish", str(separate), "--to-dir", str(separate_out)],
+    ]
+    output = []
+    for step in steps:
+        standalone = runner.invoke(app, step)
+        output.append(standalone.output)
+        if standalone.exit_code:
+            assert step[0] == "cards"
+            assert standalone.exit_code == exit_code
+            break
+    assert result.output.replace(str(combined_out), str(separate_out)) == "".join(output)
+    assert sorted(p.name for p in combined_out.glob("*.md")) == sorted(
+        p.name for p in separate_out.glob("*.md")
+    )
+    assert combined_out.exists() == (exit_code == 0)
+
+
+def test_publication_reports_prepared_documents_before_opening_notebook(
+    make_export: ExportFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    provider: CardProvider,
+) -> None:
+    urls: list[str] = []
+
+    def unreachable(url: str, *, password: str | None = None) -> None:
+        urls.append(url)
+        raise SarafanError("notebook unavailable")
+
+    monkeypatch.setenv("OPEN_NOTEBOOK_URL", "http://notebook.test")
+    monkeypatch.setattr("sarafan.pipeline.OpenNotebookClient", unreachable)
+    export = make_export("chat", messages=CHAT)
+    init_workspace(export)
+    _set_config(export, topics=[TopicSpec(title="Engine")])
+    runner = CliRunner()
+
+    args = [
+        ["run", str(export), "--budget", "1"],
+        ["publish", str(export)],
+        ["publish", str(export), "--url", "http://explicit.test"],
+    ]
+    for command in args:
+        result = runner.invoke(app, command)
+        assert result.exit_code == 1, result.output
+        assert result.output.index("documents: ") < result.output.index("notebook unavailable")
+    assert urls == ["http://notebook.test", "http://notebook.test", "http://explicit.test"]
 
 
 def test_publish_reports_no_documents(

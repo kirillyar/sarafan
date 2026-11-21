@@ -1,9 +1,20 @@
 """Compose the stored card, deduplication and document stages."""
 
 import datetime as dt
+from collections.abc import Callable
+from contextlib import ExitStack
 from dataclasses import dataclass
+from pathlib import Path
 
-from sarafan.cards import PROMPT_KEY, candidate_groups, matching_units, request_hash
+from sarafan.cards import (
+    PROMPT_KEY,
+    CardsRun,
+    candidate_groups,
+    current_card_groups,
+    extract_cards,
+    matching_units,
+    request_hash,
+)
 from sarafan.config import ChatConfig
 from sarafan.dedup import Applied, apply_dedup, dedup_inputs, topic_cards
 from sarafan.dedup import request_hash as dedup_request_hash
@@ -16,8 +27,18 @@ from sarafan.documents import (
     participant_words,
 )
 from sarafan.errors import SarafanError
+from sarafan.llm.client import Progress, RunSummary
 from sarafan.llm.factory import make_client
 from sarafan.models import Card
+from sarafan.opennotebook import OpenNotebookClient
+from sarafan.publish import (
+    FilePublisher,
+    OpenNotebookPublisher,
+    Publisher,
+    PublishReport,
+    Selection,
+    Waiter,
+)
 from sarafan.stages import require_cards, require_windows
 from sarafan.storage import CardCandidate, Store, UnitResult
 from sarafan.units import ReadUnit, load_units
@@ -35,6 +56,43 @@ class CardState:
     @property
     def cards(self) -> list[Card]:
         return [candidate.card for candidate in self.merged]
+
+
+@dataclass(frozen=True)
+class CardExtraction:
+    run: CardsRun
+    summary: RunSummary
+    groups: list[list[CardCandidate]]
+
+
+def extract_workspace_cards(  # noqa: PLR0913 - extraction options and callbacks
+    workspace: Workspace,
+    *,
+    sample: float | None = None,
+    seed: int = 0,
+    dry_run: bool = False,
+    budget: float | None = None,
+    replay: Path | None = None,
+    progress: Progress | None = None,
+    on_interrupt: Callable[[int], None] | None = None,
+) -> CardExtraction:
+    config = workspace.config
+    with workspace.open_store() as store:
+        require_windows(workspace, store)
+        client = make_client(
+            store,
+            config.llm,
+            stage="cards",
+            mode="replay" if replay or dry_run else "live",
+            budget=budget,
+            replay_file=replay,
+        )
+        client.on_interrupt = on_interrupt
+        run = extract_cards(
+            store, client, config, sample=sample, seed=seed, dry_run=dry_run, progress=progress
+        )
+        groups = current_card_groups(store, request_hash(client, config))
+    return CardExtraction(run, client.summary, groups)
 
 
 def read_cards(store: Store, request: str) -> CardState:
@@ -171,3 +229,36 @@ def _publish_cards(  # noqa: PLR0913 - publication inputs and its notices
             )
         notices.append(f"warning: {missing}; publishing them unmerged (--partial)")
     return applied.cards, applied
+
+
+def publish_workspace(  # noqa: PLR0913 - publication destination, options and callback
+    workspace: Workspace,
+    *,
+    to_dir: Path | None,
+    url: str,
+    password: str | None,
+    timeout: float | None,
+    selection: Selection,
+    partial: bool,
+    on_prepared: Callable[[Publication], None],
+) -> tuple[PublishReport, Selection]:
+    config = workspace.config
+    if to_dir is None and selection.limit is None:
+        selection = Selection(only=selection.only, limit=config.publish.documents_per_run)
+    with workspace.open_store() as store, ExitStack() as stack:
+        prepared = publication(store, workspace, partial=partial)
+        on_prepared(prepared)
+        publisher: Publisher
+        if to_dir is not None:
+            publisher = FilePublisher(to_dir, config.chat.id)
+        else:
+            client = stack.enter_context(OpenNotebookClient(url, password=password))
+            publisher = OpenNotebookPublisher(
+                client,
+                store,
+                notebook=config.publish.notebook,
+                description=config.description,
+                waiter=Waiter(timeout=timeout or config.publish.embed_timeout),
+            )
+        report = publisher.publish(prepared.documents.documents, selection)
+    return report, selection
