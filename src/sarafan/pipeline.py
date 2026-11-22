@@ -144,7 +144,10 @@ class Publication:
     notices: list[str]
 
 
-def publication(store: Store, workspace: Workspace, *, partial: bool) -> Publication:
+def publication(
+    store: Store, workspace: Workspace, *, partial: bool, partial_command: str
+) -> Publication:
+    """The documents to publish; `partial_command` is the retry offered on a refusal."""
     config = workspace.config
     state = current_cards(store, workspace)
     notices: list[str] = []
@@ -154,14 +157,14 @@ def publication(store: Store, workspace: Workspace, *, partial: bool) -> Publica
         if not partial:
             raise SarafanError(
                 f"{missing} (changed topics, model or messages since `sarafan cards`); "
-                "run `sarafan cards` first, or pass --partial to publish what there is"
+                f"run `sarafan cards` first, or `{partial_command}` to publish what there is"
             )
         notices.append(f"warning: {missing}; publishing the rest (--partial)")
     if state.failed:
         failed = f"failed windows in `sarafan cards`: {state.failed}"
         if not partial:
             raise SarafanError(
-                f"{failed}; run `sarafan cards` again, or use `sarafan publish --partial` "
+                f"{failed}; run `sarafan cards` again, or `{partial_command}` "
                 "to publish the available cards"
             )
         notices.append(
@@ -171,7 +174,13 @@ def publication(store: Store, workspace: Workspace, *, partial: bool) -> Publica
     pseudonyms = store.load_pseudonyms()
     words = participant_words(pseudonyms)
     cards, applied = _publish_cards(
-        store, config, state.cards, words, partial=partial, notices=notices
+        store,
+        config,
+        state.cards,
+        words,
+        partial=partial,
+        partial_command=partial_command,
+        notices=notices,
     )
     authors = None
     if config.publish.publish_authors:
@@ -195,6 +204,7 @@ def _publish_cards(  # noqa: PLR0913 - publication inputs and its notices
     words: ParticipantWords,
     *,
     partial: bool,
+    partial_command: str,
     notices: list[str],
 ) -> tuple[list[Card], Applied | None]:
     stored = store.load_dedup()
@@ -229,8 +239,8 @@ def _publish_cards(  # noqa: PLR0913 - publication inputs and its notices
         if not partial:
             raise SarafanError(
                 f"{missing}: the cards, topics, model or portion size changed since "
-                "`sarafan dedup run`; run it again, or pass --partial to publish those "
-                "topics unmerged"
+                f"`sarafan dedup run`; run it again, or `{partial_command}` to publish "
+                "those topics unmerged"
             )
         notices.append(f"warning: {missing}; publishing them unmerged (--partial)")
     return applied.cards, applied
@@ -245,13 +255,14 @@ def publish_workspace(  # noqa: PLR0913 - publication destination, options and c
     timeout: float | None,
     selection: Selection,
     partial: bool,
+    partial_command: str,
     on_prepared: Callable[[Publication], None],
 ) -> tuple[PublishReport, Selection]:
     config = workspace.config
     if to_dir is None and selection.limit is None:
         selection = Selection(only=selection.only, limit=config.publish.documents_per_run)
     with workspace.open_store() as store, ExitStack() as stack:
-        prepared = publication(store, workspace, partial=partial)
+        prepared = publication(store, workspace, partial=partial, partial_command=partial_command)
         on_prepared(prepared)
         publisher: Publisher
         if to_dir is not None:

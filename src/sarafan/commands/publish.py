@@ -1,6 +1,9 @@
 """Publish documents and report the outcome."""
 
 import os
+import shlex
+import subprocess
+import sys
 from pathlib import Path
 from typing import Annotated
 
@@ -103,6 +106,7 @@ def publish_and_report(  # noqa: PLR0913 - publication destination and options
             timeout=timeout,
             selection=selection or Selection(),
             partial=partial,
+            partial_command=partial_publish_command(workspace, to_dir=to_dir, url=url),
             on_prepared=lambda prepared: _echo_publication(prepared, config),
         )
     except KeyboardInterrupt as exc:
@@ -118,6 +122,17 @@ def publish_and_report(  # noqa: PLR0913 - publication destination and options
         typer.echo(f"warning: {warning}", err=True)
     target = str(to_dir) if to_dir is not None else f"notebook {config.publish.notebook!r} at {url}"
     _echo_publish_report(report, target, only=selection.only, limit=selection.limit)
+
+
+def partial_publish_command(workspace: Workspace, *, to_dir: Path | None, url: str) -> str:
+    """`sarafan publish --partial` to the same target, ready to copy into a shell."""
+    args = ["sarafan", "publish", str(workspace.export)]
+    if to_dir is not None:
+        args += ["--to-dir", str(to_dir)]
+    elif url != DEFAULT_URL:
+        args += ["--url", url]
+    args.append("--partial")
+    return subprocess.list2cmdline(args) if sys.platform == "win32" else shlex.join(args)
 
 
 def _echo_publish_report(

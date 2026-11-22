@@ -1,6 +1,7 @@
 """Stage inputs must agree before a command reads upstream results."""
 
 import errno
+import shlex
 from pathlib import Path
 
 import pytest
@@ -146,6 +147,29 @@ def test_run_stops_for_topics_and_budget_then_publishes(
     assert not out.exists()
     done = runner.invoke(app, [*command, "--budget", "1"])
     assert done.exit_code == 0, done.output
+    assert list(out.glob("*.md"))
+
+
+def test_run_stops_after_failed_windows_with_a_hint_for_the_same_folder(
+    make_export: ExportFactory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    failing = CardProvider(invalid_text="question 1?")
+    monkeypatch.setattr("sarafan.llm.factory.make_provider", lambda _: failing)
+    monkeypatch.setattr("sarafan.llm.factory.offline_provider", lambda _: failing)
+    export = make_export("chat", messages=CHAT)
+    init_workspace(export)
+    _set_config(export, topics=[TopicSpec(title="Engine")])
+    out = tmp_path / "my docs"
+    runner = CliRunner()
+    stopped = runner.invoke(app, ["run", str(export), "--budget", "1", "--to-dir", str(out)])
+    assert stopped.exit_code == 1, stopped.output
+    assert "failed windows in `sarafan cards`" in stopped.output
+    assert not out.exists()
+    hint = shlex.join(["sarafan", "publish", str(export), "--to-dir", str(out), "--partial"])
+    assert f"`{hint}`" in stopped.output
+
+    continued = runner.invoke(app, shlex.split(hint)[1:])
+    assert continued.exit_code == 0, continued.output
     assert list(out.glob("*.md"))
 
 

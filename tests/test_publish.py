@@ -4,6 +4,7 @@ import dataclasses
 import datetime as dt
 import json
 import re
+import shlex
 import shutil
 import sys
 from collections.abc import Iterator
@@ -1029,7 +1030,8 @@ def test_publish_requires_partial_after_window_failure(synthetic: Path, tmp_path
     assert refused.exit_code == 1, refused.output
     assert "error: failed windows in `sarafan cards`: 1" in refused.output
     assert "run `sarafan cards` again" in refused.output
-    assert "publish --partial" in refused.output
+    hint = shlex.join(["sarafan", "publish", str(export), "--to-dir", str(out), "--partial"])
+    assert f"`{hint}`" in refused.output
     assert {path.name: path.read_bytes() for path in out.iterdir()} == previous
 
     fake = FakeOpenNotebook()
@@ -1037,6 +1039,7 @@ def test_publish_requires_partial_after_window_failure(synthetic: Path, tmp_path
         remote = runner.invoke(app, ["publish", str(export), "--url", URL])
     assert remote.exit_code == 1, remote.output
     assert "error: failed windows in `sarafan cards`: 1" in remote.output
+    assert f"`sarafan publish {export} --url {URL} --partial`" in remote.output
     assert fake.calls == []
 
     partial = runner.invoke(app, [*command, "--partial"])
@@ -1118,7 +1121,8 @@ def test_publish_refuses_a_mixed_state_unless_partial(synthetic: Path, tmp_path:
     refused = CliRunner().invoke(app, ["publish", str(export), *to_dir])
     assert refused.exit_code == 1
     assert "error: 3 of 31 windows have no current cards" in refused.output
-    assert "run `sarafan cards` first, or pass --partial" in refused.output
+    retry = shlex.join(["sarafan", "publish", str(export), *to_dir, "--partial"])
+    assert f"run `sarafan cards` first, or `{retry}`" in refused.output
     assert "unchanged" not in refused.output  # nothing was touched
 
     partial = CliRunner().invoke(app, ["publish", str(export), *to_dir, "--partial"])

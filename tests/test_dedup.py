@@ -4,6 +4,7 @@ import datetime as dt
 import itertools
 import json
 import re
+import shlex
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -752,8 +753,12 @@ def test_dedup_command_and_publishing(
     assert "dedup results are not used (use_dedup = false" in ignored.stderr
     _use_dedup(workspace)
     stale = runner.invoke(app, ["publish", export, "--to-dir", out])
-    assert stale.exit_code == 1
-    assert "unfinished or out of date for 1 of 1 topics (Engine)" in stale.output
+    retry = shlex.join(["sarafan", "publish", export, "--to-dir", out, "--partial"])
+    assert (
+        stale.exit_code,
+        "unfinished or out of date for 1 of 1 topics (Engine)" in stale.output,
+        f"run it again, or `{retry}`" in stale.output,
+    ) == (1, True, True), stale.output
     partial = runner.invoke(app, ["publish", export, "--to-dir", out, "--partial"])
     assert partial.exit_code == 0, partial.output
     assert "publishing them unmerged (--partial)" in partial.stderr
