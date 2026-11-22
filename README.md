@@ -1,16 +1,64 @@
 # Sarafan
 
-Sarafan turns a Telegram Desktop group chat export into short, searchable
-cards. It reads overlapping message windows with their reply threads,
-extracts answered questions and experience reports, then groups the cards
-into topic documents for [open-notebook](https://github.com/lfnovo/open-notebook)
-or local Markdown files.
+Sarafan turns a Telegram group chat export into clean Markdown documents of
+short question-and-answer cards and uploads them to
+[open-notebook](https://github.com/lfnovo/open-notebook), so you can search
+what the chat already answered. It can also just write the Markdown files to
+a folder.
 
-Cards keep the conditions, dates, agreement counts and links back to the
-messages. Each card is formatted to fit one open-notebook search chunk. The name comes
-from "sarafan radio", a Russian idiom for word of mouth.
+An LLM reads the chat in overlapping windows, keeps answered questions and
+experience reports, and drops the chatter. Each card keeps the conditions,
+dates, how many people agreed or objected, and links back to the messages.
 
-## Example card
+## Install
+
+You need [uv](https://docs.astral.sh/uv/) (it installs Python 3.15 itself).
+
+```sh
+git clone https://github.com/kirillyar/sarafan.git
+cd sarafan
+uv sync --locked
+```
+
+Try it on the built-in synthetic chat, with no API key and no cost:
+
+```sh
+uv run sarafan eval run --keep demo
+uv run sarafan publish demo/result.json --to-dir demo/documents
+```
+
+## Use
+
+1. In Telegram Desktop, export the group as JSON (text only is enough) into
+   its own folder, for example `data/mychat/`.
+2. Set your model key: `export ANTHROPIC_API_KEY=...` (or `OPENAI_API_KEY`
+   for OpenAI and compatible endpoints, see [`.env.example`](.env.example)).
+3. Create the chat config and list the topics for the cards:
+
+   ```sh
+   uv run sarafan init data/mychat/result.json
+   uv run sarafan topics data/mychat/result.json --sample 60 --budget 1
+   ```
+
+   `topics` proposes a topic list; edit it into `topics` in
+   `data/mychat/sarafan.toml`.
+4. Extract the cards and publish them:
+
+   ```sh
+   # to open-notebook (OPEN_NOTEBOOK_URL, default http://localhost:5055)
+   uv run sarafan run data/mychat/result.json --budget 5
+   # or to local Markdown files
+   uv run sarafan run data/mychat/result.json --budget 5 --to-dir ./documents
+   ```
+
+Everything is saved as it goes. Rerun the same command to continue after a
+budget stop or an error; finished work is not paid for again. All commands
+and options are in the [command reference](docs/usage.md).
+
+## Result
+
+One document per topic, titled `<chat name> — <topic>`. Each card is one
+search chunk:
 
 ```markdown
 ## Which tyre pressure do you keep in summer?
@@ -25,128 +73,30 @@ Agreed. +3/-0, 2024-05-12 — 2024-05-14.
 Sources: [1830](https://t.me/c/1000000001/1830), [1834](https://t.me/c/1000000001/1834)
 ```
 
-## Quick start
+## Cost
 
-Replay the committed model answers on a synthetic chat. This demo needs
-only Python 3.15 and [uv](https://docs.astral.sh/uv/). Use an empty or new
-`demo/` directory.
+- **Model.** With the default `claude-haiku-5-5`, a chat of 231,000
+  messages cost $9 and took about an hour, roughly $4 per 100,000 messages.
+  `--budget USD` caps the spend of each command; the run stops at the cap
+  and continues from there next time.
+- **Embeddings.** open-notebook embeds about one chunk per card; that chat
+  gave 23,000 cards. On a free embedding tier with a daily limit, upload in
+  parts: set `[publish].documents_per_run` or use `sarafan publish --limit N`.
 
-```sh
-git clone https://github.com/kirillyar/sarafan.git
-cd sarafan
-uv sync --locked
-uv run sarafan eval run --keep demo
-uv run sarafan publish demo/result.json --to-dir demo/documents
-uv run sarafan stats demo/result.json
-```
+## Privacy
 
-Open `demo/documents/` to read five topic documents with 88 cards.
-Experimental dedup is off in the demo's publication settings.
+Message text goes to the model provider. Authors and tagged mentions are
+replaced by pseudonyms first, but names, phones and emails written in plain
+text are not. Cards that mention known participants are held back from
+publishing by default. Details are in the [command reference](docs/usage.md).
 
-### Your Telegram export to Markdown
+## More
 
-Export a group as JSON from Telegram Desktop into its own folder.
-
-```sh
-sarafan_export='data/<chat>/result.json'
-uv run sarafan init "$sarafan_export"
-uv run sarafan run "$sarafan_export"
-```
-
-`init` writes `sarafan.toml` beside the export. The first `run` filters
-messages and builds windows locally, then pauses for topics or a budget.
-Edit `topics` in `sarafan.toml` to choose the card labels.
-
-Live extraction sends message windows, reply context and configured chat
-description and topics to the model provider. Topic suggestions send
-sampled excerpts and can include forum section titles. Prefilter
-pseudonymizes authors and Telegram-tagged mentions (except bot handles)
-and masks tagged bank card numbers. Plain-text names, phone numbers and
-email addresses can still reach the provider. A separate publication
-filter holds back cards matching known participant names or usernames by
-default.
-
-Export `ANTHROPIC_API_KEY` in your shell for the default provider, or
-`OPENAI_API_KEY` for OpenAI and compatible endpoints.
-
-For topic suggestions, run `uv run sarafan topics "$sarafan_export" --sample 60 --budget 1`
-and edit the proposal into `sarafan.toml`. With topics set, extract the
-cards and write Markdown to `./documents`.
-
-```sh
-uv run sarafan run "$sarafan_export" --budget 1 --to-dir ./documents
-```
-
-`--budget 1` caps estimated model spend at $1 per invocation. If
-extraction stops at the cap, rerun the command with a fresh budget.
-Completed work is saved and unchanged answers are reused. If some
-windows fail during extraction, `run` stops before publishing. Rerun it to
-retry them, or run the `sarafan publish ... --partial` command it prints to
-publish the cards you have to the same `--to-dir`. See the
-[command reference](docs/usage.md) for details.
-
-## Requirements
-
-- OpenAI-compatible endpoints can set `[llm].base_url`. See
-  [the example environment file](.env.example).
-- For search, run open-notebook with a default embedding model. Its ask
-  feature also needs a chat model. Local Markdown publication uses
-  `--to-dir` and works without open-notebook.
-
-## Results
-
-The committed synthetic replay matches 80 of 80 planted facts across 31
-windows by checking which cards cite the planted answer or experience
-messages. The match counts source citations only and leaves the wording
-and accuracy of the card text unscored. The first matching card for
-each fact has the expected consensus label 86.25% of the time
-(`consensus_match`) and the expected topic 83.75% of the time
-(`topic_match`). Experimental dedup takes the replay from 88 to 74 cards and
-joins 10 of 11 planted repeat pairs. CI replays a fixed snapshot to detect
-post-processing regressions. Prompt quality and model variance are
-measured with separate live recordings.
-Run `uv run sarafan eval diff 2 2` to see the comparison format with the
-one committed card prompt version.
-
-On one owner-run chat of about 231,000 messages, 5,236 windows produced
-22,857 cards after overlap merging. Ten windows failed. The run took
-63 minutes and cost $9.04. Recomputing overlap merges from the saved
-answers produced 22,949 cards with zero new model requests. Retrying the
-ten failed windows cost $0.03 and brought the total to 22,983 cards in
-105 open-notebook sources. On one real
-topic with 1,956 cards, experimental dedup reduced the count by 9–15%,
-depending on portion size. See the
-[decision journal](docs/decisions.md) for the measurements and tradeoffs.
-
-The chat owner wrote 20 questions with expected answers and marked the
-search results by hand (`sarafan eval private`). For the 19 questions the
-chat answers, open-notebook vector search over the published cards returned
-a correct card first for 13 (68%), within the top 3 for 18 (95%) and within
-the top 5 for all 19. For the one question the chat does not answer, no
-result was marked as an answer. One owner's 20 questions are a small sample,
-not a benchmark.
-
-## How it was built
-
-A human owner worked with a [Claude Code](https://claude.com/claude-code)
-agent team. A lead scoped each task, a developer implemented it in small
-commits, and a reviewer checked the batch with fresh context. The
-[history](HISTORY.md), [plan](NEXT.md),
-[decision journal](docs/decisions.md) and
-[agent definitions](.claude/agents/) record the process. The repository
-uses synthetic chat text in tests and examples.
-
-## Limitations
-
-- Cards capture what participants said at the time. Check the dates and
-  source messages before relying on advice.
-- Telegram Desktop JSON exports and message text are supported. Media
-  contents are outside the pipeline. Prefilter ingests new message IDs and
-  skips edits and deletions of already stored messages.
-- A question repeated far apart can produce several cards. Experimental
-  dedup is opt-in. Review its results before publishing them.
-- Language checks distinguish scripts. Quality on a real chat takes
-  local review or private evaluation.
-- A changed document is uploaded and embedded as a whole.
+- [Command reference](docs/usage.md)
+- [Decision journal](docs/decisions.md): measurements, search quality and
+  tradeoffs
+- [History](HISTORY.md) and [plan](NEXT.md)
+- Built by the owner with a [Claude Code](https://claude.com/claude-code)
+  agent team; see the [agent definitions](.claude/agents/).
 
 [MIT license](LICENSE).

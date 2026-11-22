@@ -368,3 +368,16 @@ regex scanned the cards in 9.98 s. The word index took 0.16 s to build
 and 0.20 s to scan the same cards. Both found the same matches.
 Within each first-word bucket the original case-insensitive match
 and word boundaries still verify the full name.
+
+## 2026-11-22. Private search eval on chat B
+
+The chat owner wrote 20 questions with short expected answers and marked
+the search results by hand (`sarafan eval private`). The cards were the
+22,983 of the re-published chat B (retrying its ten failed windows cost
+$0.03), in 105 open-notebook sources.
+
+Result. For the 19 questions the chat answers, open-notebook vector search
+returned a correct card first for 13 (68%), within the top 3 for 18 (95%)
+and within the top 5 for all 19. For the one question the chat does not
+answer, no result was marked as an answer. One owner's 20 questions are a
+small sample, not a benchmark.
