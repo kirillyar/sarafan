@@ -1,10 +1,11 @@
 # Sarafan
 
 Sarafan turns a Telegram group chat export into clean Markdown documents of
-short question-and-answer cards and uploads them to
+short question-and-answer cards and uploads them as sources to
 [open-notebook](https://github.com/lfnovo/open-notebook), so you can search
-what the chat already answered. It can also just write the Markdown files to
-a folder.
+what the chat already answered. It can also write the Markdown files to a
+folder; you can add those as sources to
+[NotebookLM](https://notebooklm.google.com/) by hand.
 
 An LLM reads the chat in overlapping windows, keeps answered questions and
 experience reports, and drops the chatter. Each card keeps the conditions,
