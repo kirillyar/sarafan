@@ -79,7 +79,10 @@ uv run sarafan run "$sarafan_export" --budget 1 --to-dir ./documents
 
 `--budget 1` caps estimated model spend at $1 per invocation. If
 extraction stops at the cap, rerun the command with a fresh budget.
-Completed work is saved and unchanged answers are reused. See the
+Completed work is saved and unchanged answers are reused. If some
+windows fail during extraction, `run` stops before publishing. Rerun it to
+retry them, or run the `sarafan publish ... --partial` command it prints to
+publish the cards you have to the same `--to-dir`. See the
 [command reference](docs/usage.md) for details.
 
 ## Requirements

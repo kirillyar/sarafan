@@ -22,7 +22,10 @@ default. For links anyone can open in a public chat, pass its
 edit `topics` in the config or run `sarafan topics` to get a proposal.
 With topics and `--budget USD`, `run` extracts and publishes cards.
 Pass `--to-dir DIR` to write local documents. Experimental dedup runs
-separately.
+separately. If any window failed, `run` stops before publishing. Rerun it
+to retry the failed windows, or use the printed `sarafan publish ...
+--partial` command, which keeps the same export and `--to-dir`, to publish
+the available cards.
 
 ## Prefilter and windows
 
@@ -142,6 +145,7 @@ An upstream stage fingerprint must be current. If any window failed during
 card extraction, `publish` stops before changing files or notebook sources.
 Rerun `sarafan cards` to retry failed windows. To publish the available
 cards from an unfinished or partly failed extraction, pass `--partial`.
+The refusal prints that command with the same export and target.
 This also allows original cards for topics with stale dedup results.
 A partial publication can shrink documents or remove sources that become empty.
 
