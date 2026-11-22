@@ -21,13 +21,6 @@ cd sarafan
 uv sync --locked
 ```
 
-Try it on the built-in synthetic chat, with no API key and no cost:
-
-```sh
-uv run sarafan eval run --keep demo
-uv run sarafan publish demo/result.json --to-dir demo/documents
-```
-
 ## Use
 
 1. In Telegram Desktop, export the group as JSON (text only is enough) into
