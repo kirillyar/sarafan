@@ -17,35 +17,35 @@ as chat A (plain supergroup, 143k messages) and chat B (forum, 231k messages).
 
 - [x] **1. Telegram export format reference** — `docs/telegram-export-format.md`,
   written from a streaming pass over a real export; examples invented.
-  `08bd279`, `366de12`, `486a012`
+  `42d11c0`, `add16e5`, `1bcd7d5`
 - [x] **2. open-notebook API reference** — `docs/open-notebook-api.md`: upload,
   chunking, search, re-publishing, verified against a live instance.
-  `2d1d890`, `6fe3fd5`
+  `9fffa4e`, `12a4a5a`
 - [x] **3. Project scaffold** — `uv`, Python 3.15, Typer CLI, ruff, mypy
-  `--strict`, pytest with coverage, GitHub Actions. `cb723c0..163b168`
+  `--strict`, pytest with coverage, GitHub Actions. `b9124d9..57e8820`
 - [x] **4. Workspace and storage** — `sarafan init`, `sarafan.toml` next to the
-  export, SQLite state with `user_version` migrations. `486a012..e2dfcb1`
+  export, SQLite state with `user_version` migrations. `1bcd7d5..0a2826d`
 - [x] **5. Streaming parser and text normalisation** — `ijson`, flat text,
   media markers, pseudonyms for authors and mentions, bank cards masked.
-  `545d3c7..2dc7dfd`
+  `c76ce9e..7fe9c54`
 - [x] **6. Prefilter, statistics, incremental runs** — drops service messages,
   stickers, GIFs, bots, media without text; atomic batches; `sarafan stats`.
-  `2dc7dfd..bbcb2de`
+  `7fe9c54..f742ddb`
 - [x] **7. Synthetic chat generator** — deterministic Telegram-format export
   with planted facts, noise and a machine-readable ground truth.
-  `a317134..85e2bee`
+  `c35c1ff..ca8ce7d`
 - [x] **Forum topics** (unplanned) — research of a forum export, then topic
   resolution for every message through reply chains, `rich_message` text.
-  `7abc9fe..8b9c87e`, `85e2bee..46f2a3e`
+  `572918a..b1204f5`, `ca8ce7d..42cf5a2`
 - [x] **8. Episode assembly** — reply chains, time window, forum topic as a
-  hard boundary, size cut that keeps reply links together. `d4395c2..b5e200b`
+  hard boundary, size cut that keeps reply links together. `ba01fb6..6275496`
 - [x] **Episode tuning** (unplanned) — hold-out metric on hidden reply links,
   settings that bound unlinked joining, defaults chosen from a grid on real
-  exports. `b5e200b..7064163`
+  exports. `6275496..4973c3f`
 - [x] **9. LLM layer** — one interface, `anthropic` and `openai` adapters,
   schema validation with retries, prompt caching, response cache, cost
   accounting, budget, dry run, replay mode, `sarafan llm-check`.
-  `ce0fd1b..6019762`
+  `e572a40..0bf754c`
 
 ## Change of approach: windows instead of episodes
 
