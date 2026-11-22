@@ -228,6 +228,36 @@ def test_file_publisher_discards_a_create_interrupted_before_recording_it(
     assert {p.name for p in tmp_path.glob("*.md")} == {f"{new.title}.md"}
 
 
+@pytest.mark.parametrize("removed", ["document.tmp", "pending.json"])
+def test_file_publisher_recovers_a_reinstall_interrupted_while_clearing_its_journal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, removed: str
+) -> None:
+    publisher = FilePublisher(tmp_path, CHAT_ID)
+    document = _doc("Engine")
+    path = tmp_path / f"{document.title}.md"
+    publisher.publish([document])
+    path.unlink()  # the owner deletes a published file; its content is unchanged
+    unlink = Path.unlink
+
+    def interrupt_after_unlink(self: Path, missing_ok: bool = False) -> None:
+        unlink(self, missing_ok=missing_ok)
+        if self.name == removed:
+            raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", interrupt_after_unlink)
+        with pytest.raises(KeyboardInterrupt):
+            publisher.publish([document])
+
+    assert path.read_text("utf-8") == document.content
+    report = FilePublisher(tmp_path, CHAT_ID).publish([document])
+    assert report.unchanged == [document.title]
+    assert json.loads(publisher.manifest_path.read_text("utf-8")) == {
+        path.name: document.content_hash
+    }
+    assert list(tmp_path.glob("*.work")) == []
+
+
 def test_file_publisher_wont_adopt_a_foreign_file_after_preparing_a_create(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

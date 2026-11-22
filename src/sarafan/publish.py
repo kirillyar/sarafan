@@ -307,8 +307,10 @@ class FilePublisher:
         self._save_manifest(written)
 
     def _clear_change(self) -> None:
-        self._staged_path.unlink(missing_ok=True)
+        # The journal goes first: while it exists, recovery relies on the staged
+        # file to tell an applied change from one that never happened.
         self._pending_path.unlink(missing_ok=True)
+        self._staged_path.unlink(missing_ok=True)
 
     def _atomic_text(self, path: Path, text: str) -> None:
         self._open_workspace()
