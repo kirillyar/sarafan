@@ -6,12 +6,12 @@ What is planned or under consideration. What has been built is in
 
 ## Finish v1
 
-- [ ] Upgrade chat B's state to the current schema and re-publish the
-  documents the shared-anchor merge rule changed.
+- [x] Upgrade chat B's state to the current schema and re-publish the
+  documents the shared-anchor merge rule changed (60 of 105 documents).
+- [x] Private search eval on chat B: 20 owner questions, totals in README.
 - [ ] Full run and publishing of chat A (set `language` first; upload over
   two days to stay within the embedding provider's daily quota).
-- [ ] The owner writes 20-30 private eval questions for each real chat; run
-  `sarafan eval private run` and put the totals into README.
+- [ ] Private search eval on chat A.
 - [ ] Manual samples with the owner: 50 cards, 50 windows without cards, 50
   merged duplicates.
 - [ ] Make the repository public.
