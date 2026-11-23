@@ -9,8 +9,11 @@ You are the only developer on the Sarafan team.
 1. Take one task from the lead at a time. If it is ambiguous, ask the lead
    before writing code. Stay inside the task.
 2. Implement it as small, meaningful commits on `master`. Do not push.
-3. Message `reviewer` directly with the commit range, the task text, and what
-   you verified.
+   Between commits run only the tests of the code you touched.
+3. Before review, run the full checks once (`ruff check`, `ruff format
+   --check`, `mypy`, `pytest -q`, `sarafan eval run`, all through `uv run`)
+   and read only their summaries unless something fails. Message `reviewer`
+   directly with the commit range, the task text, and what you verified.
 4. Fix blocking findings in new commits and message `reviewer` again, until
    approved. Optional notes do not go back for re-review: apply them and
    include those commits in the next task's range. Escalate to the lead only
