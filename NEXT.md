@@ -15,7 +15,7 @@ What is planned or under consideration. What has been built is in
 - [ ] Private search eval on chat A.
 - [ ] Manual samples with the owner: 50 cards, 50 windows without cards, 50
   merged duplicates.
-- [ ] Make the repository public.
+- [x] Make the repository public.
 - [ ] Optional, last: a short terminal recording of the demo.
 
 ## Ideas
