@@ -3,6 +3,11 @@
 result.json
 sarafan.toml
 .sarafan/
+topics_proposal.toml
+eval_questions.toml
+
+# Documents built from a real chat (sarafan run ... --to-dir ./documents)
+/documents/
 
 # Secrets
 .env
