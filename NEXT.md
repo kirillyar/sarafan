@@ -8,7 +8,8 @@ What is planned or under consideration. What has been built is in
 
 - [x] Upgrade chat B's state to the current schema and re-publish the
   documents the shared-anchor merge rule changed (60 of 105 documents).
-- [x] Private search eval on chat B: 20 owner questions, totals in README.
+- [x] Private search eval on chat B: 20 owner questions, totals in
+  `docs/decisions.md`.
 - [ ] Full run and publishing of chat A (set `language` first; upload over
   two days to stay within the embedding provider's daily quota).
 - [ ] Private search eval on chat A.

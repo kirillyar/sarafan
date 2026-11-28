@@ -187,8 +187,8 @@ Part A, after card extraction:
   on the fact's messages; no LLM judge for now.
 - [x] CI runs a deterministic replay snapshot from the committed cache and
   fails on a cache miss or post-processing regression.
-- [x] The README summarizes the results. `eval table` shows recorded
-  metrics and `eval diff` compares recorded prompt versions.
+- [x] `docs/decisions.md` summarizes the results. `eval table` shows
+  recorded metrics and `eval diff` compares recorded prompt versions.
 - [x] Card metrics, stored per prompt version, in `synth/evaluate.py`:
   wrong-language cards (per field); duplicates within a unit (extra cards
   matching an already matched fact, qa/experience pairs counted apart) and
@@ -225,9 +225,9 @@ Part B, after publishing:
   answers, written by the owner and kept next to the export. A command runs
   them through open-notebook search over the published documents and shows
   the top results; the owner marks each as found or not, marks are stored
-  and reused while the results are unchanged. Only final numbers go to
-  README. (`sarafan eval private run` / `totals`; a mark is kept per
-  question, expected answer and result text.)
+  and reused while the results are unchanged. Only final numbers are
+  published, in `docs/decisions.md`. (`sarafan eval private run` /
+  `totals`; a mark is kept per question, expected answer and result text.)
 
 ### 13. open-notebook client, documents, publishing
 
@@ -290,9 +290,8 @@ Part B, after publishing:
   5,236 windows and 22,857 cards, with 10 failed windows.
 - [x] Chat B published: 105 sources in open-notebook, within one day of the
   embedding provider's free quota.
-- [x] README covers the idea, synthetic replay quick start, requirements,
-  recorded results and limitations. The per-command reference is in
-  `docs/usage.md`.
+- [x] README covers the idea, install, use, cost and privacy. Measurements
+  are in `docs/decisions.md`, the per-command reference in `docs/usage.md`.
 - [x] MIT license file.
 
 ### 15. Card deduplication (experimental)
