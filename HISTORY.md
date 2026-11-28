@@ -286,7 +286,7 @@ Part B, after publishing:
 ### 14. Full run and README
 
 - [x] Private evals (task 12, part B).
-- [x] Full extraction on chat B. It cost $9.04 and took 63 minutes for
+- [x] Full extraction on chat B. It cost \$9.04 and took 63 minutes for
   5,236 windows and 22,857 cards, with 10 failed windows.
 - [x] Chat B published: 105 sources in open-notebook, within one day of the
   embedding provider's free quota.

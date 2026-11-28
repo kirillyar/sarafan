@@ -24,7 +24,7 @@ What is planned or under consideration. What has been built is in
 Model grouping finds different repeats on every run (see
 `docs/decisions.md`). Try candidates from embeddings instead: nearest
 neighbours within a topic, judged by the existing merge step. Deterministic,
-about $0.02 of embeddings for 23,000 cards, but it needs an embedding
+about \$0.02 of embeddings for 23,000 cards, but it needs an embedding
 endpoint. Decide on measured numbers whether dedup joins the standard
 pipeline.
 

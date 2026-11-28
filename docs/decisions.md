@@ -85,8 +85,8 @@ Result, placement only (no model involved yet):
 | Units to send to the model              | 10,344 / 24,236 | 3,573 / 5,236 |
 | Synthetic: question and answer together | 80%           | 100%            |
 
-Text to send: 15.4M and 12.6M tokens with reply threads attached, about $1.5 and
-$1.3 of input on the default model.
+Text to send: 15.4M and 12.6M tokens with reply threads attached, about \$1.5 and
+\$1.3 of input on the default model.
 Caveat: for windows this is an upper bound. A window puts the answer next
 to the question; whether the model pairs them correctly is measured by the
 1% sample and the evals, not by this table.
@@ -114,10 +114,10 @@ model at low effort.
 | Windows without cards      | 0       | 2       |
 | Cards over 400 tokens      | 3       | 4       |
 | Input / output tokens      | 333k / 137k | 354k / 98k |
-| Cost of the sample         | $0.093  | $0.070  |
-| Projected full run         | $9.22   | $7.08   |
+| Cost of the sample         | \$0.093  | \$0.070  |
+| Projected full run         | \$9.22   | \$7.08   |
 
-Found: the earlier estimate of $1.5 per chat counted input only. Cards are
+Found: the earlier estimate of \$1.5 per chat counted input only. Cards are
 long structured output, output tokens cost five times more, so output is
 most of the bill. The number of cards is therefore the main cost lever, and
 8.5 cards per window with no empty window on chat A may mean the prompt is
@@ -143,7 +143,7 @@ messages, is invalid and the request is repeated.
 | Answers in the wrong language        | 30 / 54    | 0 / 0      |
 | Requests repeated by the check       | none       | 2 / 6      |
 | Cards per window                     | 8.5 / 5.3  | 9.0 / 5.4  |
-| Projected full run                   | $9.22 / $7.08 | $10.92 / $9.12 |
+| Projected full run                   | \$9.22 / \$7.08 | \$10.92 / \$9.12 |
 
 Result: the prompt change did almost all of the work; the check caught the
 remaining 8 answers at the price of 8 extra requests. Volume did not go
@@ -222,7 +222,7 @@ Ran: chat B in full on windows, prompt v2, 16 requests at a time.
 
 | Chat B, 231k messages         | Forecast from the 1% sample | Full run |
 |-------------------------------|-----------------------------|----------|
-| Cost                          | $9.12                       | $9.04    |
+| Cost                          | \$9.12                       | \$9.04    |
 | Windows                       | 5,236                       | 5,236, 10 failed |
 | Cards after merging overlaps  | about 23,000                | 22,857   |
 | Time                          | not estimated               | 63 minutes |
@@ -263,12 +263,12 @@ same question.
 Decision: `sarafan dedup`, inside each topic. The model reads a topic's
 questions in date order and returns groups; a topic of up to two portions
 of 400 cards is one request, a larger one a request per pair of portions,
-so every two cards meet once (chat B: 79 grouping requests, about $0.25).
+so every two cards meet once (chat B: 79 grouping requests, about \$0.25).
 Groups joined across requests that no answer held whole, or above eight
 cards, are grouped again on their own. One request per group sees the full
 cards and writes the merged card; it may keep any card apart, and our code
 adds up the counts, spans the dates and keeps every message id. Estimate
-for chat B: about $0.9 and 13 minutes, if a fifth of the cards repeat.
+for chat B: about \$0.9 and 13 minutes, if a fifth of the cards repeat.
 
 First measurement, synthetic chat (ten planted repeats, five near misses,
 portions of 6 so the small topics are grouped in pairs of portions, three
@@ -374,7 +374,7 @@ and word boundaries still verify the full name.
 The chat owner wrote 20 questions with short expected answers and marked
 the search results by hand (`sarafan eval private`). The cards were the
 22,983 of the re-published chat B (retrying its ten failed windows cost
-$0.03), in 105 open-notebook sources.
+\$0.03), in 105 open-notebook sources.
 
 Result. For the 19 questions the chat answers, open-notebook vector search
 returned a correct card first for 13 (68%), within the top 3 for 18 (95%)

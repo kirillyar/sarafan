@@ -70,7 +70,7 @@ Sources: [1830](https://t.me/c/1000000001/1830), [1834](https://t.me/c/100000000
 ## Cost
 
 - **Model.** With the default `claude-haiku-5-5`, a chat of 231,000
-  messages cost $9 and took about an hour, roughly $4 per 100,000 messages.
+  messages cost \$9 and took about an hour, roughly \$4 per 100,000 messages.
   `--budget USD` caps the spend of each command; the run stops at the cap
   and continues from there next time.
 - **Embeddings.** open-notebook embeds about one chunk per card; that chat
